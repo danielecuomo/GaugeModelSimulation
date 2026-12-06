@@ -33,6 +33,7 @@ from .base import (
     ExecutionJob,
     active_qubits,
     backend_name,
+    basis_seed,
     check_basis,
     is_dynamic_circuit,
     job_status_name,
@@ -399,7 +400,11 @@ class IBMRuntimeExecutor(BackendExecutor):
     raise ``ValueError`` (a layout built for one device is rejected on
     another).  ``sampler_options`` are passed to ``SamplerV2(mode=backend,
     options=...)``; ``seed_transpiler`` makes layout/routing reproducible so a
-    dry run and the later submission compile identically.
+    dry run and the later submission compile identically.  A fixed
+    ``sampler_options["simulator"]["seed_simulator"]`` (local fake-backend
+    runs) is turned into one seed per basis with
+    :func:`~gauge_simulation.ancilla_resolved.executors.base.basis_seed`, so
+    the ancilla, z and x jobs do not share Aer's per-shot random numbers.
     """
 
     provider = "ibm"
@@ -540,11 +545,25 @@ class IBMRuntimeExecutor(BackendExecutor):
             )
         return backend
 
-    def _make_sampler(self, backend: Any):
+    def _sampler_options_for(self, basis: str | None) -> dict[str, Any] | None:
+        """Plain copy of ``sampler_options``; with ``basis``, a per-basis simulator seed."""
+
+        if not self.sampler_options:
+            return None
+        options = _plain_mapping(self.sampler_options)
+        simulator = options.get("simulator")
+        if basis is not None and isinstance(simulator, dict):
+            seed = simulator.get("seed_simulator")
+            if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:
+                simulator["seed_simulator"] = basis_seed(seed, basis)
+        return options
+
+    def _make_sampler(self, backend: Any, basis: str | None = None):
         _, sampler_class, _ = self._runtime_classes()
+        options = self._sampler_options_for(basis)
         try:
-            if self.sampler_options:
-                return sampler_class(mode=backend, options=_plain_mapping(self.sampler_options))
+            if options:
+                return sampler_class(mode=backend, options=options)
             return sampler_class(mode=backend)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid sampler_options {self.sampler_options!r}: {exc}") from exc
@@ -655,7 +674,10 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "Refusing to submit a plan with layout problems: " + "; ".join(plan.problems)
             )
         backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
-        sampler = self._make_sampler(backend)
+        sampler = self._make_sampler(backend, basis=plan.basis)
+        seed_simulator = ((self._sampler_options_for(plan.basis) or {}).get("simulator") or {}).get(
+            "seed_simulator"
+        )
         raw_job = sampler.run([plan.transpiled_circuit], shots=self.shots)
         name = backend_name(backend)
         identifier = raw_job_id(raw_job)
@@ -669,7 +691,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 compiled=plan.transpiled_circuit,
                 backend_name=name,
                 job_id=identifier,
-                metadata={"usage_seconds": usage_seconds(job)},
+                metadata={"usage_seconds": usage_seconds(job), "seed_simulator": seed_simulator},
                 provider=self.provider,
             )
 

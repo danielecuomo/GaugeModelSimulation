@@ -1,0 +1,97 @@
+"""AerExecutor: precise default simulator, wide circuits and independent per-basis seeds."""
+
+from __future__ import annotations
+
+import itertools
+
+import pytest
+from qiskit import QuantumCircuit
+
+from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
+from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
+from gauge_simulation.ancilla_resolved.executors import AerExecutor, IBMRuntimeExecutor
+from gauge_simulation.ancilla_resolved.executors.base import (
+    BASIS_SEED_STREAMS,
+    basis_seed,
+    check_seed,
+    is_dynamic_circuit,
+)
+
+BASES = tuple(BASIS_SEED_STREAMS)
+
+
+def test_basis_seeds_are_deterministic_distinct_and_far_apart() -> None:
+    shots_bound = 10**9  # Aer seeds shot k with seed + k: blocks must not overlap
+    for seed in (0, 1, 2026, 2**40):
+        seeds = [basis_seed(seed, basis) for basis in BASES]
+        assert seeds == [basis_seed(seed, basis.upper()) for basis in BASES]
+        assert all(0 <= value < 2**62 for value in seeds)
+        for a, b in itertools.combinations(seeds, 2):
+            assert abs(a - b) > shots_bound
+    # Neighbouring executor seeds (a common habit: seed=11 for z, seed=12 for x)
+    # must not reuse each other's per-shot random numbers either.
+    for basis in BASES:
+        assert abs(basis_seed(11, basis) - basis_seed(12, basis)) > shots_bound
+    assert basis_seed(None, "z") is None
+
+
+@pytest.mark.parametrize("seed", [-1, 1.5, True, "7"])
+def test_invalid_seeds_are_rejected(seed) -> None:
+    with pytest.raises(ValueError, match="seed"):
+        check_seed(seed)
+    with pytest.raises(ValueError, match="seed"):
+        AerExecutor(shots=10, seed=seed)
+
+
+def test_default_backend_is_the_precise_mps_simulator_and_widens() -> None:
+    executor = AerExecutor(shots=10)
+    assert executor.backend.options.method == "matrix_product_state"
+    assert executor.backend.options.chop_threshold == 1e-30
+    wide = executor._backend_for(QuantumCircuit(66))
+    assert wide.num_qubits == 66 and wide.options.chop_threshold == 1e-30
+    assert executor._backend_for(QuantumCircuit(5)) is executor.backend
+    statevector = AerExecutor(shots=10, method="statevector")
+    assert statevector.backend.options.method == "statevector"
+
+
+def test_user_backends_are_never_replaced() -> None:
+    from qiskit_aer import AerSimulator
+
+    backend = AerSimulator(method="matrix_product_state")
+    executor = AerExecutor(shots=10, backend=backend)
+    assert executor._backend_for(QuantumCircuit(66)) is backend
+
+
+def test_each_basis_runs_with_its_own_recorded_seed() -> None:
+    # Mid-circuit measurements and resets: the case where Aer seeds shot k with seed + k.
+    bundle = build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2),
+        ITEProtocol(beta=0.8, steps=2, architecture="measure_reset_trajectory"),
+    )
+    executor = AerExecutor(shots=64, seed=5)
+    seeds = {}
+    for basis in BASES:
+        execution = executor.run(bundle, basis)
+        assert is_dynamic_circuit(execution.measured_circuit)
+        assert execution.seed == 5
+        seeds[basis] = execution.metadata["seed_simulator"]
+        assert seeds[basis] == basis_seed(5, basis)
+        assert sum(execution.counts.values()) == 64
+    assert len(set(seeds.values())) == len(BASES)
+    again = AerExecutor(shots=64, seed=5).run(bundle, "z")
+    assert again.counts == executor.run(bundle, "z").counts
+
+
+def test_ibm_local_sampler_seed_is_derived_per_basis() -> None:
+    executor = IBMRuntimeExecutor(
+        shots=10, backend="fake_fez", sampler_options={"simulator": {"seed_simulator": 7}}
+    )
+    assert executor._sampler_options_for(None) == {"simulator": {"seed_simulator": 7}}
+    derived = {
+        basis: executor._sampler_options_for(basis)["simulator"]["seed_simulator"]
+        for basis in BASES
+    }
+    assert derived == {basis: basis_seed(7, basis) for basis in BASES}
+    assert executor.sampler_options == {"simulator": {"seed_simulator": 7}}  # unchanged
+    unseeded = IBMRuntimeExecutor(shots=10, backend="fake_fez")
+    assert unseeded._sampler_options_for("z") is None

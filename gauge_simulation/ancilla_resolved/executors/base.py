@@ -17,8 +17,10 @@ from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
+import numpy as np
 from qiskit import QuantumCircuit
 from qiskit.circuit import ControlFlowOp
 
@@ -370,15 +372,55 @@ def check_basis(basis: str) -> str:
     return value
 
 
+#: Spawn key of the random stream of each measurement basis (see :func:`basis_seed`).
+BASIS_SEED_STREAMS = MappingProxyType({"ancilla": 0, "z": 1, "x": 2})
+
+
+def check_seed(seed: Any) -> int | None:
+    """Return ``seed`` as a non-negative ``int`` (or ``None``), else raise ``ValueError``."""
+
+    if seed is None:
+        return None
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
+        raise ValueError(f"seed must be a non-negative integer or None; received {seed!r}.")
+    return int(seed)
+
+
+def basis_seed(seed: int | None, basis: str) -> int | None:
+    """Simulator seed of one measurement basis, derived from an executor seed.
+
+    For a circuit with mid-circuit measurements or resets, Aer seeds shot
+    ``k`` with ``seed_simulator + k``. Two jobs whose seeds differ by less
+    than the shot count therefore reuse each other's random numbers, shifted
+    by a few shots; one seed for every basis would correlate the ancilla, z
+    and x jobs of a run. The executor seed is hashed with the basis instead:
+    ``numpy.random.SeedSequence(seed, spawn_key=(BASIS_SEED_STREAMS[basis],))``
+    gives a 62-bit integer ``s`` (so ``s + shots`` stays below ``2**63``, the
+    largest seed Aer accepts). The shot blocks ``[s, s + shots)`` of two bases,
+    or of two neighbouring executor seeds, overlap with probability about
+    ``2 * shots / 2**62``. ``None`` stays ``None``: fresh entropy for every job.
+    """
+
+    seed = check_seed(seed)
+    if seed is None:
+        return None
+    stream = BASIS_SEED_STREAMS[check_basis(basis)]
+    state = np.random.SeedSequence(seed, spawn_key=(stream,)).generate_state(1, dtype=np.uint64)
+    return int(state[0] >> np.uint64(2))
+
+
 __all__ = [
+    "BASIS_SEED_STREAMS",
     "BackendExecutor",
     "CompiledPlan",
     "ExecutionJob",
     "NON_GATE_OPERATIONS",
     "active_qubits",
     "backend_name",
+    "basis_seed",
     "canonical_counts",
     "check_basis",
+    "check_seed",
     "is_dynamic_circuit",
     "job_status_name",
     "raw_job_id",
