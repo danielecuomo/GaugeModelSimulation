@@ -1,0 +1,296 @@
+# Hardware runs: runbook and data dictionary
+
+This page covers running the one-step ancilla-resolved circuit on IBM
+heavy-hex devices and on IonQ, plus the run directories that keep each
+experiment reproducible. Every command below works offline (fake IBM backends,
+the planted model, Aer) until you pass `--submit`.
+
+## Safety rules
+
+- **Never submit to a QPU or a cloud simulator without the project owner's
+  explicit go-ahead for that run.** Executors are created with `submit=False`.
+  Without `--submit` (CLI) or `submit=True` (Python), every IBM or IonQ
+  submission raises `PermissionError`. Fake IBM backends are locked too.
+- Credentials never go into code, notebooks, configs, logs or commits. IBM uses
+  a saved Runtime profile; IonQ reads `IONQ_API_KEY` from the environment.
+  Configs, CLI options and manifests reject option names that look like
+  credentials (`token`, `api_key`, `password`, `secret`, ...).
+- Always look at a dry run first. Dry runs compile offline and print what
+  would be submitted.
+
+## IBM heavy-hex runbook
+
+1. **Save the profile once, outside the repository.** Use the hidden-prompt
+   helper:
+
+   ```bash
+   gauge-ite configure ibm --profile lab      # asks for the token, saves it with Qiskit
+   gauge-ite account check --profile lab      # shows the saved metadata, never the token
+   ```
+
+   or, in a Python shell outside the repo:
+   `QiskitRuntimeService.save_account(channel="ibm_quantum_platform", token=..., instance=..., name="lab")`.
+
+2. **Dry run.** Fake backends need no account:
+
+   ```bash
+   gauge-ite heavy-hex --backend fake_fez --spins 6 --beta 1.0
+   ```
+
+   A real device needs the saved profile even for a dry run, because the
+   device target and calibration come from IBM Quantum. Nothing is submitted:
+
+   ```bash
+   gauge-ite heavy-hex --backend ibm_fez --profile lab --spins 14 --beta 1.0
+   ```
+
+   Options:
+   - `--gamma`, `--eta`: couplings.
+   - `--no-calibration`: rank patches by cycle rank only, ignoring calibration errors.
+   - `--exclude q1,q2`: device qubits the patch must not use.
+   - `--bases ancilla,z,x`: bases to compile.
+   - `--shots`, `--optimization-level` (default 1), `--seed` (transpiler seed).
+   - `--input {measure_plus,zero,basis}` and `--basis-bits`: input state (see step 3).
+
+3. **Check the plan** (JSON on stdout):
+   - `embedding`: spin qubits, bond ancillas, field qubits and `physical_layout`
+     (logical qubit `i` sits on device qubit `physical_layout[i]`), plus the
+     error score.
+   - `plans.<basis>`: check these fields:
+     - `swap_count` must be 0 and `problems` must be empty.
+     - `two_qubit_gate_count` must equal `2|E| + n`.
+     - `initial_layout` must equal `physical_layout`.
+     - `dynamic` and `depth`.
+     - `metadata.qpu_time_estimate` (see [Budget](#budget)).
+   - `dynamic`: true when any plan needs mid-circuit measurement or reset.
+   - `predictions`: exact planted one-step values (energy, cycle fluxes and
+     per-term correlators) to compare against.
+
+   **Input choice.** `measure_plus` (the default) prepares the maximally mixed
+   input with mid-circuit measurements, so the circuit is dynamic. For first
+   hardware runs, prefer the static inputs `--input zero` or `--input basis
+   --basis-bits 0101...`. They need no mid-circuit measurement, and patches
+   without reused ancillas then need no reset either. By gauge covariance they
+   reproduce every gauge-invariant observable exactly; the argument is in
+   `docs/physics.md`. These inputs need a version of
+   `heavy_hex.build_heavy_hex_bundle` that supports them; otherwise the
+   command says so.
+
+4. **Save the run directory** (still nothing is submitted):
+
+   ```bash
+   gauge-ite heavy-hex --backend ibm_fez --profile lab --spins 14 --beta 1.0 \
+       --save --output-root runs --run-name fez-hh14-beta1
+   ```
+
+5. **Submit only after the explicit go-ahead.** Add `--submit` to the same
+   command; it implies `--save`. The executor recompiles nothing: it submits
+   the transpiled circuits of the dry run and stores the job ids in the
+   manifest. On a fake backend `--submit` runs a local noisy simulation. That
+   is slow beyond a few qubits (minutes for 18 qubits), and its results are
+   fetched and analysed immediately.
+
+6. **Fetch later, by job id**, from any session:
+
+   ```bash
+   gauge-ite jobs status  runs/fez-hh14-beta1 --profile lab
+   gauge-ite jobs fetch   runs/fez-hh14-beta1 --profile lab
+   gauge-ite jobs analyse runs/fez-hh14-beta1
+   ```
+
+   `jobs` uses the profile recorded in the manifest unless `--profile` or
+   `--instance` is given. Results of local runs (fake backends, Aer, planted)
+   existed only in the submitting session, so `jobs fetch` explains that and
+   exits with status 1.
+
+The same steps are available in Python:
+
+```python
+from gauge_simulation.ancilla_resolved import (
+    IBMRuntimeExecutor, analyse_run, create_run, fetch_results, load_run, submit_run,
+)
+from gauge_simulation.ancilla_resolved.workflows import (
+    heavy_hex_bundle, heavy_hex_patch, planted_predictions,
+)
+
+executor = IBMRuntimeExecutor(backend="ibm_fez", profile="lab", optimization_level=1)
+embedding, spec = heavy_hex_patch(executor.resolve_backend(), 14)
+bundle = heavy_hex_bundle(embedding, spec, beta=1.0)
+run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
+                 predictions=planted_predictions(spec, 1.0))       # dry run
+# after the go-ahead: executor = IBMRuntimeExecutor(..., submit=True); submit_run(run, executor, bundle)
+# later: fetch_results(load_run(run.path)); analyse_run(run.path)
+```
+
+## IonQ runbook
+
+- **Key.** Export `IONQ_API_KEY` in the shell that submits. Never write it to
+  a file in the repository. Dry runs and offline tests need no key.
+- **Dry run.** Compiles offline for a generic all-to-all CNOT basis:
+
+  ```bash
+  gauge-ite run --provider ionq --rows 2 --cols 2 --provider-option noise_model=aria-1 --dry-run
+  ```
+
+- **Backends.** `simulator` (cloud simulator) or `qpu.<device>`.
+- **Noise models** (cloud simulator only):
+  - `ideal`;
+  - `aria-1` and `forte-1`, confirmed by the qiskit-ionq README;
+  - `aria-2` and `forte-enterprise-1`, accepted but **unverified**: check them
+    against IonQ's simulator documentation before use.
+- **Error mitigation** (`error_mitigation=debiasing`): QPUs only. IonQ
+  documents it for at least 500 shots.
+- **Random-basis inputs** (default `mixed_input=random_basis`):
+  - The purification input is replaced by `input_instances` (default 32)
+    seeded uniform basis states, and the shots are split evenly among them.
+  - This uses fewer qubits than purification (2x3: 19 instead of 25) and gives
+    the same gauge-invariant statistics.
+  - Static instances share jobs. Dynamic circuits need one job per instance.
+  - Mid-circuit measurement runs on the simulator only with a noise model.
+  - Per-shot memory needs a QPU or a noisy simulator with `memory=True`.
+  - `mixed_input=purification` keeps the purification qubits.
+- **Experiment file.** `experiments/ionq_2x2_random_basis.json` holds the 2x2
+  open lattice with the `aria-1` noise model and 32 instances.
+
+## Experiment files and the runner
+
+`experiments/*.json` describe a batch of runs, one run directory per
+(patch, beta):
+
+```bash
+python scripts/run_experiment.py experiments/pilot_heavy_hex_fez.json --output-root runs
+python scripts/run_experiment.py experiments/pilot_heavy_hex_fez.json --submit   # go-ahead only
+```
+
+The runner does a dry run by default and works offline for fake backends and
+the planted provider. To rehearse a whole run, use `"provider": "planted"`: it
+samples the exact planted model, needs no Aer and no device, and is seeded.
+With `--submit`, local runs are fetched and analysed at once, and remote runs
+are left for `gauge-ite jobs fetch`.
+
+The format has schema `gauge-ite-experiment/1`. It is validated by
+`config.validate_experiment_file`, which rejects unknown and credential-like
+keys.
+
+| key | required | meaning (default) |
+| --- | --- | --- |
+| `schema` | yes | `"gauge-ite-experiment/1"` |
+| `name` | yes | run-name stem: letters, digits, `.`, `_`, `-` |
+| `provider` | yes | `ibm`, `ionq`, `planted` or `aer` |
+| `shots` | yes | shots per basis |
+| `betas` | yes | list of positive inverse temperatures |
+| `patches` | yes | `{"type": "heavy_hex", "spins": n}` (also `exclude`, `basis_bits`) or `{"type": "rectangular", "rows": r, "cols": c, "boundary": "open"}` |
+| `backend` | heavy-hex | device or fake backend that hosts the patches (`fake_fez`); IonQ: `simulator` |
+| `bases` | no | `["ancilla", "z", "x"]` for heavy-hex, else `["z", "x"]` |
+| `input` | no | heavy-hex input `measure_plus`, `zero` or `basis` (`measure_plus`) |
+| `gamma`, `eta` | no | uniform couplings (pi/4) |
+| `calibration` | no | calibration-aware embedding (true) |
+| `exclude` | no | device qubits never used ([]) |
+| `optimization_level` | no | transpiler level (provider default) |
+| `protocol` | no | ITEProtocol fields for rectangular patches (`steps`, `angle_mapping`, ...) |
+| `provider_options` | no | as for `--provider-option`, validated per provider |
+| `profile`, `instance` | no | IBM profile and instance *names* |
+| `seed` | no | transpiler, instance and planted seeds (2026) |
+| `description`, `notes` | no | free text, stored in the manifest |
+
+## Budget
+
+- **IBM.** Each compiled plan carries `metadata.qpu_time_estimate.seconds`, a
+  **rough** figure: `shots x (estimated circuit duration + default rep delay)`.
+  - The duration comes from `QuantumCircuit.estimate_duration(target)` and the
+    rep delay from the backend's `default_rep_delay`.
+  - Queue time and per-job overhead (seconds per job) are not included.
+  - The field is null when durations are unavailable.
+  - On the FakeFez snapshot, with 4000 shots per basis:
+
+    | patch | qubits | two-qubit gates | estimated QPU time per basis |
+    | --- | --- | --- | --- |
+    | 6 spins | 18 | 18 | 1.01 s (circuit 3.4 µs) |
+    | 14 spins | 39 | 46 | 1.03 s (circuit 6.7 µs) |
+
+    The 250 µs rep delay dominates. The pilot (2 patches x 3 betas x 3 bases
+    = 18 jobs) is therefore about 18 s of QPU time plus overhead.
+  - After `jobs fetch`, the manifest records the charged `usage_seconds` per job.
+- **IonQ.** Cost depends on shots, gate counts and the backend. The dry run
+  reports `two_qubit_gates_per_instance`, `num_instances` and `num_jobs` (2x2:
+  12 qubits, 24 CNOTs per instance on the generic basis, one job for 32 static
+  instances). Check the current prices in your IonQ account before submitting.
+
+## Run directories: data dictionary
+
+```
+<root>/<run_id>/
+    manifest.json                     RunManifest, schema_version 1
+    circuits/<basis>_measured.qpy     measured circuit(s) (+ .txt drawing)
+    circuits/<basis>_transpiled.qpy   compiled circuit(s) (+ .txt drawing)
+    predictions.json                  planted predictions, when they apply
+    counts/<basis>.json               canonical counts (written by fetch)
+    analysis/                         written by `jobs analyse` / analyse_run
+```
+
+IonQ random-basis runs store every instance circuit, in instance order, in one
+QPY file per basis.
+
+**`manifest.json`** is JSON with sorted keys. Its fields:
+
+| field | meaning |
+| --- | --- |
+| `schema_version` | 1 |
+| `run_id`, `created_utc` | directory name; UTC creation time |
+| `provider`, `backend`, `shots`, `bases` | where and how it ran |
+| `optimization_level`, `seed` | transpiler level; executor seed (IonQ instances) |
+| `local_backend` | true for fake IBM backends, Aer, planted and IonQ stand-ins: results exist only in the submitting session |
+| `git` | commit hash and dirty flag of the repository (null outside git) |
+| `package_version`, `environment` | package versions, Python, platform |
+| `account` | IBM profile and instance names, never secrets |
+| `provider_options`, `sampler_options` | executor settings (credential-like keys redacted) |
+| `input_strategy` | e.g. `measure_plus`, `random_basis`, `purification` |
+| `model` | lattice (description, label, edges), `gamma`, `eta`, compiled bond signs, `spec` |
+| `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
+| `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit) |
+| `calibration` | IBM calibration snapshot of the used qubits, at creation |
+| `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
+| `jobs` | per basis: `job_ids`, `status`, `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors) |
+| `notes` | free text |
+
+`rebuild_bundle(load_run(dir))` rebuilds the circuit bundle from `model`,
+`protocol` and `bundle`. Rebuilders are registered per bundle kind in
+`runs.BUNDLE_REBUILDERS`: `generic` and `heavy_hex`.
+
+**Count keys** (`counts/<basis>.json`, field `counts`) follow the Qiskit
+convention:
+- Classical registers appear in reverse creation order, separated by spaces,
+  each written most-significant bit first.
+- Record bit `j` is term `j`: bonds in `lattice.edges` order, then fields.
+  Bit 0 means `s_j = +1`.
+- The effective bond sign is the measured sign times the compiled sign.
+- Heavy-hex z/x keys read `"<system> <record>"`. Ancilla-basis keys hold the
+  record only. Coherent-reuse generic circuits use one `measurement` register.
+- Decode with `execution.decode_counts` or
+  `measurements.conditioned_energy_from_counts`.
+- The file also stores `shots`, `job_id`, `backend`, per-register marginals
+  (`register_counts`) and `metadata`.
+
+**`predictions.json`** (one-step circuits only):
+- `energy`: the direct energy.
+- `cycle_fluxes`: one entry per basis cycle (`bonds` as term indices, `expected` mean flux).
+- `per_term`: each term's `kind`, `sites`, `signed_coefficient`, `basis`,
+  `correlator` (`s*z_u*z_v` or `s*x_v`), `expected`, `variance` and
+  `energy_contribution`.
+- `beta`, `angle_mapping`, and a note.
+
+Every value is gauge invariant, so it holds for the `measure_plus`,
+`purification`, `zero` and `basis` inputs.
+
+**`analysis/`**:
+- `summary.json` contains:
+  - bases and shots;
+  - decoded record summaries per basis;
+  - with z and x counts: `direct_unconditioned_energy`,
+    `class_reconstructed_energy`, `absolute_closure_error` and the interpretation;
+  - the predictions;
+  - `planted_max_abs_z_score`, when the planted comparison applies.
+- `<basis>_classes.csv`: gauge-class table per basis.
+- `class_energies.csv`: class-conditioned energies.
+- `planted_comparison.csv`: per-term correlators, fluxes and energy, with
+  columns `expected`, `measured`, `stderr` and `z_score`.
