@@ -1,0 +1,21 @@
+{
+  "schema": "gauge-ite-experiment/1",
+  "name": "pilot_heavy_hex_fez",
+  "description": "Pilot: SWAP-free honeycomb patches with 6 and 14 spins on IBM Fez, one-step ITE at three betas, ancilla/z/x bases.",
+  "provider": "ibm",
+  "backend": "fake_fez",
+  "shots": 4000,
+  "seed": 2026,
+  "betas": [0.5, 1.0, 1.5],
+  "bases": ["ancilla", "z", "x"],
+  "patches": [
+    {"type": "heavy_hex", "spins": 6},
+    {"type": "heavy_hex", "spins": 14}
+  ],
+  "gamma": 0.7853981633974483,
+  "eta": 0.7853981633974483,
+  "input": "measure_plus",
+  "calibration": true,
+  "optimization_level": 1,
+  "notes": "Offline dry run on the FakeFez snapshot. For the device set backend to ibm_fez and profile to your saved profile name; switch input to zero (static circuit) once heavy-hex basis inputs are available; submit only after the explicit go-ahead."
+}

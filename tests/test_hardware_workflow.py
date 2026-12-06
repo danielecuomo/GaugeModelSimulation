@@ -1,0 +1,351 @@
+"""Heavy-hex CLI, jobs commands, experiment files and the planted provider (offline).
+
+Nothing here contacts a provider: IBM uses the FakeFez snapshot, IBM device
+names are refused before any service is created, submissions are either
+patched to fail (dry runs) or served by the planted model.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+from qiskit.primitives.containers import BitArray, DataBin, SamplerPubResult
+
+from gauge_simulation.ancilla_resolved import (
+    ExecutionConfig,
+    IBMRuntimeExecutor,
+    PlantedExecutor,
+    create_executor,
+    load_run,
+    rebuild_bundle,
+    run_experiment_file,
+)
+from gauge_simulation.ancilla_resolved import runs
+from gauge_simulation.ancilla_resolved.circuits import add_final_measurements
+from gauge_simulation.ancilla_resolved.cli import main
+from gauge_simulation.ancilla_resolved.config import (
+    load_experiment_file,
+    validate_experiment_file,
+)
+from gauge_simulation.ancilla_resolved.executors import ExecutionJob
+from gauge_simulation.ancilla_resolved.executors.ibm import qpu_time_estimate
+from gauge_simulation.ancilla_resolved.runs import record_jobs
+
+ROOT = Path(__file__).resolve().parents[1]
+GAMMA = math.pi / 4
+FEZ_HEXAGON = [21, 23, 25, 41, 43, 45]  # calibration-aware 6-spin patch on FakeFez
+
+
+def _hexagon_energy(beta: float) -> float:
+    """Planted one-step energy of a 6-spin ring, gamma = eta = pi/4 (closed form)."""
+
+    t = math.tanh(beta * GAMMA)
+    return -6 * GAMMA * t / math.cosh(beta * GAMMA) ** 2 - 6 * GAMMA * t
+
+
+def _cli_json(argv, capsys) -> dict:
+    explode = AssertionError("a dry run must not submit")
+    with mock.patch.object(IBMRuntimeExecutor, "submit_plan", side_effect=explode):
+        assert main(argv) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+# ---------------------------------------------------------------- heavy-hex
+def test_heavy_hex_dry_run_reports_embedding_plans_and_predictions(capsys) -> None:
+    report = _cli_json(["heavy-hex", "--backend", "fake_fez", "--spins", "6"], capsys)
+    assert (report["dry_run"], report["submitted"], report["backend"]) == (True, False, "fake_fez")
+    embedding = report["embedding"]
+    assert embedding["spin_qubits"] == FEZ_HEXAGON and embedding["calibration_aware"]
+    assert (embedding["qubits"], embedding["bonds"], embedding["two_qubit_gates"]) == (18, 6, 18)
+    assert len(embedding["physical_layout"]) == 18
+    assert report["dynamic"] is True  # measure_plus input: mid-circuit measurements
+    assert set(report["plans"]) == {"ancilla", "z", "x"}
+    for plan in report["plans"].values():
+        assert (plan["swap_count"], plan["problems"], plan["two_qubit_gate_count"]) == (0, [], 18)
+        assert plan["initial_layout"] == embedding["physical_layout"] and plan["dynamic"]
+        estimate = plan["metadata"]["qpu_time_estimate"]
+        expected = 4000 * (estimate["circuit_duration_s"] + estimate["rep_delay_s"])
+        assert estimate["rep_delay_s"] == 250e-6 and estimate["seconds"] == round(expected, 3)
+        assert "rough" in estimate["note"]
+    predictions = report["predictions"]
+    assert predictions["energy"] == pytest.approx(_hexagon_energy(1.0), abs=1e-12)
+    (flux,) = predictions["cycle_fluxes"]
+    assert flux["expected"] == pytest.approx(math.tanh(GAMMA) ** 6, abs=1e-12)
+    assert len(predictions["per_term"]) == 12
+    assert sum(row["energy_contribution"] for row in predictions["per_term"]) == pytest.approx(
+        predictions["energy"]
+    )
+
+    avoided = _cli_json(
+        ["heavy-hex", "--spins", "6", "--exclude", "21", "--no-calibration", "--bases", "z"],
+        capsys,
+    )
+    assert 21 not in avoided["embedding"]["physical_layout"]
+    assert not avoided["embedding"]["calibration_aware"] and set(avoided["plans"]) == {"z"}
+
+
+def test_heavy_hex_inputs_and_device_backends_are_checked(capsys) -> None:
+    with pytest.raises(SystemExit):
+        main(["heavy-hex", "--input", "basis", "--spins", "6"])
+    assert "basis_bits" in capsys.readouterr().err
+    with (
+        mock.patch("qiskit_ibm_runtime.QiskitRuntimeService.saved_accounts", return_value={}),
+        mock.patch("qiskit_ibm_runtime.QiskitRuntimeService.__init__", side_effect=AssertionError),
+    ):
+        with pytest.raises(SystemExit):
+            main(["heavy-hex", "--backend", "ibm_fez", "--profile", "lab"])
+        assert "No saved profile 'lab' found" in capsys.readouterr().err
+        with pytest.raises(ValueError, match="default IBM account"):
+            IBMRuntimeExecutor(backend="ibm_fez").resolve_backend()
+    with pytest.raises(ValueError, match="name the device"):
+        IBMRuntimeExecutor(backend="auto").resolve_backend()
+
+
+def test_heavy_hex_save_rebuild_and_local_submission(tmp_path, capsys) -> None:
+    common = ["heavy-hex", "--spins", "6", "--bases", "z,x", "--output-root", str(tmp_path)]
+    report = _cli_json([*common, "--save", "--run-name", "dry"], capsys)
+    run = load_run(report["run_dir"])
+    assert run.manifest.bundle["kind"] == "heavy_hex" and not run.manifest.jobs
+    assert run.manifest.bundle["heavy_hex_embedding"]["spin_qubits"] == FEZ_HEXAGON
+    assert run.load_predictions()["energy"] == pytest.approx(_hexagon_energy(1.0))
+    rebuilt = rebuild_bundle(load_run(run.path))
+    assert rebuilt.kind == "heavy_hex"
+    assert list(rebuilt.physical_layout) == run.manifest.bundle["physical_layout"]
+    for basis in ("z", "x"):
+        assert add_final_measurements(rebuilt, basis) == run.load_circuits(basis)[0]
+    with pytest.raises(SystemExit):
+        main(["jobs", "status", str(run.path)])
+    assert "dry run" in capsys.readouterr().err
+
+    # --submit opens the executor lock; FakeFez noisy simulation is slow, so the
+    # planted model serves the jobs (same count-key format as Aer).
+    planted = PlantedExecutor(shots=4000, seed=11)
+
+    def serve(self, bundle, plan):
+        assert self.hardware_submission_enabled
+        return planted.submit(bundle, plan.basis)
+
+    with mock.patch.object(IBMRuntimeExecutor, "submit_plan", serve):
+        assert main([*common, "--submit", "--run-name", "sub"]) == 0
+    submitted = json.loads(capsys.readouterr().out)
+    assert submitted["submitted"] and set(submitted["jobs"]) == {"z", "x"}
+    analysis = submitted["analysis"]
+    assert analysis["direct_unconditioned_energy"] == pytest.approx(_hexagon_energy(1.0), abs=0.2)
+    assert analysis["planted_max_abs_z_score"] < 4.0
+
+    run_dir = submitted["run_dir"]
+    assert main(["jobs", "fetch", run_dir]) == 0  # counts already stored in-session
+    capsys.readouterr()
+    assert main(["jobs", "analyse", run_dir]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["direct_unconditioned_energy"] == analysis["direct_unconditioned_energy"]
+
+    lost = load_run(run_dir)
+    lost.manifest = replace(
+        lost.manifest, jobs=tuple(replace(r, status="SUBMITTED") for r in lost.manifest.jobs)
+    )
+    lost.save()
+    for path in (lost.path / "counts").iterdir():
+        path.unlink()
+    assert main(["jobs", "fetch", run_dir]) == 1
+    assert "must be fetched in that session" in capsys.readouterr().err
+
+
+class _RuntimeJob:
+    def __init__(self, status: str, record: str = "", system: str = "") -> None:
+        self._status, self._record, self._system = status, record, system
+
+    def status(self) -> str:
+        return self._status
+
+    def result(self):
+        data = DataBin(
+            record=BitArray.from_samples([self._record] * 4, num_bits=len(self._record)),
+            system=BitArray.from_samples([self._system] * 4, num_bits=len(self._system)),
+        )
+        return [SamplerPubResult(data, metadata={"shots": 4})]
+
+    def metrics(self):
+        return {"usage": {"qpu_charge_time_seconds": 1.5}}
+
+
+def test_jobs_status_and_fetch_by_id_for_remote_runs(tmp_path, capsys) -> None:
+    report = _cli_json(
+        ["heavy-hex", "--spins", "6", "--bases", "z,x", "--save", "--output-root", str(tmp_path)],
+        capsys,
+    )
+    run = load_run(report["run_dir"])
+    run.manifest = replace(run.manifest, local_backend=False)  # as if sent to ibm_fez
+    handles = {
+        basis: ExecutionJob(
+            provider="ibm",
+            backend="fake_fez",
+            raw_job=SimpleNamespace(job_id=lambda b=basis: f"job-{b}", status=lambda: "QUEUED"),
+            loader=lambda raw: raw,
+            metadata={"basis": basis, "shots": 4},
+        )
+        for basis in ("z", "x")
+    }
+    record_jobs(run, handles)
+    queue = {"job-z": _RuntimeJob("RUNNING"), "job-x": _RuntimeJob("QUEUED")}
+    stub = SimpleNamespace(retrieve_job=lambda job_id: queue[job_id])
+    with mock.patch.object(runs, "executor_for_run", return_value=stub) as factory:
+        assert main(["jobs", "status", str(run.path), "--profile", "lab"]) == 0
+        status = json.loads(capsys.readouterr().out)
+        assert {b: row["status"] for b, row in status["jobs"].items()} == {
+            "z": "RUNNING",
+            "x": "QUEUED",
+        }
+        assert factory.call_args.kwargs == {"profile": "lab", "instance": None}
+
+        queue["job-z"] = _RuntimeJob("DONE", "0" * 12, "0" * 6)
+        queue["job-x"] = _RuntimeJob("DONE", "0" * 12, "0" * 6)
+        assert main(["jobs", "fetch", str(run.path)]) == 0
+        fetched = json.loads(capsys.readouterr().out)
+    assert fetched["fetched"] == ["x", "z"]
+    reloaded = load_run(run.path)
+    assert [r.status for r in reloaded.manifest.jobs] == ["DONE", "DONE"]
+    assert reloaded.load_counts("z") == {"000000 000000000000": 4}
+    assert reloaded.manifest.job("z").usage_seconds == 1.5
+
+
+# ----------------------------------------------------------- experiment files
+def test_experiment_files_are_validated_strictly() -> None:
+    pilot = load_experiment_file(ROOT / "experiments" / "pilot_heavy_hex_fez.json")
+    assert [p["spins"] for p in pilot["patches"]] == [6, 14]
+    assert (pilot["betas"], pilot["bases"], pilot["input"]) == (
+        [0.5, 1.0, 1.5],
+        ["ancilla", "z", "x"],
+        "measure_plus",
+    )
+    ionq = load_experiment_file(ROOT / "experiments" / "ionq_2x2_random_basis.json")
+    assert ionq["provider_options"]["noise_model"] == "aria-1" and ionq["bases"] == ["z", "x"]
+
+    base = {
+        "schema": "gauge-ite-experiment/1",
+        "name": "t",
+        "provider": "planted",
+        "backend": "fake_fez",
+        "shots": 10,
+        "betas": [1.0],
+        "patches": [{"type": "heavy_hex", "spins": 6}],
+    }
+    assert validate_experiment_file(base)["calibration"] is True
+    bad = [
+        ({"shot": 5}, r"Unknown experiment key\(s\) \['shot'\]"),
+        ({"profile_token": "x"}, "looks like a credential"),
+        ({"provider_options": {"api_key": "x"}}, "looks like a credential"),
+        ({"patches": [{"type": "heavy_hex", "spins": 6, "qubits": 3}]}, r"unknown key\(s\)"),
+        ({"input": "basis"}, "basis_bits is required"),
+        ({"provider": "ionq"}, "heavy_hex patches run with provider"),
+        ({"backend": "auto"}, "need backend"),
+        ({"schema": "v0"}, "schema must be"),
+        ({"betas": [0.0]}, "positive"),
+        ({"provider_options": {"noise_model": "a"}}, "Unknown provider option"),
+    ]
+    for change, message in bad:
+        with pytest.raises(ValueError, match=message):
+            validate_experiment_file({**base, **change})
+
+
+def test_experiment_runner_dry_run_and_planted_rehearsal(tmp_path) -> None:
+    experiment = {
+        "schema": "gauge-ite-experiment/1",
+        "name": "mini",
+        "provider": "ibm",
+        "backend": "fake_fez",
+        "shots": 1000,
+        "betas": [1.0],
+        "bases": ["z"],
+        "patches": [{"type": "heavy_hex", "spins": 6}],
+        "optimization_level": 1,
+    }
+    explode = AssertionError("dry run must not submit")
+    with mock.patch.object(IBMRuntimeExecutor, "submit_plan", side_effect=explode):
+        (row,) = run_experiment_file(experiment, output_root=tmp_path, stamp="T")
+    assert row["run_dir"].endswith("T-mini-hh6-beta1") and row["dynamic"] and not row["submitted"]
+    run = load_run(row["run_dir"])
+    assert run.manifest.compile_stats["z"]["swap_count"] == 0 and not run.manifest.jobs
+    assert row["predicted_energy"] == pytest.approx(_hexagon_energy(1.0))
+
+    rehearsal = {**experiment, "provider": "planted", "bases": ["ancilla", "z", "x"]}
+    rehearsal.update(shots=4000, betas=[0.5, 1.5], optimization_level=None)
+    rows = run_experiment_file(rehearsal, submit=True, output_root=tmp_path / "planted")
+    assert [r["beta"] for r in rows] == [0.5, 1.5]
+    for row in rows:
+        assert row["submitted"] and row["status"] == {"ancilla": "DONE", "z": "DONE", "x": "DONE"}
+        assert row["measured_energy"] == pytest.approx(_hexagon_energy(row["beta"]), abs=0.2)
+        summary = json.loads((Path(row["run_dir"]) / "analysis" / "summary.json").read_text())
+        assert summary["planted_max_abs_z_score"] < 4.0
+        assert summary["predictions"]["energy"] == pytest.approx(row["predicted_energy"])
+
+
+@pytest.mark.slow
+def test_shipped_experiment_files_dry_run_offline(tmp_path) -> None:
+    explode = AssertionError("dry run must not submit")
+    with mock.patch.object(IBMRuntimeExecutor, "submit_plan", side_effect=explode):
+        pilot = run_experiment_file(
+            ROOT / "experiments" / "pilot_heavy_hex_fez.json", output_root=tmp_path
+        )
+    assert [(r["patch"], r["beta"]) for r in pilot] == [
+        (patch, beta) for patch in ("hh6", "hh14") for beta in (0.5, 1.0, 1.5)
+    ]
+    for row in pilot:
+        stats = load_run(row["run_dir"]).manifest.compile_stats
+        assert all(s["swap_count"] == 0 and not s["problems"] for s in stats.values())
+    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no IonQ provider")):
+        (ionq,) = run_experiment_file(
+            ROOT / "experiments" / "ionq_2x2_random_basis.json", output_root=tmp_path
+        )
+    stats = load_run(ionq["run_dir"]).manifest.compile_stats["z"]
+    assert (stats["num_qubits"], stats["num_instances"]) == (12, 32)
+
+
+# ------------------------------------------------------------ planted, misc
+def test_planted_provider_and_rough_qpu_estimates(capsys) -> None:
+    executor = create_executor(ExecutionConfig(provider="planted", shots=100, seed=3))
+    assert isinstance(executor, PlantedExecutor) and (executor.shots, executor.seed) == (100, 3)
+    with pytest.raises(ValueError, match="accepted options: none"):
+        ExecutionConfig(provider="planted", provider_options={"noise_model": "aria-1"})
+    with pytest.raises(ValueError, match="runs offline"):
+        create_executor(ExecutionConfig(provider="planted", profile="lab"))
+    argv = ["run", "--provider", "planted", "--rows", "1", "--cols", "2", "--steps", "1"]
+    assert main([*argv, "--shots", "200"]) == 0
+    assert "provider=planted, backend=planted, job_id=planted-ancilla-seed2026" in (
+        capsys.readouterr().out
+    )
+
+    circuit = SimpleNamespace(estimate_duration=lambda target, unit: 2e-6)
+    backend = SimpleNamespace(target=object(), default_rep_delay=250e-6)
+    assert qpu_time_estimate(circuit, backend, 1000)["seconds"] == 0.252
+    assert qpu_time_estimate(circuit, SimpleNamespace(target=object()), 1000) is None
+
+    def broken(target, unit):
+        raise RuntimeError("no durations")
+
+    assert qpu_time_estimate(SimpleNamespace(estimate_duration=broken), backend, 10) is None
+
+
+def test_package_import_loads_no_provider_sdk() -> None:
+    code = (
+        "import sys, types\n"
+        "stub = types.ModuleType('gauge_simulation.hamiltonian')\n"
+        "stub.GaugeModel = object  # pre-existing module that imports qiskit_ibm_runtime\n"
+        "sys.modules['gauge_simulation.hamiltonian'] = stub\n"
+        "import gauge_simulation.ancilla_resolved as package\n"
+        "assert package.create_run and package.IonQExecutor and package.IBMRuntimeExecutor\n"
+        "print(sorted(m for m in ('qiskit_ibm_runtime', 'qiskit_ionq') if m in sys.modules))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[]"

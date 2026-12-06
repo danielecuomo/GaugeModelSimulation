@@ -1,0 +1,21 @@
+{
+  "schema": "gauge-ite-experiment/1",
+  "name": "ionq_2x2_random_basis",
+  "description": "2x2 open TFIM, one-step ITE with 32 random-basis input instances on the IonQ cloud simulator with the aria-1 noise model.",
+  "provider": "ionq",
+  "backend": "simulator",
+  "shots": 4000,
+  "seed": 2026,
+  "betas": [0.75],
+  "bases": ["z", "x"],
+  "patches": [
+    {"type": "rectangular", "rows": 2, "cols": 2, "boundary": "open"}
+  ],
+  "protocol": {"steps": 1, "angle_mapping": "exact_kraus"},
+  "provider_options": {
+    "noise_model": "aria-1",
+    "input_instances": 32,
+    "mixed_input": "random_basis"
+  },
+  "notes": "The dry run compiles offline for a generic all-to-all CNOT basis. --submit sends jobs to the IonQ cloud simulator and needs IONQ_API_KEY in the environment."
+}
