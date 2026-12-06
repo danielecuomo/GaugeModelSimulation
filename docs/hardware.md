@@ -88,7 +88,11 @@ the planted model, Aer) until you pass `--submit`.
    the transpiled circuits of the dry run and stores the job ids in the
    manifest. On a fake backend `--submit` runs a local noisy simulation. That
    is slow beyond a few qubits (minutes for 18 qubits), and its results are
-   fetched and analysed immediately.
+   fetched and analysed immediately. A faster rehearsal, used by
+   `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb`, passes
+   `AerSimulator.from_backend(FakeFez(), method="matrix_product_state",
+   chop_threshold=1e-30)` as the executor's `backend`: the same noise model at
+   about 1 ms per shot plus 6 s per job.
 
 6. **Fetch later, by job id**, from any session:
 
@@ -161,6 +165,18 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
 python scripts/run_experiment.py experiments/pilot_heavy_hex_fez.json --output-root runs
 python scripts/run_experiment.py experiments/pilot_heavy_hex_fez.json --submit   # go-ahead only
 ```
+
+`experiments/pilot_heavy_hex_fez_static_control.json` is the control for the
+pilot: the 6-spin patch at beta = 1 with a fixed `basis` input, which makes the
+circuit static (2 jobs). For the ideal circuit, and for Pauli noise, gauge
+covariance makes its gauge-invariant estimators equal to the `measure_plus`
+ones (`docs/physics.md`). T1 decay and asymmetric readout are not gauge
+covariant, so a difference between the two runs measures them. On the FakeFez
+noise model (Aer MPS, 20000 shots per basis) the energies of `measure_plus`,
+`zero`, all-ones and three random basis inputs agree: −4.432 to −4.467,
+± 0.018 each, χ² = 2.26 on 5 dof, against ideal −4.852. Aer's model has no
+idle relaxation and no readout asymmetry, so only the device can show the
+effect.
 
 The runner does a dry run by default and works offline for fake backends and
 the planted provider. To rehearse a whole run, use `"provider": "planted"`: it

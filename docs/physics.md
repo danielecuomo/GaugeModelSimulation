@@ -191,6 +191,24 @@ inputs differ in what they test:
   state does. The price is a mid-circuit measurement layer: a dynamic circuit,
   a longer run time and extra measurement error.
 
+**Noise breaks the equivalence unless it is gauge covariant.** The argument
+carries over to a noisy circuit only if every noise channel $\mathcal N$
+satisfies $\mathcal N(G\rho G^\dagger)=G\,\mathcal N(\rho)\,G^\dagger$. Pauli
+channels do, because $XPX=\pm P$, so depolarising and dephasing noise keep
+all inputs equivalent. Amplitude damping ($T_1$) and asymmetric readout do
+not: conjugating decay towards $|0\rangle$ by $X$ gives decay towards
+$|1\rangle$. With such noise, a fixed basis input biases the gauge-invariant
+estimators by an amount that depends on its bits. A uniform mixture of inputs
+is the maximally mixed input for any noise, by linearity. `measure_plus`
+realises that mixture shot by shot, up to errors of the scratch measurement
+itself; a set of random basis instances realises it as an average over
+instances. On the FakeFez noise model (6-spin patch, $\beta=1$, 20000 shots
+per basis) six inputs give energies from $-4.432$ to $-4.467$, $\pm0.018$
+each, with $\chi^2=2.26$ on 5 degrees of freedom. That model has no idle
+relaxation and no readout asymmetry, so the comparison has to be repeated on
+the device: `experiments/pilot_heavy_hex_fez_static_control.json` is the
+static-input control for the `measure_plus` pilot.
+
 ## 6. Validation
 
 | check | result |
@@ -206,7 +224,7 @@ inputs differ in what they test:
 amplitudes are discarded and exact probabilities are biased. The resulting
 energy errors are $-2.6\times10^{-6}$ (4-cycle, 16 qubits, $\beta=2$),
 $-3.5\times10^{-5}$ (5-chain and 5-ring, $\beta=1.5$) and $-1.50\times10^{-3}$
-(hexagon, 18 qubits, $\beta=1.5$). `backends.default_simulator` sets
+(hexagon, 24 qubits with the purification reference, $\beta=1.5$). `backends.default_simulator` sets
 `chop_threshold=1e-30`. All these cases then agree with the closed forms to
 about $10^{-12}$ (hexagon: $6\times10^{-13}$, all 262144 outcomes kept), and
 the truncation threshold makes no visible difference.

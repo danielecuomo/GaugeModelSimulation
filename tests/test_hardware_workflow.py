@@ -228,6 +228,11 @@ def test_experiment_files_are_validated_strictly() -> None:
     )
     ionq = load_experiment_file(ROOT / "experiments" / "ionq_2x2_random_basis.json")
     assert ionq["provider_options"]["noise_model"] == "aria-1" and ionq["bases"] == ["z", "x"]
+    control = load_experiment_file(ROOT / "experiments" / "pilot_heavy_hex_fez_static_control.json")
+    assert (control["input"], control["betas"], control["bases"]) == ("basis", [1.0], ["z", "x"])
+    assert control["patches"][0]["basis_bits"] == [1, 0, 0, 1, 0, 0]
+    for path in sorted((ROOT / "experiments").glob("*.json")):
+        load_experiment_file(path)  # every shipped file validates
 
     base = {
         "schema": "gauge-ite-experiment/1",

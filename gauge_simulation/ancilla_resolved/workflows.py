@@ -520,18 +520,13 @@ def heavy_hex_bundle(
         return build_heavy_hex_bundle(embedding, spec, beta, input_strategy=input_strategy)
     if basis_bits is None or len(basis_bits) != embedding.num_spins:
         raise ValueError(f"input 'basis' needs basis_bits with {embedding.num_spins} bits.")
-    try:
-        return build_heavy_hex_bundle(
-            embedding,
-            spec,
-            beta,
-            input_strategy=input_strategy,
-            basis_bits=tuple(int(bit) for bit in basis_bits),
-        )
-    except TypeError as exc:
-        raise ValueError(
-            "This version of heavy_hex.build_heavy_hex_bundle has no basis input yet."
-        ) from exc
+    return build_heavy_hex_bundle(
+        embedding,
+        spec,
+        beta,
+        input_strategy=input_strategy,
+        basis_bits=tuple(int(bit) for bit in basis_bits),
+    )
 
 
 #: Per-term columns of :func:`planted.per_term_predictions` kept in predictions.json.

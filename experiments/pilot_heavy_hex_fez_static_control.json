@@ -1,0 +1,20 @@
+{
+  "schema": "gauge-ite-experiment/1",
+  "name": "pilot_heavy_hex_fez_static_control",
+  "description": "Control for the pilot: the 6-spin patch at beta = 1 with a fixed basis input, a static circuit without mid-circuit measurements. Gauge covariance makes its gauge-invariant estimators equal to the measure_plus ones for gauge-covariant (Pauli) noise; a difference measures non-covariant noise such as T1 decay or readout asymmetry.",
+  "provider": "ibm",
+  "backend": "fake_fez",
+  "shots": 4000,
+  "seed": 2026,
+  "betas": [1.0],
+  "bases": ["z", "x"],
+  "patches": [
+    {"type": "heavy_hex", "spins": 6, "basis_bits": [1, 0, 0, 1, 0, 0]}
+  ],
+  "gamma": 0.7853981633974483,
+  "eta": 0.7853981633974483,
+  "input": "basis",
+  "calibration": true,
+  "optimization_level": 1,
+  "notes": "basis_bits from numpy.random.default_rng(2026); on the FakeFez hexagon they give z'_u z'_v = -1 on two of the six bonds, so the raw record means E[s_b] = t_b z'_u z'_v carry both signs. Create it right after the pilot so both use the same calibration and patch. Submit only after the explicit go-ahead."
+}
