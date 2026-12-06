@@ -16,7 +16,7 @@ from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez, FakeSherbrooke, FakeTorino
 
 from gauge_simulation.ancilla_resolved import ITEProtocol, PlantedExecutor
-from gauge_simulation.ancilla_resolved.backends import sampled_counts
+from gauge_simulation.ancilla_resolved.backends import default_simulator, sampled_counts
 from gauge_simulation.ancilla_resolved.circuits import (
     add_final_measurements,
     build_tfim_circuit,
@@ -42,9 +42,9 @@ from gauge_simulation.ancilla_resolved.planted import (
 
 BACKENDS = {"fake_fez": FakeFez, "fake_torino": FakeTorino, "fake_sherbrooke": FakeSherbrooke}
 _CACHE: dict = {}
-MPS = AerSimulator(method="matrix_product_state")
-# Static generic circuits go to the statevector: Aer MPS is not exact on the 24-qubit
-# generic hexagon circuit (its exact energy is off by 1.5e-3 at beta = 1.5).
+MPS = default_simulator()
+# Static generic circuits are sampled from the statevector (one evolution, then
+# sampling), which is at least as fast as MPS for them.
 STATEVECTOR = AerSimulator(method="statevector")
 # Aer seeds shot k of a run with seed_simulator + k, so runs whose seeds differ by
 # less than the shot count share most of their samples; keep every run disjoint.
@@ -414,16 +414,15 @@ def test_heavy_hex_sweep_against_planted(num_spins, beta) -> None:
 
 @pytest.mark.slow
 def test_24_spin_flower_patch_against_planted() -> None:
-    """The 66-qubit patch on Aer MPS, with the simulator's advertised 63-qubit cap raised."""
+    """The 66-qubit patch on Aer MPS (the default simulator raises Aer's advertised 63-qubit cap)."""
 
     embedding = _embedding("fake_fez", 24)
     assert (embedding.num_qubits, embedding.cycle_rank, embedding.is_dynamic) == (66, 7, True)
     spec = embedding.spec()
     bundle = build_heavy_hex_bundle(embedding, spec, 1.0)
-    wide = AerSimulator(method="matrix_product_state", n_qubits=128)
     shots = 4000
     counts = {
-        basis: sampled_counts(bundle, basis, shots=shots, seed=300 + SEED_STRIDE * i, backend=wide)
+        basis: sampled_counts(bundle, basis, shots=shots, seed=300 + SEED_STRIDE * i)
         for i, basis in enumerate(("ancilla", "z", "x"))
     }
     table = planted_comparison(bundle, counts["z"], counts["x"], counts["ancilla"])

@@ -113,8 +113,13 @@ def test_closed_forms_match_brute_force_kraus(spec, beta, mapping) -> None:
     assert list(classes["class_id"]) == list(range(spec.lattice.num_classes))
 
 
+@pytest.mark.slow
 def test_closed_forms_match_brute_force_on_a_mixed_hexagon() -> None:
-    """A six-cycle at large beta, with non-uniform couplings and compiled signs."""
+    """A six-cycle at large beta, with non-uniform couplings and compiled signs.
+
+    About 50k dense 64x64 products: 2.5 s on an idle machine, minutes when the
+    BLAS threads compete with other jobs, hence ``slow``.
+    """
 
     spec = TFIMSpec.from_lattice(
         honeycomb_patch("hexagon"),

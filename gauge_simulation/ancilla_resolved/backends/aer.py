@@ -18,6 +18,29 @@ from ..models import TFIMSpec
 from ..protocols import ITEProtocol
 
 
+MPS_CHOP_THRESHOLD = 1e-30
+
+
+def default_simulator(num_qubits: int | None = None) -> AerSimulator:
+    """Noiseless Aer simulator used by every helper here that gets no ``backend``.
+
+    Matrix-product-state method with ``chop_threshold=1e-30``. Aer's default
+    MPS ``chop_threshold`` (1e-8) zeroes small values while the MPS is updated
+    and biases exact probabilities of wider circuits: the generic one-step
+    energy of a 4-cycle at beta = 2 is off by -2.6e-6, of a hexagon at
+    beta = 1.5 by -1.5e-3 (``tests/test_aer_backend.py``). The MPS truncation
+    threshold made no difference in the same checks. ``num_qubits`` above the
+    advertised limit (63) raises it, for wide heavy-hex circuits; the MPS
+    method itself has no such limit.
+    """
+
+    options = {"method": "matrix_product_state", "chop_threshold": MPS_CHOP_THRESHOLD}
+    simulator = AerSimulator(**options)
+    if num_qubits is not None and int(num_qubits) > simulator.num_qubits:
+        simulator = AerSimulator(**options, n_qubits=int(num_qubits))
+    return simulator
+
+
 def _key_to_int(key) -> int:
     if isinstance(key, str):
         compact = key.replace(" ", "")
@@ -34,13 +57,24 @@ def exact_probability_dict(
     basis: str = "ancilla",
     backend=None,
 ) -> dict[int, float]:
-    """Return an exact ideal probability dictionary from Aer MPS."""
+    """Return exact ideal probabilities of the record (and system) bits.
+
+    Keys are integers with record bit ``j`` at bit position ``j`` (system bits
+    follow); the default backend is :func:`default_simulator`. Bundles that
+    measure their record mid-circuit (measure-reset trajectories, heavy-hex)
+    are rejected: their record no longer sits on qubits at the end.
+    """
 
     basis = basis.lower()
     if basis not in {"ancilla", "z", "x"}:
         raise ValueError("basis must be 'ancilla', 'z', or 'x'.")
-    if bundle.protocol.architecture == "measure_reset_trajectory":
-        raise ValueError("Exact deferred probabilities do not support mid-circuit measurement.")
+    if bundle.layout.dynamic_record_register_name is not None:
+        raise ValueError(
+            "Exact deferred probabilities do not support mid-circuit measurement "
+            f"(architecture={bundle.protocol.architecture!r}, kind={bundle.kind!r}). "
+            "Sample the bundle with sampled_counts, or use the closed forms in "
+            "planted.py for one-step bundles."
+        )
 
     circuit = bundle.circuit.copy()
     qubits = list(bundle.layout.record_qubits)
@@ -51,7 +85,7 @@ def exact_probability_dict(
         qubits.extend(bundle.layout.system_qubits)
     label = f"{basis}_probabilities"
     circuit.save_probabilities_dict(qubits=qubits, label=label)
-    backend = backend or AerSimulator(method="matrix_product_state")
+    backend = backend or default_simulator(circuit.num_qubits)
 
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
@@ -77,7 +111,7 @@ def sampled_counts(
 
     if shots <= 0:
         raise ValueError("shots must be positive.")
-    backend = backend or AerSimulator(method="matrix_product_state")
+    backend = backend or default_simulator(bundle.circuit.num_qubits)
     measured = add_final_measurements(bundle, basis=basis)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
@@ -184,7 +218,7 @@ def probability_sweep(
     class_tables = []
     branch_tables = []
     bundles = []
-    backend = backend or AerSimulator(method="matrix_product_state")
+    backend = backend or default_simulator()
     for beta in beta_values:
         protocol = ITEProtocol(
             beta=float(beta),
@@ -347,7 +381,7 @@ def exact_conditioned_energies(
         raise ValueError(
             "Static branch-energy interpretation is enabled only for a one-step circuit."
         )
-    backend = backend or AerSimulator(method="matrix_product_state")
+    backend = backend or default_simulator(bundle.circuit.num_qubits)
     z_probabilities = exact_probability_dict(bundle, "z", backend=backend)
     x_probabilities = exact_probability_dict(bundle, "x", backend=backend)
     z_rows = _joint_rows(bundle, z_probabilities, "z")

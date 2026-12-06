@@ -8,8 +8,9 @@ Usage (from the repository root)::
 
 For every (spins, beta) the script embeds a honeycomb patch on a fake IBM
 device (FakeFez by default), builds the native heavy-hex bundle and samples
-the ancilla, Z and X bases on Aer's matrix-product-state simulator (noiseless;
-its 63-qubit cap is raised so the 66-qubit 24-spin patches fit). It compares
+the ancilla, Z and X bases on Aer's matrix-product-state simulator
+(``backends.default_simulator``: noiseless, chop_threshold 1e-30, qubit cap
+raised for the 66-qubit 24-spin patches). It compares
 
 * every per-term correlator, every cycle flux and the direct energy with
   ``planted.planted_comparison`` (z-scores);
@@ -37,7 +38,7 @@ from qiskit_aer import AerSimulator
 from scipy.stats import chi2
 
 from gauge_simulation.ancilla_resolved import ITEProtocol, PlantedExecutor
-from gauge_simulation.ancilla_resolved.backends import sampled_counts
+from gauge_simulation.ancilla_resolved.backends import default_simulator, sampled_counts
 from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
 from gauge_simulation.ancilla_resolved.execution import decode_counts
 from gauge_simulation.ancilla_resolved.heavy_hex import (
@@ -68,12 +69,6 @@ def _fake_backend(name: str):
     return getattr(fake_provider, classes[name])()
 
 
-def _simulator(num_qubits: int) -> AerSimulator:
-    """Noiseless MPS simulator whose advertised qubit count covers the circuit."""
-
-    return AerSimulator(method="matrix_product_state", n_qubits=max(63, num_qubits))
-
-
 def class_law_check(bundle, counts, expected: pd.DataFrame) -> dict[str, float]:
     """Chi-square test (bins with expected count < 5 pooled) and TVD of the class law."""
 
@@ -99,7 +94,7 @@ def validate_patch(backend, num_spins: int, beta: float, shots: int, seed: int) 
     embedding = embed_honeycomb(backend, num_spins, qubit_error=qubit_error_scores(backend))
     spec = embedding.spec()
     bundle = build_heavy_hex_bundle(embedding, spec, beta)
-    simulator = _simulator(bundle.circuit.num_qubits)
+    simulator = default_simulator(bundle.circuit.num_qubits)
     expected_classes = native_class_probabilities(spec, beta)
     rows: list[dict] = []
     sources = {}
@@ -145,9 +140,9 @@ def compare_generic(backend, beta: float, shots: int, seed: int) -> dict:
         "heavy": build_heavy_hex_bundle(embedding, spec, beta),
         "generic": build_tfim_circuit(spec, ITEProtocol(beta=beta)),
     }
-    # The static generic circuit (24 qubits) is sampled from the exact statevector:
-    # Aer MPS is not exact on it (its exact energy is off by 1.5e-3 at beta = 1.5).
-    simulators = {"heavy": _simulator(64), "generic": AerSimulator(method="statevector")}
+    # The static generic circuit (24 qubits) is sampled from the statevector:
+    # one evolution, then sampling, at least as fast as MPS for it.
+    simulators = {"heavy": default_simulator(), "generic": AerSimulator(method="statevector")}
     runs = [(label, basis) for label in bundles for basis in ("z", "x")]
     counts = {
         (label, basis): sampled_counts(

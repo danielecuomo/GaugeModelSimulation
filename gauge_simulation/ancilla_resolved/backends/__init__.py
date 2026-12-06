@@ -1,6 +1,7 @@
 """Optional simulation and hardware execution adapters."""
 
 from .aer import (
+    default_simulator,
     exact_class_probabilities,
     exact_conditioned_energies,
     exact_probability_dict,
@@ -13,6 +14,7 @@ from .aer import (
 )
 
 __all__ = [
+    "default_simulator",
     "exact_class_probabilities",
     "exact_conditioned_energies",
     "exact_probability_dict",
