@@ -26,6 +26,11 @@ class RegisterLayout:
     ``dynamic_record_register_name`` is set the record is measured inside the
     circuit into that register (created first), and
     :func:`add_final_measurements` only adds a ``"system"`` register.
+    ``record_qubits_by_step`` names the qubit measured for each record bit; in
+    a dynamic layout a qubit may repeat, because ancillas are reset and reused
+    (across steps in measure-reset trajectories, and within the step when a
+    heavy-hex field term runs on a bond ancilla). Only a static layout keeps
+    every record value on its own qubit until the end of the circuit.
     """
 
     system_qubits: tuple[int, ...]
