@@ -2,18 +2,28 @@
 
 from __future__ import annotations
 
-from ..config import ExecutionConfig
+from ..config import ExecutionConfig, thaw, validate_provider_options
 from .aer import AerExecutor
 from .base import BackendExecutor
 
 
 def create_executor(config: ExecutionConfig | None = None, **overrides) -> BackendExecutor:
-    """Return the requested executor; Aer is the default."""
+    """Return the requested executor; Aer is the default.
+
+    Provider options (``config.provider_options``) are validated per provider
+    and forwarded: IBM accepts ``initial_layout``, ``sampler_options`` and
+    ``require_swap_free``; IonQ accepts ``noise_model``, ``input_instances``,
+    ``mixed_input`` and ``error_mitigation``.  Submission stays locked unless
+    ``config.submit`` is true.
+    """
 
     if config is None:
         config = ExecutionConfig(**overrides)
     elif overrides:
         raise ValueError("Pass either an ExecutionConfig or keyword overrides, not both.")
+
+    options = {key: thaw(value) for key, value in config.provider_options}
+    validate_provider_options(config.provider, options)
 
     if config.provider == "aer":
         backend = (
@@ -37,6 +47,26 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
             instance=config.instance,
             optimization_level=config.resolved_optimization_level,
             submit=config.submit,
+            seed_transpiler=config.seed,
+            **options,
+        )
+    if config.provider == "ionq":
+        from .ionq import IonQExecutor
+
+        if config.profile or config.instance:
+            raise ValueError(
+                "profile/instance are IBM settings; IonQ reads its key from IONQ_API_KEY."
+            )
+        backend = config.backend
+        if isinstance(backend, str) and backend.lower() == "auto":
+            backend = "simulator"
+        return IonQExecutor(
+            backend,
+            shots=config.shots,
+            submit=config.submit,
+            seed=config.seed,
+            optimization_level=config.resolved_optimization_level,
+            **options,
         )
     if config.provider == "quantinuum":
         if isinstance(config.backend, str):

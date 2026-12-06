@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import json
 from pathlib import Path
 from typing import Sequence
 
 import numpy as np
 
-from .config import ExecutionConfig, ExperimentConfig, OBSERVABLES
+from .config import ExecutionConfig, ExperimentConfig, OBSERVABLES, thaw
 from .circuits import build_tfim_circuit
 from .execution import decode_counts
+from .executors import create_executor
 from .experiments import ExperimentResult, GaugeITEExperiment
 from .models import TFIMSpec
 from .protocols import ANGLE_MAPPINGS, ARCHITECTURES, INPUT_MODES, ITEProtocol
 from .workflows import (
     inspect_architectures,
+    lattice_label,
     quickstart_report,
 )
 
@@ -40,6 +43,22 @@ def _bit_values(value: str) -> tuple[int, ...]:
     if not compact or set(compact) - {"0", "1"}:
         raise argparse.ArgumentTypeError("basis bits must contain only 0 and 1")
     return tuple(int(bit) for bit in compact)
+
+
+def _provider_option(value: str) -> tuple[str, object]:
+    """Parse ``KEY=VALUE``; VALUE is JSON when it parses, otherwise a string."""
+
+    key, separator, raw = value.partition("=")
+    key = key.strip()
+    if not separator or not key:
+        raise argparse.ArgumentTypeError(
+            f"provider options must look like KEY=VALUE, got {value!r}"
+        )
+    try:
+        parsed: object = json.loads(raw)
+    except json.JSONDecodeError:
+        parsed = raw
+    return key, parsed
 
 
 def _add_model_arguments(parser: argparse.ArgumentParser) -> None:
@@ -126,6 +145,35 @@ def _command_quickstart(args) -> int:
     return 0
 
 
+def _dry_run(args, spec: TFIMSpec, protocol: ITEProtocol, config: ExecutionConfig) -> int:
+    """Compile only and print the plan as JSON; nothing is submitted."""
+
+    executor = create_executor(config)
+    compile_plan = getattr(executor, "compile", None)
+    if compile_plan is None:
+        raise ValueError(
+            f"--dry-run is available for --provider ibm or ionq, not {config.provider!r}."
+        )
+    bundle = build_tfim_circuit(spec, protocol)
+    bases = ("z", "x") if args.observable == "energy" else (args.basis,)
+    report = {
+        "dry_run": True,
+        "submitted": False,
+        "provider": config.provider,
+        "backend": config.backend if isinstance(config.backend, str) else repr(config.backend),
+        "shots": config.shots,
+        "seed": config.seed,
+        "optimization_level": config.resolved_optimization_level,
+        "provider_options": {key: thaw(value) for key, value in config.provider_options},
+        "observable": args.observable,
+        "lattice": lattice_label(spec.lattice),
+        "protocol": asdict(protocol),
+        "plans": {basis: compile_plan(bundle, basis).to_dict() for basis in bases},
+    }
+    print(json.dumps(report, indent=2, sort_keys=True, default=str))
+    return 0
+
+
 def _command_run(args) -> int:
     spec = _spec_from_args(args)
     protocol = _protocol_from_args(args)
@@ -137,8 +185,11 @@ def _command_run(args) -> int:
         optimization_level=args.optimization_level,
         profile=args.profile,
         instance=args.instance,
-        submit=args.submit,
+        submit=args.submit and not args.dry_run,
+        provider_options=tuple(args.provider_option or ()),
     )
+    if args.dry_run:
+        return _dry_run(args, spec, protocol, execution_config)
     experiment = GaugeITEExperiment(spec, protocol, execution=execution_config)
     if args.observable == "energy":
         result = experiment.run("energy")
@@ -280,7 +331,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = subparsers.add_parser(
         "run",
-        help="Run on Aer (default) or explicitly submit to IBM hardware.",
+        help="Run on Aer (default), dry-run, or explicitly submit to IBM/IonQ.",
     )
     _add_model_arguments(run)
     _add_protocol_arguments(run)
@@ -291,18 +342,38 @@ def build_parser() -> argparse.ArgumentParser:
         default="class_probabilities",
         help="Energy automatically runs both Z and X measurement circuits.",
     )
-    run.add_argument("--provider", choices=("aer", "ibm"), default="aer")
+    run.add_argument("--provider", choices=("aer", "ibm", "ionq"), default="aer")
     run.add_argument(
         "--backend",
         default="auto",
-        help="Aer uses its default simulator; IBM 'auto' chooses the least busy compatible device.",
+        help=(
+            "Aer uses its default simulator; IBM 'auto' chooses the least busy compatible "
+            "device, 'fake_fez'/'fake_torino'/... are offline fake devices; IonQ accepts "
+            "'simulator' (default) or 'qpu.<device>'."
+        ),
     )
     run.add_argument("--profile", help="Name of a locally saved IBM Runtime profile.")
     run.add_argument("--instance", help="Optional IBM Cloud CRN or service instance.")
     run.add_argument(
+        "--provider-option",
+        action="append",
+        type=_provider_option,
+        metavar="KEY=VALUE",
+        help=(
+            "Provider-specific option, repeatable; VALUE is parsed as JSON when possible. "
+            "IBM: initial_layout, sampler_options, require_swap_free. IonQ: noise_model, "
+            "input_instances, mixed_input, error_mitigation."
+        ),
+    )
+    run.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Compile only (IBM/IonQ) and print the plan as JSON; never submits.",
+    )
+    run.add_argument(
         "--submit",
         action="store_true",
-        help="Required safety confirmation before a real IBM hardware job is submitted.",
+        help="Required safety confirmation before a real IBM or IonQ job is submitted.",
     )
     run.add_argument("--shots", type=int, default=4096)
     run.add_argument("--seed", type=int, default=2026)
@@ -310,7 +381,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--optimization-level",
         type=int,
         choices=range(4),
-        help="Defaults to 0 for Aer and 3 for IBM hardware.",
+        help="Defaults to 0 for Aer, 3 for IBM and 1 for IonQ.",
     )
     run.add_argument(
         "--save",
