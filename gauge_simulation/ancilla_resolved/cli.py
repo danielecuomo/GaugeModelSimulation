@@ -312,6 +312,161 @@ def _command_classify(args) -> int:
     return 0
 
 
+def _qubit_values(value: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(item) for item in value.split(",") if item.strip())
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected comma-separated qubits, got {value!r}") from exc
+
+
+def _basis_names(value: str) -> tuple[str, ...]:
+    names = tuple(dict.fromkeys(item.strip().lower() for item in value.split(",") if item.strip()))
+    if not names or set(names) - {"ancilla", "z", "x"}:
+        raise argparse.ArgumentTypeError(f"bases must be drawn from ancilla,z,x; got {value!r}")
+    return names
+
+
+def _print_json(value: object) -> None:
+    print(json.dumps(value, indent=2, sort_keys=True, default=str))
+
+
+def _command_heavy_hex(args) -> int:
+    """Embed, build and compile a heavy-hex patch; save or submit only on request."""
+
+    from .executors.ibm import IBMRuntimeExecutor
+    from .runs import analyse_run, create_run, fetch_results, submit_run
+    from .workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
+
+    executor = IBMRuntimeExecutor(
+        backend=args.backend,
+        shots=args.shots,
+        profile=args.profile,
+        instance=args.instance,
+        optimization_level=args.optimization_level,
+        submit=args.submit,
+        seed_transpiler=args.seed,
+    )
+    backend = executor.resolve_backend()  # device names need the saved profile
+    embedding, spec = heavy_hex_patch(
+        backend,
+        args.spins,
+        calibration=not args.no_calibration,
+        exclude=args.exclude,
+        gamma=args.gamma,
+        eta=args.eta,
+    )
+    bundle = heavy_hex_bundle(embedding, spec, args.beta, args.input, args.basis_bits)
+    predictions = planted_predictions(spec, args.beta)
+    plans = {basis: executor.compile(bundle, basis) for basis in args.bases}
+    report: dict[str, object] = {
+        "dry_run": not args.submit,
+        "submitted": False,
+        "backend": plans[args.bases[0]].backend_name,
+        "shots": args.shots,
+        "seed_transpiler": args.seed,
+        "optimization_level": args.optimization_level,
+        "beta": args.beta,
+        "input": args.input,
+        "basis_bits": None if args.basis_bits is None else list(args.basis_bits),
+        "dynamic": any(plan.dynamic for plan in plans.values()),
+        "embedding": {
+            **embedding.summary(),
+            "spin_qubits": list(embedding.spin_qubits),
+            "bond_ancillas": list(embedding.bond_ancillas),
+            "field_qubits": list(embedding.field_qubits),
+            "physical_layout": list(bundle.physical_layout),
+            "calibration_aware": not args.no_calibration,
+            "excluded": list(args.exclude),
+        },
+        "plans": {basis: plan.to_dict() for basis, plan in plans.items()},
+        "predictions": predictions,
+    }
+    if args.save or args.submit:
+        run = create_run(
+            bundle,
+            executor,
+            bases=args.bases,
+            root=args.output_root,
+            run_id=args.run_name,
+            plans=plans,
+            predictions=predictions,
+        )
+        report["run_dir"] = str(run.path)
+        if args.submit:
+            jobs = submit_run(run, executor, bundle)
+            report["submitted"] = True
+            report["jobs"] = {basis: list(job.job_ids) for basis, job in jobs.items()}
+            if run.manifest.local_backend:
+                fetch_results(run, jobs=jobs, bundle=bundle)
+                report["analysis"] = analyse_run(run, bundle=bundle)["summary"]
+            else:
+                report["next_step"] = f"gauge-ite jobs fetch {run.path}"
+    _print_json(report)
+    return 0
+
+
+_LOCAL_RUN_MESSAGE = (
+    "Run {run_id!r} used a local backend ({backend}); its jobs lived in the Python session "
+    "that submitted them, so their results must be fetched in that session "
+    "(runs.fetch_results(run, jobs=...)). Re-run it to get new results."
+)
+
+
+def _job_rows(run) -> dict[str, object]:
+    return {
+        record.basis: {
+            "job_ids": list(record.job_ids),
+            "status": record.status,
+            "counts": record.counts_path,
+            **({"error": record.metadata["error"]} if "error" in record.metadata else {}),
+        }
+        for record in run.manifest.jobs
+    }
+
+
+def _command_jobs(args) -> int:
+    """Status, fetch-by-id and analysis of a saved run directory."""
+
+    import sys
+
+    from .runs import analyse_run, executor_for_run, fetch_results, load_run, refresh_status
+
+    run = load_run(args.run_dir)
+    if args.jobs_command == "analyse":
+        _print_json(analyse_run(run)["summary"])
+        return 0
+    if not run.manifest.jobs:
+        raise ValueError(f"Run {run.run_id!r} has no submitted jobs (it was a dry run).")
+    pending = [
+        record.basis
+        for record in run.manifest.jobs
+        if record.status != "DONE" or not run.counts_path(record.basis).exists()
+    ]
+    report: dict[str, object] = {
+        "run_id": run.run_id,
+        "provider": run.manifest.provider,
+        "backend": run.manifest.backend,
+        "local_backend": run.manifest.local_backend,
+    }
+    if run.manifest.local_backend:
+        report["jobs"] = _job_rows(run)
+        _print_json(report)
+        if pending:
+            message = _LOCAL_RUN_MESSAGE.format(run_id=run.run_id, backend=run.manifest.backend)
+            print(message, file=sys.stderr)
+        return 1 if pending and args.jobs_command == "fetch" else 0
+    executor = executor_for_run(run.manifest, profile=args.profile, instance=args.instance)
+    if args.jobs_command == "status":
+        refresh_status(run, executor=executor)
+    else:
+        fetched = fetch_results(run, executor=executor, refetch=args.refetch)
+        report["fetched"] = sorted(fetched)
+    report["jobs"] = _job_rows(run)
+    _print_json(report)
+    return 0
+
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="gauge-ite",
@@ -342,7 +497,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="class_probabilities",
         help="Energy automatically runs both Z and X measurement circuits.",
     )
-    run.add_argument("--provider", choices=("aer", "ibm", "ionq"), default="aer")
+    run.add_argument("--provider", choices=("aer", "ibm", "ionq", "planted"), default="aer")
     run.add_argument(
         "--backend",
         default="auto",
@@ -432,6 +587,60 @@ def build_parser() -> argparse.ArgumentParser:
     account_check = account_subparsers.add_parser("check")
     account_check.add_argument("--profile")
     account_check.set_defaults(func=_command_account_check)
+    heavy = subparsers.add_parser(
+        "heavy-hex",
+        help="Plan a SWAP-free honeycomb patch on an IBM heavy-hex device (dry run by default).",
+        description=(
+            "Embed a honeycomb patch, build the one-step circuit and compile the requested "
+            "bases; print the plan and the planted predictions as JSON. Fake backends work "
+            "offline; device names need a saved profile even for the dry run. --save writes "
+            "a run directory; --submit submits through the executor lock."
+        ),
+    )
+    heavy.add_argument("--backend", default="fake_fez", help="fake_fez, fake_torino, ... or ibm_*.")
+    heavy.add_argument("--spins", type=int, default=6)
+    heavy.add_argument("--beta", type=float, default=1.0)
+    heavy.add_argument("--gamma", type=float, default=float(np.pi / 4))
+    heavy.add_argument("--eta", type=float, default=float(np.pi / 4))
+    heavy.add_argument(
+        "--no-calibration",
+        action="store_true",
+        help="Ignore readout/two-qubit errors when choosing the patch.",
+    )
+    heavy.add_argument("--exclude", type=_qubit_values, default=(), metavar="Q1,Q2")
+    heavy.add_argument("--input", choices=("measure_plus", "zero", "basis"), default="measure_plus")
+    heavy.add_argument("--basis-bits", type=_bit_values, help="One bit per spin for --input basis.")
+    heavy.add_argument("--bases", type=_basis_names, default=("ancilla", "z", "x"))
+    heavy.add_argument("--shots", type=int, default=4000)
+    heavy.add_argument("--seed", type=int, default=2026, help="Transpiler seed.")
+    heavy.add_argument("--optimization-level", type=int, choices=range(4), default=1)
+    heavy.add_argument("--profile", help="Saved IBM Runtime profile name (device backends).")
+    heavy.add_argument("--instance", help="Optional IBM Cloud CRN or service instance.")
+    heavy.add_argument("--save", action="store_true", help="Write a run directory.")
+    heavy.add_argument("--output-root", default="runs")
+    heavy.add_argument("--run-name", help="Run directory name (default: timestamped).")
+    heavy.add_argument(
+        "--submit",
+        action="store_true",
+        help="Submit (implies --save). Real devices: only after the explicit go-ahead.",
+    )
+    heavy.set_defaults(func=_command_heavy_hex)
+
+    jobs = subparsers.add_parser("jobs", help="Status, fetch and analysis of a saved run.")
+    jobs_subparsers = jobs.add_subparsers(dest="jobs_command", required=True)
+    for name, text in (
+        ("status", "Query the provider for job status."),
+        ("fetch", "Fetch finished jobs by id and store their counts."),
+        ("analyse", "Decode stored counts and compare with predictions."),
+    ):
+        command = jobs_subparsers.add_parser(name, help=text)
+        command.add_argument("run_dir", type=Path)
+        if name != "analyse":
+            command.add_argument("--profile", help="Saved IBM profile (default: the manifest's).")
+            command.add_argument("--instance")
+        if name == "fetch":
+            command.add_argument("--refetch", action="store_true")
+        command.set_defaults(func=_command_jobs)
     return parser
 
 
