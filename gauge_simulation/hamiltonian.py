@@ -10,8 +10,6 @@ from scipy.optimize import curve_fit
 
 from qiskit import QuantumCircuit
 from qiskit_aer import AerSimulator
-# EstimatorV2 is used for the simulation runs
-from qiskit_ibm_runtime import EstimatorV2 as Estimator 
 from qiskit.transpiler import generate_preset_pass_manager
 from qiskit.quantum_info import SparsePauliOp
 
@@ -215,7 +213,10 @@ class GaugeModel:
                 'isa_hamiltonian_sq': isa_hamiltonian_sq
             })
 
-        # 2. Estimate expectation values
+        # 2. Estimate expectation values (EstimatorV2 is imported here so that
+        # importing the package does not load qiskit_ibm_runtime).
+        from qiskit_ibm_runtime import EstimatorV2 as Estimator
+
         estimator = Estimator(mode=backend, options={'default_shots': 10000})
 
         estimated_store = []
