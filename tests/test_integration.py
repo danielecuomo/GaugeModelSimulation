@@ -56,7 +56,7 @@ class IntegrationTests(unittest.TestCase):
     def test_ancilla_resolved_notebooks_are_valid_and_compilable(self) -> None:
         notebook_dir = Path("notebooks/ancilla_resolved")
         notebooks = sorted(notebook_dir.glob("*.ipynb"))
-        self.assertEqual(len(notebooks), 7)
+        self.assertEqual(len(notebooks), 8)
         for path in notebooks:
             notebook = json.loads(path.read_text(encoding="utf-8"))
             def source_text(cell: dict[str, object]) -> str:
