@@ -43,6 +43,9 @@ from gauge_simulation.ancilla_resolved.planted import (
 BACKENDS = {"fake_fez": FakeFez, "fake_torino": FakeTorino, "fake_sherbrooke": FakeSherbrooke}
 _CACHE: dict = {}
 MPS = AerSimulator(method="matrix_product_state")
+# Aer seeds shot k of a run with seed_simulator + k, so runs whose seeds differ by
+# less than the shot count share most of their samples; keep every run disjoint.
+SEED_STRIDE = 1_000_000
 
 
 def _backend(name: str):
@@ -332,7 +335,7 @@ def test_heavy_hex_circuit_on_aer_matches_planted_predictions(variant) -> None:
     bundle = build_heavy_hex_bundle(embedding, spec, 1.0)
     shots = 6000
     counts = {
-        basis: sampled_counts(bundle, basis, shots=shots, seed=21 + i, backend=MPS)
+        basis: sampled_counts(bundle, basis, shots=shots, seed=21 + SEED_STRIDE * i, backend=MPS)
         for i, basis in enumerate(("ancilla", "z", "x"))
     }
     table = planted_comparison(bundle, counts["z"], counts["x"], counts["ancilla"])
@@ -365,9 +368,12 @@ def test_generic_and_heavy_hex_circuits_are_statistically_identical() -> None:
     generic = build_tfim_circuit(spec, ITEProtocol(beta=beta))
     shots = 5000
     counts = {}
-    for label, bundle in (("heavy", heavy), ("generic", generic)):
-        for i, basis in enumerate(("z", "x")):
-            counts[label, basis] = sampled_counts(bundle, basis, shots=shots, seed=40 + i, backend=MPS)
+    runs = [(label, basis) for label in ("heavy", "generic") for basis in ("z", "x")]
+    for k, (label, basis) in enumerate(runs):
+        bundle = heavy if label == "heavy" else generic
+        counts[label, basis] = sampled_counts(
+            bundle, basis, shots=shots, seed=40 + SEED_STRIDE * k, backend=MPS
+        )
     e_h, s_h = direct_energy_from_counts(heavy, counts["heavy", "z"], counts["heavy", "x"])
     e_g, s_g = direct_energy_from_counts(generic, counts["generic", "z"], counts["generic", "x"])
     assert abs(e_h - e_g) < 4 * np.hypot(s_h, s_g)
@@ -395,9 +401,29 @@ def test_heavy_hex_sweep_against_planted(num_spins, beta) -> None:
     bundle = build_heavy_hex_bundle(embedding, spec, beta)
     shots = 20000 if num_spins == 6 else 8000
     counts = {
-        basis: sampled_counts(bundle, basis, shots=shots, seed=100 + i, backend=MPS)
+        basis: sampled_counts(bundle, basis, shots=shots, seed=100 + SEED_STRIDE * i, backend=MPS)
         for i, basis in enumerate(("ancilla", "z", "x"))
     }
     table = planted_comparison(bundle, counts["z"], counts["x"], counts["ancilla"])
     assert table["z_score"].abs().max() < 4.5, table
     assert _class_agreement(bundle, counts["ancilla"], native_class_probabilities(spec, beta)) < 4.5
+
+
+@pytest.mark.slow
+def test_24_spin_flower_patch_against_planted() -> None:
+    """The 66-qubit patch on Aer MPS, with the simulator's advertised 63-qubit cap raised."""
+
+    embedding = _embedding("fake_fez", 24)
+    assert (embedding.num_qubits, embedding.cycle_rank, embedding.is_dynamic) == (66, 7, True)
+    spec = embedding.spec()
+    bundle = build_heavy_hex_bundle(embedding, spec, 1.0)
+    wide = AerSimulator(method="matrix_product_state", n_qubits=128)
+    shots = 4000
+    counts = {
+        basis: sampled_counts(bundle, basis, shots=shots, seed=300 + SEED_STRIDE * i, backend=wide)
+        for i, basis in enumerate(("ancilla", "z", "x"))
+    }
+    table = planted_comparison(bundle, counts["z"], counts["x"], counts["ancilla"])
+    assert len(table) == spec.num_terms + embedding.cycle_rank + 1
+    assert table["z_score"].abs().max() < 4.5, table
+    assert _class_agreement(bundle, counts["ancilla"], native_class_probabilities(spec, 1.0)) < 4.5

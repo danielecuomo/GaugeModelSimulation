@@ -280,8 +280,9 @@ def test_planted_executor_matches_aer_on_2x2() -> None:
     bundle = build_tfim_circuit(spec, ITEProtocol(beta=1.2))
     simulator = AerSimulator(method="statevector")
     shots = 6000
-    aer = {basis: sampled_counts(bundle, basis, shots=shots, seed=17, backend=simulator)
-           for basis in ("z", "x")}
+    # Distinct, far-apart seeds: Aer seeds shot k with seed_simulator + k.
+    aer = {basis: sampled_counts(bundle, basis, shots=shots, seed=17 + 1_000_000 * i, backend=simulator)
+           for i, basis in enumerate(("z", "x"))}
     executor = PlantedExecutor(shots=shots, seed=99)
     planted = {basis: executor.run(bundle, basis).counts for basis in ("z", "x")}
     _compare_executions(bundle, aer["z"], aer["x"], planted["z"], planted["x"])
