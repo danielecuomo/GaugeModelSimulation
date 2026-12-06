@@ -88,12 +88,26 @@ is :math:`-1` for :math:`\gamma_b>0`. Cycle fluxes have
 the :math:`r` basis fluxes is a Walsh-Hadamard transform over the :math:`2^r`
 flux patterns, :math:`P(f)=2^{-r}\sum_{A}\chi_A(f)\prod_{b\in\oplus_{k\in A}C_k}m_b`,
 which scales to heavy-hex patches (24 spins, 7 cycles: 128 patterns).
+
+Static inputs (gauge covariance)
+--------------------------------
+For a basis input :math:`|z'\rangle` (``input_mode="zero"``: :math:`z'=+1`;
+``"basis"``: :math:`z'_v=1-2\,b_v` with ``basis_bits`` :math:`b`) the same
+algebra gives independent bond records with :math:`E[s_b]=t_bz'_uz'_v`,
+uniform field records, Z readout :math:`z'` with independent flips
+(probability :math:`\sin^2\theta_v`) and the X readout above. Equivalently,
+:math:`G=\prod_{v:z'_v=-1}X_v` maps :math:`K_s` to :math:`K_{g(s)}` with
+:math:`g` flipping :math:`s_b` by :math:`z'_uz'_v`, and leaves X readout
+unchanged: every gauge-invariant quantity (fluxes, :math:`s_bz_uz_v`,
+:math:`s_vx_v`, class probabilities and class energies) has the same law as
+for the maximally mixed input. Only the raw record means differ
+(``per_term_predictions(..., input_bits=...)``).
 """
 
 from __future__ import annotations
 
 from math import inf, sqrt
-from typing import TYPE_CHECKING, Mapping
+from typing import TYPE_CHECKING, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -110,6 +124,8 @@ if TYPE_CHECKING:
     from qiskit import QuantumCircuit
 
 PLANTED_BACKEND_NAME = "planted"
+#: Input modes the planted model covers: maximally mixed, or a basis state.
+PLANTED_INPUT_MODES = MAXIMALLY_MIXED_INPUT_MODES | {"zero", "basis"}
 _BASIS_STREAM = {"ancilla": 0, "z": 1, "x": 2}
 _MAX_CYCLE_RANK = 20
 
@@ -130,10 +146,36 @@ def _bond_arrays(spec: TFIMSpec) -> tuple[np.ndarray, np.ndarray]:
     return edges[:, 0], edges[:, 1]
 
 
+def _input_bit_array(spec: TFIMSpec, input_bits: Sequence[int]) -> np.ndarray:
+    bits = np.asarray(tuple(int(bit) for bit in input_bits), dtype=np.uint8)
+    if bits.shape != (spec.num_system_qubits,) or np.any(bits > 1):
+        raise ValueError(
+            f"input_bits must hold one 0/1 value per spin ({spec.num_system_qubits}); "
+            f"received {tuple(input_bits)!r}."
+        )
+    return bits
+
+
+def planted_input_bits(bundle: CircuitBundle) -> np.ndarray | None:
+    """Input basis state of a bundle as 0/1 bits, or ``None`` for a maximally mixed input."""
+
+    mode = bundle.protocol.input_mode
+    if mode in MAXIMALLY_MIXED_INPUT_MODES:
+        return None
+    if mode == "zero":
+        return np.zeros(bundle.spec.num_system_qubits, dtype=np.uint8)
+    if mode == "basis":
+        return _input_bit_array(bundle.spec, bundle.protocol.basis_bits or ())
+    raise ValueError(
+        f"input_mode={mode!r} is not a planted input; supported: {sorted(PLANTED_INPUT_MODES)}."
+    )
+
+
 def per_term_predictions(
     spec: TFIMSpec,
     beta: float,
     angle_mapping: str = "exact_kraus",
+    input_bits: Sequence[int] | None = None,
 ) -> pd.DataFrame:
     """Exact per-term predictions of the one-step planted model.
 
@@ -143,7 +185,9 @@ def per_term_predictions(
     ``coefficient`` (:math:`\\gamma_b` or :math:`\\eta_v`), ``compiled_sign``,
     ``signed_coefficient`` (:math:`c_j`), ``theta`` (:math:`\\theta_j`),
     ``sin2theta`` (:math:`t_j`), ``cos2theta``;
-    ``record_mean`` = :math:`E[s_j]` (always 0);
+    ``record_mean`` = :math:`E[s_j]`: 0 for the maximally mixed input
+    (``input_bits=None``); for a basis input ``input_bits`` (bit 1 means
+    :math:`z'_v=-1`) :math:`t_bz'_uz'_v` on bonds and 0 on fields;
     ``basis`` = readout basis of the informative correlator (``"z"`` for bonds,
     ``"x"`` for fields); ``correlator`` = its formula with the *measured* sign
     :math:`s_j` (``"s*z_u*z_v"`` or ``"s*x_v"``); ``expected`` = its value,
@@ -158,13 +202,19 @@ def per_term_predictions(
     cos2 = np.cos(2 * theta)
     n_bonds = spec.num_bond_terms
     field_cos2 = cos2[n_bonds:]
+    planted = (
+        None if input_bits is None else 1 - 2 * _input_bit_array(spec, input_bits).astype(np.int64)
+    )
     rows = []
     for term in spec.terms:
         j = term.index
+        record_mean = 0.0
         if term.kind == "ZZ":
             u, v = term.sites
             expected = sin2[j] * field_cos2[u] * field_cos2[v]
             basis, formula = "z", "s*z_u*z_v"
+            if planted is not None:
+                record_mean = float(sin2[j] * planted[u] * planted[v])
         else:
             expected = sin2[j]
             basis, formula = "x", "s*x_v"
@@ -180,7 +230,7 @@ def per_term_predictions(
                 "theta": float(theta[j]),
                 "sin2theta": float(sin2[j]),
                 "cos2theta": float(cos2[j]),
-                "record_mean": 0.0,
+                "record_mean": record_mean,
                 "basis": basis,
                 "correlator": formula,
                 "expected": float(expected),
@@ -344,10 +394,14 @@ def _check_planted_bundle(bundle: CircuitBundle) -> None:
     problems = []
     if protocol.steps != 1:
         problems.append(f"steps={protocol.steps} (only one-step circuits are planted models)")
-    if protocol.input_mode not in MAXIMALLY_MIXED_INPUT_MODES:
+    if protocol.input_mode not in PLANTED_INPUT_MODES:
         problems.append(
-            f"input_mode={protocol.input_mode!r} (needs a maximally mixed input: "
-            f"{sorted(MAXIMALLY_MIXED_INPUT_MODES)})"
+            f"input_mode={protocol.input_mode!r} (needs a maximally mixed or basis input: "
+            f"{sorted(PLANTED_INPUT_MODES)})"
+        )
+    elif protocol.input_mode == "basis" and len(protocol.basis_bits or ()) != bundle.spec.num_system_qubits:
+        problems.append(
+            f"{len(protocol.basis_bits or ())} basis_bits for {bundle.spec.num_system_qubits} spins"
         )
     if protocol.angle_mapping not in ANGLE_MAPPINGS:  # pragma: no cover - ITEProtocol validates
         problems.append(f"angle_mapping={protocol.angle_mapping!r}")
@@ -357,8 +411,8 @@ def _check_planted_bundle(bundle: CircuitBundle) -> None:
         )
     if problems:
         raise ValueError(
-            "PlantedExecutor reproduces one-step circuits with a maximally mixed "
-            "input only; unsupported bundle: " + "; ".join(problems) + "."
+            "PlantedExecutor reproduces one-step circuits with a maximally mixed or "
+            "basis-state input only; unsupported bundle: " + "; ".join(problems) + "."
         )
 
 
@@ -369,12 +423,15 @@ def sample_planted_bits(
     shots: int,
     rng: np.random.Generator,
     angle_mapping: str = "exact_kraus",
+    input_bits: Sequence[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """Draw ``shots`` samples of the one-step planted model.
 
     Returns ``(record_bits, system_bits)`` as ``uint8`` arrays in classical-bit
     order (record bit ``j`` = term ``j``; system bit ``v`` = spin ``v``; bit 0
     means ``+1``). ``system_bits`` is ``None`` for ``basis="ancilla"``.
+    ``input_bits=None`` is the maximally mixed input (uniform :math:`z'`); a
+    0/1 sequence fixes the input basis state :math:`z'` (bit 1 means -1).
     """
 
     basis = basis.lower()
@@ -388,7 +445,10 @@ def sample_planted_bits(
     n_bonds = spec.num_bond_terms
     u, v = _bond_arrays(spec)
 
-    planted = rng.integers(0, 2, size=(shots, n), dtype=np.uint8)
+    if input_bits is None:
+        planted = rng.integers(0, 2, size=(shots, n), dtype=np.uint8)
+    else:
+        planted = np.broadcast_to(_input_bit_array(spec, input_bits), (shots, n))
     # x_b = s_b z'_u z'_v equals -1 with probability (1 - t_b) / 2.
     bond_noise = (rng.random((shots, n_bonds)) < (1.0 - sin2[:n_bonds]) / 2).astype(np.uint8)
     bond_bits = planted[:, u] ^ planted[:, v] ^ bond_noise
@@ -481,10 +541,10 @@ class _PlantedJob:
 class PlantedExecutor(BackendExecutor):
     """Sample the exact planted model instead of simulating the circuit.
 
-    Accepts one-step bundles with a maximally mixed input: generic bundles
-    with ``input_mode="purification"`` (any architecture) and heavy-hex
-    bundles (``input_mode="measure_plus"``), for the ``exact_kraus`` or
-    ``linear`` angle mapping. Counts use exactly the key format Aer produces
+    Accepts one-step bundles whose input is maximally mixed (generic
+    ``"purification"``, heavy-hex ``"measure_plus"``) or a basis state
+    (``"zero"``, ``"basis"`` with ``protocol.basis_bits``), for the
+    ``exact_kraus`` or ``linear`` angle mapping, any architecture. Counts use exactly the key format Aer produces
     for ``add_final_measurements(bundle, basis)``: one ``"measurement"``
     register for static circuits; ``"system record"`` keys (z/x) and plain
     record keys (ancilla) when the record is measured in-circuit.
@@ -522,6 +582,7 @@ class PlantedExecutor(BackendExecutor):
             self.shots,
             self._rng(basis),
             angle_mapping=bundle.protocol.angle_mapping,
+            input_bits=planted_input_bits(bundle),
         )
         counts, register_counts = format_counts_like_circuit(measured, record_bits, system_bits)
         identifier = f"planted-{basis}-seed{self.seed}"
@@ -693,7 +754,9 @@ def planted_comparison(
     Rows: every per-term correlator, every basis-cycle flux (from
     ``ancilla_counts`` when given, otherwise from the z-basis counts) and the
     direct energy. Columns: ``quantity``, ``expected``, ``measured``,
-    ``stderr``, ``z_score`` = (measured - expected) / stderr.
+    ``stderr``, ``z_score`` = (measured - expected) / stderr. Every row is
+    gauge invariant, so the expectations hold for every input in
+    :data:`PLANTED_INPUT_MODES` (raw record means, which are not, are left out).
     """
 
     _check_planted_bundle(bundle)
@@ -745,6 +808,7 @@ def planted_comparison(
 
 
 __all__ = [
+    "PLANTED_INPUT_MODES",
     "PlantedExecutor",
     "cycle_flux_expectations",
     "cycle_fluxes_from_counts",
@@ -757,6 +821,7 @@ __all__ = [
     "nishimori_probability",
     "per_term_predictions",
     "planted_comparison",
+    "planted_input_bits",
     "sample_planted_bits",
     "term_correlators_from_counts",
 ]

@@ -10,11 +10,19 @@ import pytest
 from qiskit_aer import AerSimulator
 
 from gauge_simulation.ancilla_resolved import ITEProtocol, PlantedExecutor, TFIMSpec
-from gauge_simulation.ancilla_resolved.backends import exact_conditioned_energies, sampled_counts
+from gauge_simulation.ancilla_resolved.backends import (
+    exact_class_probabilities,
+    exact_conditioned_energies,
+    exact_probability_dict,
+    sampled_counts,
+)
 from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
 from gauge_simulation.ancilla_resolved.circuits.primitive import ite_angle
 from gauge_simulation.ancilla_resolved.execution import decode_counts
-from gauge_simulation.ancilla_resolved.measurements import conditioned_energy_from_counts
+from gauge_simulation.ancilla_resolved.measurements import (
+    conditioned_energy_from_counts,
+    displayed_bits_little_endian,
+)
 from gauge_simulation.ancilla_resolved.models import pauli_term_matrix
 from gauge_simulation.ancilla_resolved.planted import (
     cycle_flux_expectations,
@@ -328,17 +336,35 @@ def test_planted_executor_count_keys_match_aer_format() -> None:
 def test_planted_executor_rejects_unsupported_bundles() -> None:
     spec = TFIMSpec.rectangular(1, 2)
     executor = PlantedExecutor(shots=10)
-    for protocol in (
-        ITEProtocol(beta=1.0, steps=2),
-        ITEProtocol(beta=1.0, input_mode="zero"),
-        ITEProtocol(beta=1.0, input_mode="basis", basis_bits=(0, 1)),
-    ):
-        with pytest.raises(ValueError, match="PlantedExecutor"):
-            executor.submit(build_tfim_circuit(spec, protocol), "z")
+    with pytest.raises(ValueError, match="PlantedExecutor"):
+        executor.submit(build_tfim_circuit(spec, ITEProtocol(beta=1.0, steps=2)), "z")
     with pytest.raises(ValueError, match="basis"):
         executor.submit(build_tfim_circuit(spec, ITEProtocol(beta=1.0)), "y")
     with pytest.raises(ValueError, match="shots"):
         PlantedExecutor(shots=0)
+
+
+@pytest.mark.parametrize("mode, bits", [("zero", None), ("basis", (1, 0, 1))])
+def test_basis_inputs_record_means_and_gauge_invariant_law(mode, bits) -> None:
+    """Generic circuit with a basis input: E[s_b] = t_b z'_u z'_v; classes as for mixed input."""
+
+    spec = TFIMSpec.rectangular(1, 3, gamma=[0.3, -0.9], eta=[0.2, 0.5, 1.1], compiled_bond_signs=[1, -1])
+    bundle = build_tfim_circuit(spec, ITEProtocol(beta=1.2, input_mode=mode, basis_bits=bits))
+    probabilities = exact_probability_dict(bundle, "ancilla")
+    keys = np.fromiter(probabilities, dtype=np.int64)
+    signs = 1 - 2 * ((keys[:, None] >> np.arange(spec.num_terms)[None, :]) & 1)
+    weights = np.fromiter(probabilities.values(), dtype=float)
+    predictions = per_term_predictions(spec, 1.2, input_bits=bits or (0, 0, 0))
+    np.testing.assert_allclose(weights @ signs, predictions["record_mean"], atol=1e-12)
+    classes = exact_class_probabilities(bundle)["classes"].set_index("class_id")["probability"]
+    expected = native_class_probabilities(spec, 1.2).set_index("class_id")["probability"]
+    np.testing.assert_allclose(classes.reindex(expected.index).fillna(0.0), expected, atol=1e-12)
+    energy = exact_conditioned_energies(bundle)["direct_unconditioned_energy"]
+    assert energy == pytest.approx(native_energy(spec, 1.2), abs=1e-12)
+    counts = PlantedExecutor(shots=20000, seed=1).run(bundle, "ancilla").counts
+    bits_matrix = np.array([displayed_bits_little_endian(key, spec.num_terms) for key in counts])
+    sampled = np.fromiter(counts.values(), dtype=float) @ (1 - 2 * bits_matrix) / 20000
+    assert np.all(np.abs(sampled - predictions["record_mean"]) < 5 / np.sqrt(20000))
 
 
 def test_planted_executor_is_reproducible_with_independent_basis_streams() -> None:

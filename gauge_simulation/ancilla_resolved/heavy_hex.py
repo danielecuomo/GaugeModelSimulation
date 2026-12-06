@@ -30,11 +30,21 @@ spin ``v`` follows all bonds incident to ``v``; bonds are scheduled in parallel
 CZ layers (a proper colouring of the ancilla-spin CZ pairs: 3 layers when some
 spin has three bonds, otherwise 2, e.g. for a lone hexagon).
 
-Input ``measure_plus``: H on every spin and a scratch measurement into that
-spin's field record bit before any bond (the field measurement overwrites it
-later). The spins collapse to a uniformly random basis state, i.e. the
-maximally mixed input of the one-step planted model
-(:mod:`gauge_simulation.ancilla_resolved.planted`) without purification qubits.
+Inputs (``input_strategy``):
+
+* ``"measure_plus"`` (default): H on every spin and a scratch measurement into
+  that spin's field record bit before any bond (the field measurement
+  overwrites it later). The spins collapse to a uniformly random basis state,
+  i.e. the maximally mixed input of the one-step planted model
+  (:mod:`gauge_simulation.ancilla_resolved.planted`) without purification qubits.
+* ``"zero"``: the spins start in ``|0...0>``.
+* ``"basis"``: X on spin ``v`` when ``basis_bits[v] == 1``.
+
+By gauge covariance all three give the same law for every gauge-invariant
+quantity (fluxes, record x readout correlators, class probabilities and class
+energies); only raw record means differ. With ``"zero"`` or ``"basis"`` and no
+reused ancilla the circuit is static: every measurement is the last operation
+on its qubit and there is no reset.
 
 Logical qubits of a bundle: spins ``0 .. n-1`` (spin order), bond ancillas
 ``n .. n+E-1`` (edge order), then the free field ancillas (spin order);
@@ -60,7 +70,7 @@ from .topology import GraphLattice, complete_cycle_basis, edge_cycle_from_walk
 
 
 EMBEDDING_FORMAT = "heavy_hex_embedding/v1"
-HEAVY_HEX_INPUT_STRATEGIES = ("measure_plus",)
+HEAVY_HEX_INPUT_STRATEGIES = ("measure_plus", "zero", "basis")
 OBJECTIVES = ("cycles",)
 
 PhysicalEdge = tuple[int, int]
@@ -765,6 +775,7 @@ def build_heavy_hex_bundle(
     spec: TFIMSpec,
     beta: float,
     input_strategy: str = "measure_plus",
+    basis_bits: Sequence[int] | None = None,
 ) -> CircuitBundle:
     """Build the one-step SWAP-free heavy-hex circuit for ``spec`` on ``embedding``.
 
@@ -774,7 +785,12 @@ def build_heavy_hex_bundle(
     ``spec.num_terms`` bits created first (record bit ``j`` = term ``j``, bit 0
     = ``s_j = +1``), and the protocol ``ITEProtocol(beta, steps=1,
     angle_mapping="exact_kraus", architecture="coherent_reuse",
-    input_mode=input_strategy)``. The embedding is stored as JSON in
+    input_mode=input_strategy, basis_bits=basis_bits)``, so
+    ``build_heavy_hex_bundle(embedding, spec, p.beta, input_strategy=p.input_mode,
+    basis_bits=p.basis_bits)`` rebuilds it from ``p = bundle.protocol``.
+    ``input_strategy`` is ``"measure_plus"``, ``"zero"`` or ``"basis"`` (module
+    docstring); ``basis_bits`` (one 0/1 per spin) is required for ``"basis"``
+    and refused otherwise. The embedding is stored as JSON in
     ``circuit.metadata["heavy_hex_embedding"]`` (see :func:`embedding_from_bundle`).
     """
 
@@ -782,6 +798,19 @@ def build_heavy_hex_bundle(
         raise ValueError(
             f"input_strategy must be one of {list(HEAVY_HEX_INPUT_STRATEGIES)}, "
             f"received {input_strategy!r}."
+        )
+    bits: tuple[int, ...] | None = None
+    if input_strategy == "basis":
+        if basis_bits is None:
+            raise ValueError("input_strategy='basis' needs basis_bits: one 0/1 value per spin.")
+        bits = tuple(int(bit) for bit in basis_bits)
+        if len(bits) != embedding.num_spins or any(bit not in (0, 1) for bit in bits):
+            raise ValueError(
+                f"basis_bits must hold {embedding.num_spins} values in {{0, 1}}; received {bits!r}."
+            )
+    elif basis_bits is not None:
+        raise ValueError(
+            f"basis_bits are used only with input_strategy='basis', not {input_strategy!r}."
         )
     lattice = spec.lattice
     if lattice.num_vertices != embedding.num_spins or tuple(lattice.edges) != embedding.edges:
@@ -795,6 +824,7 @@ def build_heavy_hex_bundle(
         angle_mapping="exact_kraus",
         architecture="coherent_reuse",
         input_mode=input_strategy,
+        basis_bits=bits,
     )
     n = embedding.num_spins
     num_bonds = embedding.num_bonds
@@ -809,11 +839,16 @@ def build_heavy_hex_bundle(
     circuit = QuantumCircuit(embedding.num_qubits)
     circuit.add_register(record)
 
-    # Maximally mixed input: H + scratch measurement into the spin's field bit.
-    for spin in range(n):
-        circuit.h(spin)
-    for spin in range(n):
-        circuit.measure(spin, record[num_bonds + spin])
+    if input_strategy == "measure_plus":
+        # Maximally mixed input: H + scratch measurement into the spin's field bit.
+        for spin in range(n):
+            circuit.h(spin)
+        for spin in range(n):
+            circuit.measure(spin, record[num_bonds + spin])
+    elif input_strategy == "basis":
+        for spin, bit in enumerate(bits):
+            if bit:
+                circuit.x(spin)
 
     for b in range(num_bonds):
         circuit.ry(2 * angles[b], bond_logical[b])
@@ -861,6 +896,7 @@ def build_heavy_hex_bundle(
         "steps": protocol.steps,
         "beta": protocol.beta,
         "input_mode": protocol.input_mode,
+        "basis_bits": None if bits is None else list(bits),
         "system_qubits": list(layout.system_qubits),
         "record_qubits_by_step": [list(record_qubits)],
         "purification_qubits": [],
@@ -883,7 +919,8 @@ def build_heavy_hex_bundle(
 def embedding_from_bundle(bundle: CircuitBundle) -> HoneycombEmbedding:
     """Recover the embedding stored by :func:`build_heavy_hex_bundle`.
 
-    ``build_heavy_hex_bundle(embedding_from_bundle(b), b.spec, b.protocol.beta)``
+    ``build_heavy_hex_bundle(embedding_from_bundle(b), b.spec, b.protocol.beta,
+    input_strategy=b.protocol.input_mode, basis_bits=b.protocol.basis_bits)``
     rebuilds the same circuit.
     """
 

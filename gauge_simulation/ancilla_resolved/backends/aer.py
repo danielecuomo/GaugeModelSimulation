@@ -8,7 +8,8 @@ from typing import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
-from qiskit import transpile
+from qiskit import QuantumCircuit, transpile
+from qiskit.circuit import ControlFlowOp
 from qiskit_aer import AerSimulator
 from scipy.sparse import SparseEfficiencyWarning
 
@@ -41,6 +42,46 @@ def default_simulator(num_qubits: int | None = None) -> AerSimulator:
     return simulator
 
 
+def _without_terminal_record_measurements(bundle: CircuitBundle) -> QuantumCircuit | None:
+    """The bundle circuit minus its in-circuit record measurements, if they are terminal.
+
+    Returns ``None`` unless the circuit has no reset or control flow, every
+    measurement is the last operation on its qubit, and record bit ``j`` is
+    written exactly once, from ``layout.record_qubits[j]`` (static heavy-hex
+    bundles: ``"zero"``/``"basis"`` input, no reused ancilla). Dropping such
+    measurements leaves the Born law of the measured qubits unchanged.
+    """
+
+    circuit = bundle.circuit
+    measured: set[int] = set()
+    writes: dict[int, int] = {}
+    kept = circuit.copy_empty_like()
+    for instruction in circuit.data:
+        operation = instruction.operation
+        if operation.name == "barrier":
+            kept.append(instruction)
+            continue
+        if operation.name == "reset" or isinstance(operation, ControlFlowOp):
+            return None
+        qubits = [circuit.find_bit(qubit).index for qubit in instruction.qubits]
+        if measured.intersection(qubits):
+            return None
+        if operation.name == "measure":
+            clbit = circuit.find_bit(instruction.clbits[0]).index
+            if clbit in writes:
+                return None
+            writes[clbit] = qubits[0]
+            measured.add(qubits[0])
+            continue
+        kept.append(instruction)
+    record = bundle.layout.record_qubits
+    if len(record) != bundle.layout.num_record_bits or any(
+        writes.get(j) != qubit for j, qubit in enumerate(record)
+    ):
+        return None
+    return kept
+
+
 def _key_to_int(key) -> int:
     if isinstance(key, str):
         compact = key.replace(" ", "")
@@ -61,22 +102,25 @@ def exact_probability_dict(
 
     Keys are integers with record bit ``j`` at bit position ``j`` (system bits
     follow); the default backend is :func:`default_simulator`. Bundles that
-    measure their record mid-circuit (measure-reset trajectories, heavy-hex)
-    are rejected: their record no longer sits on qubits at the end.
+    measure their record in-circuit are accepted only when those measurements
+    are terminal (static heavy-hex bundles); measure-reset trajectories and
+    heavy-hex bundles with scratch measurements or reused ancillas are rejected.
     """
 
     basis = basis.lower()
     if basis not in {"ancilla", "z", "x"}:
         raise ValueError("basis must be 'ancilla', 'z', or 'x'.")
-    if bundle.layout.dynamic_record_register_name is not None:
-        raise ValueError(
-            "Exact deferred probabilities do not support mid-circuit measurement "
-            f"(architecture={bundle.protocol.architecture!r}, kind={bundle.kind!r}). "
-            "Sample the bundle with sampled_counts, or use the closed forms in "
-            "planted.py for one-step bundles."
-        )
-
-    circuit = bundle.circuit.copy()
+    if bundle.layout.dynamic_record_register_name is None:
+        circuit = bundle.circuit.copy()
+    else:
+        circuit = _without_terminal_record_measurements(bundle)
+        if circuit is None:
+            raise ValueError(
+                "Exact deferred probabilities do not support mid-circuit measurement "
+                f"(architecture={bundle.protocol.architecture!r}, kind={bundle.kind!r}, "
+                f"input_mode={bundle.protocol.input_mode!r}). Sample the bundle with "
+                "sampled_counts, or use the closed forms in planted.py for one-step bundles."
+            )
     qubits = list(bundle.layout.record_qubits)
     if basis in {"z", "x"}:
         if basis == "x":

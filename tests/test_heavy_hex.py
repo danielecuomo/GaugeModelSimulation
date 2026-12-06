@@ -16,13 +16,19 @@ from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez, FakeSherbrooke, FakeTorino
 
 from gauge_simulation.ancilla_resolved import ITEProtocol, PlantedExecutor
-from gauge_simulation.ancilla_resolved.backends import default_simulator, sampled_counts
+from gauge_simulation.ancilla_resolved.backends import (
+    default_simulator,
+    exact_class_probabilities,
+    exact_probability_dict,
+    sampled_counts,
+)
 from gauge_simulation.ancilla_resolved.circuits import (
     add_final_measurements,
     build_tfim_circuit,
     bundle_resource_row,
 )
 from gauge_simulation.ancilla_resolved.execution import decode_counts
+from gauge_simulation.ancilla_resolved.executors.base import is_dynamic_circuit
 from gauge_simulation.ancilla_resolved.heavy_hex import (
     HoneycombEmbedding,
     build_heavy_hex_bundle,
@@ -33,10 +39,16 @@ from gauge_simulation.ancilla_resolved.heavy_hex import (
     logical_two_qubit_pairs,
     qubit_error_scores,
 )
-from gauge_simulation.ancilla_resolved.measurements import conditioned_energy_from_counts
+from gauge_simulation.ancilla_resolved.measurements import (
+    conditioned_energy_from_counts,
+    displayed_bits_little_endian,
+)
 from gauge_simulation.ancilla_resolved.planted import (
+    cycle_flux_expectations,
     direct_energy_from_counts,
     native_class_probabilities,
+    native_energy,
+    per_term_predictions,
     planted_comparison,
 )
 
@@ -429,3 +441,83 @@ def test_24_spin_flower_patch_against_planted() -> None:
     assert len(table) == spec.num_terms + embedding.cycle_rank + 1
     assert table["z_score"].abs().max() < 4.5, table
     assert _class_agreement(bundle, counts["ancilla"], native_class_probabilities(spec, 1.0)) < 4.5
+
+
+def _exact_bit_table(bundle, basis: str) -> tuple[np.ndarray, np.ndarray]:
+    """(signs, probabilities) over all outcomes; columns: record bits, then system bits."""
+
+    probabilities = exact_probability_dict(bundle, basis)
+    keys = np.fromiter(probabilities, dtype=np.int64)
+    width = bundle.layout.num_record_bits + (bundle.spec.num_system_qubits if basis != "ancilla" else 0)
+    bits = (keys[:, None] >> np.arange(width)[None, :]) & 1
+    return 1 - 2 * bits, np.fromiter(probabilities.values(), dtype=float)
+
+
+@pytest.mark.parametrize("mode", ["zero", "basis"])
+def test_static_inputs_reproduce_the_planted_model_exactly(mode) -> None:
+    embedding = _embedding("fake_fez", 6)
+    bits = tuple(int(b) for b in np.random.default_rng(7).integers(0, 2, 6)) if mode == "basis" else None
+    spec = embedding.spec(compiled_bond_signs=(1, -1, 1, 1, -1, 1))
+    beta = 1.3
+    bundle = build_heavy_hex_bundle(embedding, spec, beta, input_strategy=mode, basis_bits=bits)
+    assert (bundle.protocol.input_mode, bundle.protocol.basis_bits) == (mode, bits)
+    assert bundle.circuit.metadata["basis_bits"] == (None if bits is None else list(bits))
+
+    predictions = per_term_predictions(spec, beta, input_bits=bits or (0,) * 6)
+    n_bonds = spec.num_bond_terms
+    z_signs, z_p = _exact_bit_table(bundle, "z")
+    x_signs, x_p = _exact_bit_table(bundle, "x")
+    record_z, system_z = z_signs[:, : spec.num_terms], z_signs[:, spec.num_terms :]
+    measured = [
+        z_p @ (record_z[:, b] * system_z[:, u] * system_z[:, v]) for b, (u, v) in enumerate(spec.lattice.edges)
+    ] + [x_p @ (x_signs[:, n_bonds + v] * x_signs[:, spec.num_terms + v]) for v in range(6)]
+    np.testing.assert_allclose(measured, predictions["expected"], atol=1e-9)
+    np.testing.assert_allclose(z_p @ record_z, predictions["record_mean"], atol=1e-9)
+    coefficients = np.array([term.signed_coefficient for term in spec.terms])
+    assert coefficients @ np.array(measured) == pytest.approx(native_energy(spec, beta), abs=1e-9)
+
+    a_signs, a_p = _exact_bit_table(bundle, "ancilla")
+    effective = a_signs[:, :n_bonds] * np.array(spec.compiled_bond_signs)
+    fluxes = [a_p @ np.prod(effective[:, list(cycle)], axis=1) for cycle in spec.lattice.cycle_basis]
+    np.testing.assert_allclose(fluxes, cycle_flux_expectations(spec, beta), atol=1e-9)
+    classes = exact_class_probabilities(bundle)["classes"].set_index("class_id")["probability"]
+    expected = native_class_probabilities(spec, beta).set_index("class_id")["probability"]
+    np.testing.assert_allclose(classes.reindex(expected.index), expected, atol=1e-9)
+
+    # PlantedExecutor samples the same input (record means included).
+    counts = PlantedExecutor(shots=4000, seed=3).run(bundle, "ancilla").counts
+    bits = np.array([displayed_bits_little_endian(key, spec.num_terms) for key in counts])
+    weights = np.fromiter(counts.values(), dtype=float)
+    means = weights @ (1 - 2 * bits) / weights.sum()
+    assert np.all(np.abs(means - predictions["record_mean"]) < 5 / np.sqrt(4000))
+
+
+def test_static_input_structure_and_validation() -> None:
+    embedding = _embedding("fake_fez", 6)
+    spec = embedding.spec()
+    zero = build_heavy_hex_bundle(embedding, spec, 1.0, input_strategy="zero")
+    for basis in ("ancilla", "z", "x"):
+        measured = add_final_measurements(zero, basis)
+        assert not is_dynamic_circuit(measured), basis
+        assert "reset" not in measured.count_ops()
+    assert zero.circuit.count_ops()["measure"] == spec.num_terms
+    assert is_dynamic_circuit(add_final_measurements(build_heavy_hex_bundle(embedding, spec, 1.0), "z"))
+    reuse = _forced_reuse(embedding)
+    assert is_dynamic_circuit(
+        add_final_measurements(build_heavy_hex_bundle(reuse, reuse.spec(), 1.0, "zero"), "z")
+    )
+    bits = (1, 0, 0, 1, 1, 0)
+    basis = build_heavy_hex_bundle(embedding, spec, 1.0, "basis", basis_bits=bits)
+    assert [basis.circuit.find_bit(i.qubits[0]).index for i in basis.circuit.data[:3]] == [0, 3, 4]
+    assert all(i.operation.name == "x" for i in basis.circuit.data[:3])
+    p = basis.protocol
+    rebuilt = build_heavy_hex_bundle(
+        embedding_from_bundle(basis), basis.spec, p.beta, input_strategy=p.input_mode, basis_bits=p.basis_bits
+    )
+    assert rebuilt.circuit == basis.circuit
+    with pytest.raises(ValueError, match="needs basis_bits"):
+        build_heavy_hex_bundle(embedding, spec, 1.0, "basis")
+    with pytest.raises(ValueError, match="only with input_strategy='basis'"):
+        build_heavy_hex_bundle(embedding, spec, 1.0, "zero", basis_bits=bits)
+    with pytest.raises(ValueError, match="6 values"):
+        build_heavy_hex_bundle(embedding, spec, 1.0, "basis", basis_bits=(1, 0))

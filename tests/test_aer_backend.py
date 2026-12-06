@@ -45,7 +45,8 @@ def test_exact_paths_match_closed_forms_where_aer_default_mps_does_not() -> None
 
 def test_exact_probabilities_reject_mid_circuit_records() -> None:
     trajectory = build_tfim_circuit(
-        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=1.0, architecture="measure_reset_trajectory")
+        TFIMSpec.rectangular(1, 2),
+        ITEProtocol(beta=1.0, steps=2, architecture="measure_reset_trajectory"),
     )
     with pytest.raises(ValueError, match="mid-circuit measurement"):
         exact_probability_dict(trajectory)
