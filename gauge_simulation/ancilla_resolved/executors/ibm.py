@@ -1,57 +1,404 @@
-"""IBM Quantum Runtime executor with safe account and submission defaults."""
+"""IBM Quantum Runtime executor with safe account and submission defaults.
+
+Safety model:
+
+* ``submit=False`` is the default lock: :meth:`IBMRuntimeExecutor.submit`
+  raises ``PermissionError`` until it is explicitly enabled.
+* :meth:`IBMRuntimeExecutor.compile` is a dry run.  It never submits; for
+  fake backends (``"fake_fez"``, ...) and ``BackendV2`` objects it does not
+  contact any service either.
+* No API token is ever accepted or stored; the Runtime service is created
+  lazily from a locally saved profile only when a real device is named.
+
+With ``submit=True`` and a fake backend, circuits run locally through the
+Runtime ``SamplerV2`` local mode (noisy Aer simulation, never a real QPU).
+"""
 
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
+import warnings
+
+from qiskit import QuantumCircuit
+from scipy.sparse import SparseEfficiencyWarning
 
 from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
-from .base import BackendExecutor, ExecutionJob, backend_name, raw_job_id
+from .base import (
+    BackendExecutor,
+    CompiledPlan,
+    ExecutionJob,
+    active_qubits,
+    backend_name,
+    check_basis,
+    is_dynamic_circuit,
+    job_status_name,
+    raw_job_id,
+    two_qubit_gate_count,
+    two_qubit_gate_counts,
+)
 
 
-def supports_measure_reset(backend: Any) -> bool:
-    """Return whether a backend exposes measurement and reset operations.
+#: Snake-case names resolved to ``qiskit_ibm_runtime.fake_provider`` classes
+#: without any service.  Other ``fake_<name>`` strings are looked up as
+#: ``Fake<Name>`` / ``Fake<Name>V2`` in the same module.
+FAKE_BACKENDS: Mapping[str, str] = {
+    "fake_fez": "FakeFez",
+    "fake_torino": "FakeTorino",
+    "fake_sherbrooke": "FakeSherbrooke",
+    "fake_marrakesh": "FakeMarrakesh",
+    "fake_kingston": "FakeKingston",
+    "fake_brisbane": "FakeBrisbane",
+}
 
-    A measure-reset trajectory contains mid-circuit measurements.  IBM
-    backends evolve, so capability is checked on the selected backend rather
-    than encoded as a list of device names.
+_LOCK_MESSAGE = (
+    "IBM hardware submission is locked. Set submit=True in Python "
+    "or add --submit on the command line after reviewing the job "
+    "(run compile() or --dry-run first)."
+)
+
+
+def fake_backend(name: str):
+    """Instantiate a ``qiskit_ibm_runtime`` fake backend from a snake-case name.
+
+    Works offline: no account, service or network access is involved.
     """
 
+    key = str(name).strip().lower()
+    if not key.startswith("fake_"):
+        raise ValueError(f"{name!r} is not a fake backend name (expected 'fake_<device>').")
+    try:
+        from qiskit_ibm_runtime import fake_provider
+    except ImportError as exc:  # pragma: no cover - environment dependent
+        raise ImportError("Install qiskit-ibm-runtime to use fake IBM backends.") from exc
+    stem = "Fake" + "".join(part.capitalize() for part in key[len("fake_") :].split("_"))
+    candidates = [FAKE_BACKENDS.get(key), stem, f"{stem}V2"]
+    for class_name in candidates:
+        if class_name and hasattr(fake_provider, class_name):
+            return getattr(fake_provider, class_name)()
+    raise ValueError(
+        f"Unknown fake backend {name!r}. Known names: {sorted(FAKE_BACKENDS)} "
+        "(other qiskit_ibm_runtime.fake_provider classes work as 'fake_<device>')."
+    )
+
+
+def _operation_names(backend: Any) -> set[str]:
     target = getattr(backend, "target", None)
     operations = set(getattr(target, "operation_names", ()) or ())
     if not operations:
         configuration = getattr(backend, "configuration", None)
         configuration = configuration() if callable(configuration) else configuration
         operations = set(getattr(configuration, "basis_gates", ()) or ())
-    return {"measure", "reset"}.issubset(operations)
+    return operations
+
+
+def supports_dynamic_circuits(backend: Any) -> bool:
+    """Return whether a backend exposes mid-circuit measurement and reset.
+
+    This is the capability our dynamic circuits need (measure-reset
+    trajectories, heavy-hex ancilla reuse); they use no classical
+    feed-forward.  IBM backends evolve, so capability is read from the
+    selected backend's target rather than from a list of device names.
+    """
+
+    return {"measure", "reset"}.issubset(_operation_names(backend))
+
+
+#: Backward-compatible name used by earlier releases.
+supports_measure_reset = supports_dynamic_circuits
+
+
+def coupling_edges(backend: Any) -> tuple[tuple[int, int], ...]:
+    """Directed coupling edges ``(control, target)`` of a backend, sorted."""
+
+    coupling_map = getattr(backend, "coupling_map", None)
+    if coupling_map is not None and hasattr(coupling_map, "get_edges"):
+        return tuple(sorted({(int(a), int(b)) for a, b in coupling_map.get_edges()}))
+    target = getattr(backend, "target", None)
+    edges: set[tuple[int, int]] = set()
+    if target is not None:
+        for name in target.operation_names:
+            for qargs in target.qargs_for_operation_name(name) or ():
+                if qargs is not None and len(qargs) == 2:
+                    edges.add((int(qargs[0]), int(qargs[1])))
+    return tuple(sorted(edges))
+
+
+def check_native_layout(
+    compiled: QuantumCircuit,
+    initial_layout: Sequence[int] | None,
+    coupling_edges: Iterable[Sequence[int]],
+    *,
+    swap_count: int | None = None,
+) -> list[str]:
+    """List native-layout problems of a transpiled (ISA) circuit.
+
+    Checks, in order: SWAPs inserted by routing (``swap_count`` as measured
+    during compilation; otherwise ``swap`` gates left in ``compiled``),
+    two-qubit gates on physical pairs absent from ``coupling_edges``
+    (treated as undirected), active physical qubits outside the image of
+    ``initial_layout`` (logical qubit ``i`` -> physical ``initial_layout[i]``),
+    and a final layout that differs from the initial one.  An empty list
+    means the circuit runs exactly on the requested qubits without routing.
+    """
+
+    problems: list[str] = []
+    swaps = int(swap_count) if swap_count is not None else int(compiled.count_ops().get("swap", 0))
+    if swaps:
+        problems.append(f"routing inserted {swaps} SWAP gate(s)")
+
+    edges = {frozenset((int(a), int(b))) for a, b in coupling_edges if int(a) != int(b)}
+    uncoupled: Counter[tuple[str, tuple[int, int]]] = Counter()
+    for instruction in compiled.data:
+        name = instruction.operation.name
+        if name in {"barrier", "measure", "delay"} or len(instruction.qubits) != 2:
+            continue
+        pair = tuple(sorted(compiled.find_bit(qubit).index for qubit in instruction.qubits))
+        if frozenset(pair) not in edges:
+            uncoupled[(name, pair)] += 1
+    if uncoupled:
+        listed = ", ".join(
+            f"{name} on {pair} x{count}" for (name, pair), count in sorted(uncoupled.items())[:5]
+        )
+        more = "" if len(uncoupled) <= 5 else f" (+{len(uncoupled) - 5} more pairs)"
+        problems.append(f"two-qubit gates on uncoupled physical pairs: {listed}{more}")
+
+    layout = getattr(compiled, "layout", None)
+    expected: list[int] | None = None
+    if initial_layout is not None:
+        expected = [int(qubit) for qubit in initial_layout]
+        outside = sorted(set(active_qubits(compiled)) - set(expected))
+        if outside:
+            problems.append(f"active physical qubits outside the layout image: {outside}")
+    if layout is not None:
+        applied = list(layout.initial_index_layout(filter_ancillas=True))
+        if expected is None:
+            expected = applied
+        elif applied != expected:
+            problems.append(
+                f"transpiler used initial layout {applied} instead of the requested {expected}"
+            )
+        final = list(layout.final_index_layout(filter_ancillas=True))
+        if final != expected:
+            problems.append(f"final layout {final} differs from the initial layout {expected}")
+    return problems
 
 
 def _counts(bit_array: Any) -> dict[str, int]:
     return {str(key): int(value) for key, value in bit_array.get_counts().items()}
 
 
-def _joint_register_counts(data: Any) -> dict[str, int]:
-    """Combine system and record registers shot by shot.
+def _joint_register_counts(
+    data: Any, names: Sequence[str] = ("record", "system")
+) -> dict[str, int]:
+    """Combine registers shot by shot into canonical Qiskit keys.
 
     Marginal count dictionaries cannot recover correlations.  Energy
     estimation needs the system outcome paired with its record outcome, so we
-    use the Runtime BitArray shot strings and form the canonical Qiskit key
-    ``"system record"``.
+    use the Runtime ``BitArray`` shot strings.  ``names`` are given in register
+    creation order; keys list them in reverse order (``"system record"``).
     """
 
-    system = list(data.system.get_bitstrings())
-    record = list(data.record.get_bitstrings())
-    if len(system) != len(record):
+    shots = [list(getattr(data, name).get_bitstrings()) for name in names]
+    lengths = {len(rows) for rows in shots}
+    if len(lengths) != 1:
         raise RuntimeError("IBM result registers contain different shot counts.")
-    return dict(Counter(f"{system_bits} {record_bits}" for system_bits, record_bits in zip(system, record)))
+    return dict(Counter(" ".join(parts) for parts in zip(*reversed(shots))))
+
+
+def execution_from_sampler_result(
+    pub_result: Any,
+    *,
+    bundle: CircuitBundle,
+    basis: str,
+    measured: QuantumCircuit,
+    compiled: QuantumCircuit | None,
+    backend_name: str,
+    job_id: str | None,
+    metadata: Mapping[str, Any] | None = None,
+    provider: str = "ibm",
+) -> CircuitExecution:
+    """Convert one SamplerV2 pub result into a :class:`CircuitExecution`.
+
+    Works for results collected right after submission and for jobs
+    retrieved later by id.  Every classical register of the circuit must be
+    present in ``pub_result.data``; registers are joined shot by shot in the
+    canonical key order (``"measurement"`` alone, or ``"system record"``),
+    so counts are identical in format to Aer's.
+    """
+
+    basis = check_basis(basis)
+    data = pub_result.data
+    reference = compiled if compiled is not None else measured
+    names = [register.name for register in reference.cregs]
+    missing = [name for name in names if getattr(data, name, None) is None]
+    if missing or not names:
+        available = list(data.keys()) if hasattr(data, "keys") else []
+        raise RuntimeError(
+            f"Sampler result lacks classical register(s) {missing or names}; "
+            f"available registers: {available}."
+        )
+    register_counts = {name: _counts(getattr(data, name)) for name in names}
+    if len(names) == 1:
+        counts = register_counts[names[0]]
+    else:
+        counts = _joint_register_counts(data, names)
+    combined_metadata = dict(getattr(pub_result, "metadata", {}) or {})
+    combined_metadata.update(dict(metadata or {}))
+    return CircuitExecution(
+        bundle=bundle,
+        basis=basis,
+        shots=int(sum(counts.values())),
+        seed=None,
+        measured_circuit=measured,
+        transpiled_circuit=compiled,
+        counts=counts,
+        backend_name=backend_name,
+        provider=provider,
+        job_id=job_id,
+        register_counts=register_counts,
+        metadata=combined_metadata,
+    )
+
+
+def usage_seconds(raw_job: Any) -> float | None:
+    """Quantum (QPU-charged) seconds of a Runtime job, or ``None`` if unknown.
+
+    qiskit-ibm-runtime 0.52 reports ``job.usage()`` as
+    ``metrics()["usage"]["qpu_charge_time_seconds"]`` and returns ``0`` while
+    the usage status is still ``"pending"``; older releases used
+    ``quantum_seconds``/``seconds``.  Pending or unreadable usage gives
+    ``None``; local (fake-backend) jobs report ``0.0``.
+    """
+
+    usage_block: Mapping[str, Any] | None = None
+    metrics = getattr(raw_job, "metrics", None)
+    if callable(metrics):
+        try:
+            report = metrics()
+        except Exception:  # noqa: BLE001 - network or provider errors: usage unknown
+            report = None
+        if isinstance(report, Mapping) and isinstance(report.get("usage"), Mapping):
+            usage_block = report["usage"]
+    if usage_block is not None:
+        if str(usage_block.get("status", "")).lower() == "pending":
+            return None
+        for key in ("qpu_charge_time_seconds", "quantum_seconds", "seconds"):
+            value = usage_block.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return float(value)
+    usage = getattr(raw_job, "usage", None)
+    if callable(usage):
+        try:
+            value = usage()
+        except Exception:  # noqa: BLE001
+            return None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            # Without a usage status, 0 is ambiguous (pending) unless metrics said otherwise.
+            return float(value) if value > 0 else None
+    return None
+
+
+def _json_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number else None  # drop NaN
+
+
+def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[str, object]:
+    """Calibration data for the physical qubits a circuit uses.
+
+    Contains the backend name, qubit count and operation names, per-qubit
+    readout error and duration, T1/T2 (seconds) when published, the error and
+    duration of every two-qubit gate on coupling edges among those qubits,
+    and the properties timestamp if the backend exposes one.  Values are
+    read from the backend ``Target`` (works for fake backends offline).
+    """
+
+    qubits = sorted({int(qubit) for qubit in physical_qubits})
+    target = getattr(backend, "target", None)
+    snapshot: dict[str, object] = {
+        "backend": backend_name(backend),
+        "num_qubits": int(getattr(backend, "num_qubits", 0) or 0),
+        "operation_names": sorted(_operation_names(backend)),
+        "physical_qubits": qubits,
+        "supports_dynamic_circuits": supports_dynamic_circuits(backend),
+    }
+    qubit_rows = []
+    for qubit in qubits:
+        row: dict[str, object] = {"qubit": qubit}
+        properties = None
+        if target is not None:
+            try:
+                properties = target.qubit_properties[qubit] if target.qubit_properties else None
+            except (IndexError, TypeError):
+                properties = None
+            measure = target.get("measure") if "measure" in target.operation_names else None
+            instruction = measure.get((qubit,)) if measure else None
+            if instruction is not None:
+                row["readout_error"] = _json_number(instruction.error)
+                row["readout_duration_s"] = _json_number(instruction.duration)
+        if properties is not None:
+            row["t1_s"] = _json_number(getattr(properties, "t1", None))
+            row["t2_s"] = _json_number(getattr(properties, "t2", None))
+            row["frequency_hz"] = _json_number(getattr(properties, "frequency", None))
+        qubit_rows.append(row)
+    snapshot["qubits"] = qubit_rows
+
+    gate_rows = []
+    chosen = set(qubits)
+    if target is not None:
+        for name in sorted(target.operation_names):
+            properties_map = target.get(name) or {}
+            for qargs, instruction in sorted(
+                ((qargs, value) for qargs, value in properties_map.items() if qargs),
+                key=lambda item: item[0],
+            ):
+                if len(qargs) != 2 or not set(qargs) <= chosen:
+                    continue
+                gate_rows.append(
+                    {
+                        "gate": name,
+                        "qubits": [int(qargs[0]), int(qargs[1])],
+                        "error": _json_number(getattr(instruction, "error", None)),
+                        "duration_s": _json_number(getattr(instruction, "duration", None)),
+                    }
+                )
+    snapshot["two_qubit_gates"] = gate_rows
+
+    timestamp = None
+    properties_method = getattr(backend, "properties", None)
+    if callable(properties_method):
+        try:
+            properties = properties_method()
+        except Exception:  # noqa: BLE001 - optional, provider dependent
+            properties = None
+        stamp = getattr(properties, "last_update_date", None)
+        if stamp is not None:
+            timestamp = stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)
+    snapshot["properties_timestamp"] = timestamp
+    return snapshot
 
 
 class IBMRuntimeExecutor(BackendExecutor):
-    """Submit circuits through IBM Runtime SamplerV2.
+    """Compile and (only when unlocked) submit circuits through IBM Runtime SamplerV2.
 
     ``submit=False`` is the default safety lock.  The service loads a locally
     saved account profile; this class never accepts or stores an API token.
+
+    ``initial_layout`` maps logical circuit qubit ``i`` to physical qubit
+    ``initial_layout[i]``; by default the bundle's ``physical_layout`` is used
+    (heavy-hex bundles).  ``require_swap_free=None`` resolves to ``True`` for
+    heavy-hex bundles: then any SWAP, uncoupled two-qubit gate, qubit outside
+    the layout or moved final layout makes :meth:`compile`/:meth:`submit`
+    raise ``ValueError`` (a layout built for one device is rejected on
+    another).  ``sampler_options`` are passed to ``SamplerV2(mode=backend,
+    options=...)``; ``seed_transpiler`` makes layout/routing reproducible so a
+    dry run and the later submission compile identically.
     """
 
     provider = "ibm"
@@ -66,31 +413,48 @@ class IBMRuntimeExecutor(BackendExecutor):
         optimization_level: int = 3,
         submit: bool = False,
         service: Any = None,
+        initial_layout: Sequence[int] | None = None,
+        sampler_options: Mapping[str, Any] | None = None,
+        require_swap_free: bool | None = None,
+        seed_transpiler: int | None = 2026,
     ) -> None:
-        if shots <= 0:
+        if isinstance(shots, bool) or int(shots) <= 0:
             raise ValueError("shots must be positive.")
         if optimization_level not in range(4):
             raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+        if require_swap_free not in (None, True, False):
+            raise ValueError("require_swap_free must be True, False or None (auto).")
+        if sampler_options is not None and not isinstance(sampler_options, Mapping):
+            raise ValueError(
+                "sampler_options must be a mapping of SamplerV2 options, e.g. "
+                "{'default_shots': 4096, 'twirling': {'enable_measure': True}}."
+            )
         self.shots = int(shots)
         self.backend_selection = backend
         self.profile = profile
         self.instance = instance
         self.optimization_level = int(optimization_level)
         self.hardware_submission_enabled = bool(submit)
+        self.initial_layout = _validated_layout(initial_layout)
+        self.sampler_options = _plain_mapping(sampler_options) if sampler_options else None
+        self.require_swap_free = require_swap_free
+        self.seed_transpiler = seed_transpiler
         self._service = service
+        self._fake_backends: dict[str, Any] = {}
 
+    # ------------------------------------------------------------------ setup
     def _runtime_classes(self):
         try:
             from qiskit.transpiler import generate_preset_pass_manager
             from qiskit_ibm_runtime import QiskitRuntimeService, SamplerV2
         except ImportError as exc:  # pragma: no cover - environment dependent
-            raise ImportError(
-                "Install `gauge-ite[ibm]` to use IBM Quantum hardware."
-            ) from exc
+            raise ImportError("Install qiskit-ibm-runtime to use IBM Quantum backends.") from exc
         return QiskitRuntimeService, SamplerV2, generate_preset_pass_manager
 
     @property
     def service(self):
+        """The Runtime service, created lazily from a saved profile."""
+
         if self._service is None:
             service_class, _, _ = self._runtime_classes()
             kwargs = {}
@@ -101,97 +465,186 @@ class IBMRuntimeExecutor(BackendExecutor):
             self._service = service_class(**kwargs)
         return self._service
 
+    def swap_free_required(self, bundle: CircuitBundle) -> bool:
+        if self.require_swap_free is not None:
+            return bool(self.require_swap_free)
+        return getattr(bundle, "kind", "generic") == "heavy_hex"
+
+    def layout_for(self, bundle: CircuitBundle) -> tuple[int, ...] | None:
+        if self.initial_layout is not None:
+            return self.initial_layout
+        return _validated_layout(getattr(bundle, "physical_layout", None))
+
     def select_backend(self, bundle: CircuitBundle):
+        """Resolve the backend; fake names and objects need no service."""
+
         selection = self.backend_selection
+        dynamic = is_dynamic_circuit(bundle.circuit)
         if not isinstance(selection, str):
             backend = selection
+        elif selection.strip().lower().startswith("fake_"):
+            key = selection.strip().lower()
+            if key not in self._fake_backends:
+                self._fake_backends[key] = fake_backend(key)
+            backend = self._fake_backends[key]
         elif selection.lower() == "auto":
-            filters = None
-            if bundle.protocol.architecture == "measure_reset_trajectory":
-                filters = supports_measure_reset
             backend = self.service.least_busy(
                 min_num_qubits=bundle.circuit.num_qubits,
                 operational=True,
                 simulator=False,
-                filters=filters,
+                filters=supports_dynamic_circuits if dynamic else None,
             )
         else:
             kwargs = {"instance": self.instance} if self.instance else {}
             backend = self.service.backend(selection, **kwargs)
 
-        if getattr(backend, "num_qubits", 0) < bundle.circuit.num_qubits:
+        num_qubits = int(getattr(backend, "num_qubits", 0) or 0)
+        if num_qubits < bundle.circuit.num_qubits:
             raise ValueError(
-                f"Backend {backend_name(backend)!r} has {backend.num_qubits} qubits; "
+                f"Backend {backend_name(backend)!r} has {num_qubits} qubits; "
                 f"the circuit requires {bundle.circuit.num_qubits}."
             )
         status_method = getattr(backend, "status", None)
         status = status_method() if callable(status_method) else None
         if status is not None and not getattr(status, "operational", True):
             raise ValueError(f"Backend {backend_name(backend)!r} is not operational.")
-        if (
-            bundle.protocol.architecture == "measure_reset_trajectory"
-            and not supports_measure_reset(backend)
-        ):
+        if dynamic and not supports_dynamic_circuits(backend):
             raise ValueError(
                 f"Backend {backend_name(backend)!r} does not advertise the "
-                "measure/reset support required by measure_reset_trajectory."
+                "mid-circuit measure/reset support this dynamic circuit needs."
             )
         return backend
 
-    def submit(self, bundle: CircuitBundle, basis: str = "ancilla") -> ExecutionJob:
-        if not self.hardware_submission_enabled:
-            raise PermissionError(
-                "IBM hardware submission is locked. Set submit=True in Python "
-                "or add --submit on the command line after reviewing the job."
-            )
-        _, sampler_class, pass_manager_factory = self._runtime_classes()
+    def _make_sampler(self, backend: Any):
+        _, sampler_class, _ = self._runtime_classes()
+        try:
+            if self.sampler_options:
+                return sampler_class(mode=backend, options=_plain_mapping(self.sampler_options))
+            return sampler_class(mode=backend)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid sampler_options {self.sampler_options!r}: {exc}") from exc
+
+    # ---------------------------------------------------------------- compile
+    def compile(self, bundle: CircuitBundle, basis: str = "ancilla") -> CompiledPlan:
+        """Dry run: build, transpile and check the measured circuit; never submits."""
+
+        basis = check_basis(basis)
+        _, _, pass_manager_factory = self._runtime_classes()
         backend = self.select_backend(bundle)
         measured = add_final_measurements(bundle, basis=basis)
+        dynamic = is_dynamic_circuit(measured)
+        layout = self.layout_for(bundle)
+        if layout is not None:
+            if len(layout) != measured.num_qubits:
+                raise ValueError(
+                    f"initial_layout has {len(layout)} entries but the circuit has "
+                    f"{measured.num_qubits} qubits (logical qubit i -> physical layout[i])."
+                )
+            num_qubits = int(getattr(backend, "num_qubits", 0) or 0)
+            if max(layout) >= num_qubits:
+                raise ValueError(
+                    f"initial_layout uses physical qubit {max(layout)} but backend "
+                    f"{backend_name(backend)!r} has {num_qubits} qubits."
+                )
         pass_manager = pass_manager_factory(
             backend=backend,
             optimization_level=self.optimization_level,
+            initial_layout=list(layout) if layout is not None else None,
+            seed_transpiler=self.seed_transpiler,
         )
-        compiled = pass_manager.run(measured)
-        sampler = sampler_class(mode=backend)
-        raw_job = sampler.run([compiled], shots=self.shots)
+        swap_peak = {"count": 0}
+
+        def track_swaps(pass_=None, dag=None, **_kwargs) -> None:
+            if dag is not None:
+                swap_peak["count"] = max(swap_peak["count"], dag.count_ops().get("swap", 0))
+
+        with warnings.catch_warnings():
+            # PauliEvolution synthesis uses scipy.sparse.expm; its format hints are noise.
+            warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+            compiled = pass_manager.run(measured, callback=track_swaps)
+        transpile_layout = getattr(compiled, "layout", None)
+        initial = final = None
+        if transpile_layout is not None:
+            initial = tuple(
+                int(q) for q in transpile_layout.initial_index_layout(filter_ancillas=True)
+            )
+            final = tuple(int(q) for q in transpile_layout.final_index_layout(filter_ancillas=True))
+        problems = tuple(
+            check_native_layout(
+                compiled,
+                layout,
+                coupling_edges(backend),
+                swap_count=swap_peak["count"],
+            )
+        )
+        name = backend_name(backend)
+        if self.swap_free_required(bundle) and problems:
+            raise ValueError(
+                f"Compilation for {name!r} is not SWAP-free on the requested layout: "
+                + "; ".join(problems)
+                + ". Re-embed the patch for this backend or pass require_swap_free=False."
+            )
+        self._make_sampler(backend)  # validates sampler_options during the dry run
+        return CompiledPlan(
+            provider=self.provider,
+            backend_name=name,
+            basis=basis,
+            measured_circuit=measured,
+            transpiled_circuit=compiled,
+            optimization_level=self.optimization_level,
+            num_qubits=int(measured.num_qubits),
+            physical_qubits=active_qubits(compiled),
+            depth=int(compiled.depth() or 0),
+            two_qubit_gate_counts=two_qubit_gate_counts(compiled),
+            two_qubit_gate_count=two_qubit_gate_count(compiled),
+            swap_count=int(swap_peak["count"]),
+            initial_layout=initial,
+            final_layout=final,
+            dynamic=dynamic,
+            problems=problems,
+            metadata={
+                "requested_layout": None if layout is None else list(layout),
+                "require_swap_free": self.swap_free_required(bundle),
+                "seed_transpiler": self.seed_transpiler,
+                "bundle_kind": getattr(bundle, "kind", "generic"),
+                "layout_backend": getattr(bundle, "layout_backend", None),
+                "local_backend": _is_local_backend(backend),
+            },
+            backend=backend,
+        )
+
+    # ----------------------------------------------------------------- submit
+    def submit(self, bundle: CircuitBundle, basis: str = "ancilla") -> ExecutionJob:
+        if not self.hardware_submission_enabled:
+            raise PermissionError(_LOCK_MESSAGE)
+        return self.submit_plan(bundle, self.compile(bundle, basis=basis))
+
+    def submit_plan(self, bundle: CircuitBundle, plan: CompiledPlan) -> ExecutionJob:
+        """Submit exactly the transpiled circuit of a previous :meth:`compile`."""
+
+        if not self.hardware_submission_enabled:
+            raise PermissionError(_LOCK_MESSAGE)
+        if self.swap_free_required(bundle) and plan.problems:
+            raise ValueError(
+                "Refusing to submit a plan with layout problems: " + "; ".join(plan.problems)
+            )
+        backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
+        sampler = self._make_sampler(backend)
+        raw_job = sampler.run([plan.transpiled_circuit], shots=self.shots)
         name = backend_name(backend)
         identifier = raw_job_id(raw_job)
 
         def load(job) -> CircuitExecution:
-            pub_result = job.result()[0]
-            data = pub_result.data
-            register_counts: dict[str, dict[str, int]] = {}
-            for register in compiled.cregs:
-                bit_array = getattr(data, register.name, None)
-                if bit_array is not None:
-                    register_counts[register.name] = _counts(bit_array)
-
-            if hasattr(data, "measurement"):
-                counts = _counts(data.measurement)
-            elif basis in {"z", "x"} and hasattr(data, "system") and hasattr(data, "record"):
-                counts = _joint_register_counts(data)
-            elif hasattr(data, "record"):
-                counts = _counts(data.record)
-            elif len(register_counts) == 1:
-                counts = next(iter(register_counts.values()))
-            else:
-                raise RuntimeError(
-                    "Could not identify a count register in the IBM Sampler result."
-                )
-
-            return CircuitExecution(
+            return execution_from_sampler_result(
+                job.result()[0],
                 bundle=bundle,
-                basis=basis,
-                shots=sum(counts.values()),
-                seed=None,
-                measured_circuit=measured,
-                transpiled_circuit=compiled,
-                counts=counts,
+                basis=plan.basis,
+                measured=plan.measured_circuit,
+                compiled=plan.transpiled_circuit,
                 backend_name=name,
-                provider=self.provider,
                 job_id=identifier,
-                register_counts=register_counts,
-                metadata=dict(getattr(pub_result, "metadata", {}) or {}),
+                metadata={"usage_seconds": usage_seconds(job)},
+                provider=self.provider,
             )
 
         return ExecutionJob(
@@ -200,7 +653,68 @@ class IBMRuntimeExecutor(BackendExecutor):
             raw_job=raw_job,
             loader=load,
             job_id=identifier,
+            metadata={"basis": plan.basis, "shots": self.shots},
         )
 
+    # -------------------------------------------------------------- retrieval
+    def retrieve_job(self, job_id: str):
+        """Fetch a previously submitted Runtime job by id (``service.job``)."""
 
-__all__ = ["IBMRuntimeExecutor", "supports_measure_reset"]
+        return self.service.job(str(job_id))
+
+    def job_status(self, job_id: str) -> str:
+        return job_status_name(self.retrieve_job(job_id))
+
+
+def _is_local_backend(backend: Any) -> bool:
+    """True for fake/simulator backends that never reach a real QPU."""
+
+    module = type(backend).__module__
+    if "fake_provider" in module or module.startswith("qiskit_aer"):
+        return True
+    return not module.startswith("qiskit_ibm_runtime")
+
+
+def _validated_layout(layout: Sequence[int] | None) -> tuple[int, ...] | None:
+    if layout is None:
+        return None
+    if isinstance(layout, (str, bytes)) or not isinstance(layout, Iterable):
+        raise ValueError("initial_layout must be a sequence of physical qubit indices.")
+    values = []
+    for qubit in layout:
+        if isinstance(qubit, bool) or int(qubit) != qubit or int(qubit) < 0:
+            raise ValueError(
+                f"initial_layout entries must be non-negative integers; got {qubit!r}."
+            )
+        values.append(int(qubit))
+    if len(set(values)) != len(values):
+        raise ValueError(f"initial_layout must not repeat physical qubits: {values}.")
+    if not values:
+        raise ValueError("initial_layout must not be empty.")
+    return tuple(values)
+
+
+def _plain_mapping(value: Any) -> Any:
+    """Deep-copy mappings into plain dicts (read-only proxies are not accepted by pydantic)."""
+
+    if isinstance(value, Mapping):
+        return {str(key): _plain_mapping(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_plain_mapping(item) for item in value]
+    return value
+
+
+__all__ = [
+    "FAKE_BACKENDS",
+    "IBMRuntimeExecutor",
+    "calibration_snapshot",
+    "check_native_layout",
+    "coupling_edges",
+    "execution_from_sampler_result",
+    "fake_backend",
+    "supports_dynamic_circuits",
+    "supports_measure_reset",
+    "two_qubit_gate_count",
+    "two_qubit_gate_counts",
+    "usage_seconds",
+]

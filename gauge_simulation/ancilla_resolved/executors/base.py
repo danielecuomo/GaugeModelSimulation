@@ -1,13 +1,35 @@
-"""Common executor and asynchronous-job interfaces."""
+"""Common executor and asynchronous-job interfaces.
+
+Conventions shared by every provider (see the package documentation):
+
+* Qiskit count keys list classical registers in reverse creation order,
+  separated by single spaces, each register written most-significant bit
+  first.  :func:`canonical_counts` converts any provider key format into this
+  form for a given measured circuit.
+* Every circuit built by this package stores record bits in clbits
+  ``0..R-1`` and system bits in clbits ``R..R+n-1``; decoders therefore only
+  need the little-endian clbit order (``measurements.displayed_bits_little_endian``).
+"""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
+
+from qiskit import QuantumCircuit
+from qiskit.circuit import ControlFlowOp
 
 from ..circuits import CircuitBundle
 from ..execution import CircuitExecution
+from ..measurements import displayed_bits_little_endian
+
+
+#: Instructions that never count as gates in resource statistics.
+NON_GATE_OPERATIONS = frozenset({"barrier", "measure", "delay"})
+_DIRECTIVES = frozenset({"barrier", "delay"})
 
 
 def backend_name(backend: Any) -> str:
@@ -25,15 +47,232 @@ def raw_job_id(job: Any) -> str | None:
     value = getattr(job, "job_id", None)
     if callable(value):
         value = value()
-    return None if value is None else str(value)
+    return None if value is None or value == "" else str(value)
+
+
+def job_status_name(job: Any) -> str:
+    """Return a provider job status as an upper-case string such as ``"DONE"``.
+
+    IBM Runtime returns strings, Aer and IonQ return ``JobStatus`` enums.
+    """
+
+    value = getattr(job, "status", None)
+    if callable(value):
+        value = value()
+    name = getattr(value, "name", value)
+    return str(name or "UNKNOWN").upper()
+
+
+def two_qubit_gate_counts(circuit: QuantumCircuit) -> dict[str, int]:
+    """Count operations acting on exactly two qubits, by operation name.
+
+    Barriers, measurements and delays are excluded.  On a transpiled (ISA)
+    circuit this is the native entangling-gate count; on a logical circuit a
+    two-qubit ``PauliEvolution`` box counts once and three-qubit boxes are not
+    counted, so use transpiled circuits for hardware budgets.
+    """
+
+    counts: Counter[str] = Counter()
+    for instruction in circuit.data:
+        operation = instruction.operation
+        if operation.name in NON_GATE_OPERATIONS or len(instruction.qubits) != 2:
+            continue
+        counts[operation.name] += 1
+    return dict(sorted(counts.items()))
+
+
+def two_qubit_gate_count(circuit: QuantumCircuit) -> int:
+    """Total number of two-qubit operations (see :func:`two_qubit_gate_counts`)."""
+
+    return int(sum(two_qubit_gate_counts(circuit).values()))
+
+
+def active_qubits(circuit: QuantumCircuit) -> tuple[int, ...]:
+    """Indices of qubits touched by any instruction other than barriers/delays."""
+
+    used: set[int] = set()
+    for instruction in circuit.data:
+        if instruction.operation.name in _DIRECTIVES:
+            continue
+        used.update(circuit.find_bit(qubit).index for qubit in instruction.qubits)
+    return tuple(sorted(used))
+
+
+def is_dynamic_circuit(circuit: QuantumCircuit) -> bool:
+    """Return whether a circuit needs mid-circuit measurement or reset support.
+
+    A circuit is dynamic when it contains a reset, a control-flow operation, or
+    any operation (including a second measurement) on a qubit that has
+    already been measured.  This is slightly stricter than qiskit-ionq's own
+    test, so a circuit classified as static here is always accepted in a
+    multi-circuit IonQ job.
+    """
+
+    measured: set[int] = set()
+    for instruction in circuit.data:
+        operation = instruction.operation
+        if operation.name in _DIRECTIVES:
+            continue
+        if isinstance(operation, ControlFlowOp) or operation.name == "reset":
+            return True
+        indices = {circuit.find_bit(qubit).index for qubit in instruction.qubits}
+        if measured & indices:
+            return True
+        if operation.name == "measure":
+            measured.update(indices)
+    return False
+
+
+def _register_slices(circuit: QuantumCircuit) -> list[tuple[str, list[int]]]:
+    """Return ``(name, clbit indices)`` for each classical register in creation order."""
+
+    slices = []
+    covered: list[int] = []
+    for register in circuit.cregs:
+        indices = [circuit.find_bit(bit).index for bit in register]
+        slices.append((register.name, indices))
+        covered.extend(indices)
+    if sorted(covered) != list(range(circuit.num_clbits)):
+        raise ValueError(
+            "Count conversion needs every classical bit to belong to exactly one "
+            f"register; circuit {circuit.name!r} has registers "
+            f"{[register.name for register in circuit.cregs]} over {circuit.num_clbits} clbits."
+        )
+    return slices
+
+
+def _little_endian_bits(key: Any, total_bits: int) -> tuple[int, ...]:
+    if isinstance(key, int):
+        if key < 0 or key >= 2**total_bits:
+            raise ValueError(f"Integer count key {key} does not fit in {total_bits} bits.")
+        return tuple((key >> index) & 1 for index in range(total_bits))
+    return displayed_bits_little_endian(str(key), total_bits)
+
+
+def canonical_counts(counts: Mapping[Any, int], circuit: QuantumCircuit) -> dict[str, int]:
+    """Rewrite counts in Qiskit's canonical key format for ``circuit``.
+
+    Accepted input keys: compact or space-separated binary strings (most
+    significant clbit first), ``0x`` hexadecimal strings, or integers whose
+    bit ``i`` is clbit ``i``.  Output keys list the registers in reverse
+    creation order, separated by spaces, each most-significant bit first, so
+    they are identical to Aer's ``get_counts`` keys.  Equal keys are summed and
+    zero counts dropped.
+    """
+
+    slices = _register_slices(circuit)
+    total_bits = circuit.num_clbits
+    output: Counter[str] = Counter()
+    for key, raw_value in counts.items():
+        value = int(raw_value)
+        if value < 0:
+            raise ValueError(f"Negative count {raw_value!r} for key {key!r}.")
+        if value == 0:
+            continue
+        bits = _little_endian_bits(key, total_bits)
+        parts = [
+            "".join(str(bits[index]) for index in reversed(indices))
+            for _, indices in reversed(slices)
+        ]
+        output[" ".join(parts)] += value
+    return dict(sorted(output.items()))
+
+
+def register_marginals(
+    counts: Mapping[str, int],
+    circuit: QuantumCircuit,
+) -> dict[str, dict[str, int]]:
+    """Marginal counts per classical register, keyed by register name."""
+
+    slices = _register_slices(circuit)
+    marginals: dict[str, Counter[str]] = {name: Counter() for name, _ in slices}
+    for key, value in canonical_counts(counts, circuit).items():
+        for (name, _), part in zip(reversed(slices), key.split(" ")):
+            marginals[name][part] += value
+    return {name: dict(sorted(values.items())) for name, values in marginals.items()}
+
+
+@dataclass(frozen=True)
+class CompiledPlan:
+    """Result of an offline compilation (dry run) for one measurement basis.
+
+    ``initial_layout``/``final_layout`` map logical circuit qubit ``i`` to a
+    physical device qubit before and after routing.  ``problems`` lists
+    native-layout violations (SWAPs, uncoupled pairs, qubits outside the
+    layout image, moved layout); they are fatal only when an executor is
+    asked for a SWAP-free compilation.  ``backend`` holds the backend object
+    the plan was compiled for and is never serialised.
+    """
+
+    provider: str
+    backend_name: str
+    basis: str
+    measured_circuit: QuantumCircuit
+    transpiled_circuit: QuantumCircuit
+    optimization_level: int
+    num_qubits: int
+    physical_qubits: tuple[int, ...]
+    depth: int
+    two_qubit_gate_counts: dict[str, int]
+    two_qubit_gate_count: int
+    swap_count: int
+    initial_layout: tuple[int, ...] | None
+    final_layout: tuple[int, ...] | None
+    dynamic: bool
+    problems: tuple[str, ...] = ()
+    metadata: dict[str, Any] = field(default_factory=dict)
+    backend: Any = field(default=None, repr=False, compare=False)
+
+    @property
+    def isa_circuit(self) -> QuantumCircuit:
+        """Alias of :attr:`transpiled_circuit` (IBM terminology)."""
+
+        return self.transpiled_circuit
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+    def to_dict(self) -> dict[str, object]:
+        """JSON-friendly statistics; circuits and the backend object are omitted."""
+
+        return {
+            "provider": self.provider,
+            "backend": self.backend_name,
+            "basis": self.basis,
+            "optimization_level": self.optimization_level,
+            "num_qubits": self.num_qubits,
+            "num_clbits": int(self.measured_circuit.num_clbits),
+            "physical_qubits": list(self.physical_qubits),
+            "num_physical_qubits": len(self.physical_qubits),
+            "depth": self.depth,
+            "two_qubit_gate_counts": dict(self.two_qubit_gate_counts),
+            "two_qubit_gate_count": self.two_qubit_gate_count,
+            "swap_count": self.swap_count,
+            "initial_layout": None if self.initial_layout is None else list(self.initial_layout),
+            "final_layout": None if self.final_layout is None else list(self.final_layout),
+            "dynamic": self.dynamic,
+            "problems": list(self.problems),
+            "metadata": dict(self.metadata),
+        }
+
+
+_FINAL_FAILURE_STATES = ("ERROR", "CANCELLED", "FAILED")
+_PROGRESS_ORDER = ("INITIALIZING", "VALIDATING", "QUEUED", "RUNNING", "DONE")
 
 
 class ExecutionJob:
-    """Provider-neutral handle for a submitted circuit.
+    """Provider-neutral handle for one or more submitted provider jobs.
 
     Submission and result collection are separate, which matters for hardware
     queues.  Calling :meth:`result` waits for completion and converts provider
     output into the same :class:`CircuitExecution` used by Aer.
+
+    Most providers submit one job per measured circuit (``raw_job``).  IonQ
+    random-basis inputs may need several provider jobs; pass them as
+    ``raw_jobs``.  ``loader`` receives ``raw_job`` (the single provider job,
+    or the tuple of jobs when there are several).  ``job_id`` is the
+    comma-joined list of provider identifiers; ``job_ids`` keeps them apart.
     """
 
     def __init__(
@@ -41,23 +280,63 @@ class ExecutionJob:
         *,
         provider: str,
         backend: str,
-        raw_job: Any,
         loader: Callable[[Any], CircuitExecution],
+        raw_job: Any = None,
         job_id: str | None = None,
+        raw_jobs: Sequence[Any] | None = None,
+        job_ids: Sequence[str] | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> None:
+        if raw_jobs is not None and raw_job is not None:
+            raise ValueError("Pass either raw_job or raw_jobs, not both.")
+        jobs = tuple(raw_jobs) if raw_jobs is not None else (raw_job,)
+        if not jobs:
+            raise ValueError("An ExecutionJob needs at least one provider job.")
         self.provider = provider
         self.backend_name = backend
-        self.raw_job = raw_job
-        self.job_id = job_id if job_id is not None else raw_job_id(raw_job)
+        self.raw_jobs = jobs
+        self.raw_job = jobs[0] if len(jobs) == 1 else jobs
+        if job_ids is not None:
+            identifiers = tuple(str(value) for value in job_ids)
+        elif job_id is not None:
+            identifiers = tuple(part for part in str(job_id).split(",") if part)
+        else:
+            identifiers = tuple(
+                identifier
+                for identifier in (raw_job_id(job) for job in jobs)
+                if identifier is not None
+            )
+        self._job_ids = identifiers
+        self.metadata = dict(metadata or {})
         self._loader = loader
         self._execution: CircuitExecution | None = None
 
+    @property
+    def job_ids(self) -> tuple[str, ...]:
+        return self._job_ids
+
+    @property
+    def job_id(self) -> str | None:
+        return ",".join(self._job_ids) if self._job_ids else None
+
+    def statuses(self) -> tuple[str, ...]:
+        """Status of every provider job, in submission order."""
+
+        return tuple(job_status_name(job) for job in self.raw_jobs)
+
     def status(self) -> str:
-        value = getattr(self.raw_job, "status", None)
-        if callable(value):
-            value = value()
-        name = getattr(value, "name", value)
-        return str(name or "UNKNOWN")
+        """Combined status: identical statuses pass through, failures dominate,
+        otherwise the least advanced state is reported."""
+
+        statuses = self.statuses()
+        unique = set(statuses)
+        if len(unique) == 1:
+            return statuses[0]
+        for failure in _FINAL_FAILURE_STATES:
+            if failure in unique:
+                return failure
+        ranked = [status for status in _PROGRESS_ORDER if status in unique]
+        return ranked[0] if ranked else "UNKNOWN"
 
     def result(self) -> CircuitExecution:
         if self._execution is None:
@@ -66,7 +345,11 @@ class ExecutionJob:
 
 
 class BackendExecutor(ABC):
-    """Minimal interface implemented by all execution providers."""
+    """Minimal interface implemented by all execution providers.
+
+    Executors that support offline dry runs also implement
+    ``compile(bundle, basis)``; it never submits anything.
+    """
 
     provider: str
 
@@ -78,4 +361,28 @@ class BackendExecutor(ABC):
         return self.submit(bundle, basis=basis).result()
 
 
-__all__ = ["BackendExecutor", "ExecutionJob", "backend_name", "raw_job_id"]
+def check_basis(basis: str) -> str:
+    """Normalise a measurement-basis name or raise an actionable error."""
+
+    value = str(basis).lower()
+    if value not in {"ancilla", "z", "x"}:
+        raise ValueError(f"basis must be 'ancilla', 'z', or 'x'; received {basis!r}.")
+    return value
+
+
+__all__ = [
+    "BackendExecutor",
+    "CompiledPlan",
+    "ExecutionJob",
+    "NON_GATE_OPERATIONS",
+    "active_qubits",
+    "backend_name",
+    "canonical_counts",
+    "check_basis",
+    "is_dynamic_circuit",
+    "job_status_name",
+    "raw_job_id",
+    "register_marginals",
+    "two_qubit_gate_count",
+    "two_qubit_gate_counts",
+]
