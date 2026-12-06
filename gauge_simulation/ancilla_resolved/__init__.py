@@ -25,7 +25,8 @@ from .thermodynamics import (
     quenched_free_energy_summary,
     reconstruct_class_log_partitions,
 )
-from .topology import RectangularLattice
+from .planted import PlantedExecutor
+from .topology import GraphLattice, RectangularLattice
 
 __all__ = [
     "BranchRecord",
@@ -37,7 +38,9 @@ __all__ = [
     "ExperimentConfig",
     "ExperimentResult",
     "GaugeITEExperiment",
+    "GraphLattice",
     "ITEProtocol",
+    "PlantedExecutor",
     "QuenchedFreeEnergyStudy",
     "RectangularLattice",
     "TFIMSpec",
