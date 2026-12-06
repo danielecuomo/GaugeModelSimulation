@@ -1,0 +1,375 @@
+"""Offline tests of run directories: manifest, circuits, counts, re-fetching, analysis.
+
+IBM retrieval by job id uses a stub executor whose ``retrieve_job`` returns
+synthetic Runtime jobs; IonQ retrieval uses an injected provider whose
+backend runs Aer locally and keeps jobs by id.  Nothing contacts a provider.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+import pandas as pd
+import pytest
+from qiskit.primitives.containers import BitArray, DataBin, SamplerPubResult
+from qiskit.providers import JobStatus
+from qiskit_aer import AerSimulator
+
+from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, runs
+from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
+from gauge_simulation.ancilla_resolved.executors import (
+    AerExecutor,
+    ExecutionJob,
+    IBMRuntimeExecutor,
+    IonQExecutor,
+)
+from gauge_simulation.ancilla_resolved.measurements import conditioned_energy_from_counts
+from gauge_simulation.ancilla_resolved.runs import (
+    BUNDLE_REBUILDERS,
+    RunManifest,
+    analyse_run,
+    create_run,
+    fetch_results,
+    git_info,
+    json_safe,
+    load_run,
+    rebuild_bundle,
+    record_jobs,
+    submit_run,
+)
+
+FEZ_NATIVE_LAYOUT = (16, 3, 2, 23, 4)  # SWAP-free for the 1x2 basis-input circuit
+
+
+def _basis_bundle():
+    return build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75, input_mode="basis", basis_bits=(0, 1))
+    )
+
+
+def test_create_run_writes_the_layout_and_round_trips_the_manifest(tmp_path) -> None:
+    bundle = _basis_bundle()
+    executor = IBMRuntimeExecutor(
+        backend="fake_fez",
+        shots=100,
+        optimization_level=1,
+        initial_layout=FEZ_NATIVE_LAYOUT,
+        sampler_options={"simulator": {"seed_simulator": 7}},
+    )
+    run = create_run(
+        bundle,
+        executor,
+        bases=("z", "x", "z"),
+        root=tmp_path,
+        run_id="demo run",
+        predictions={"exact_zz": -0.3},
+    )
+    assert run.path == tmp_path / "demo_run"
+    files = sorted(
+        path.relative_to(run.path).as_posix() for path in run.path.rglob("*") if path.is_file()
+    )
+    assert files == [
+        f"circuits/{basis}_{stage}.{suffix}"
+        for basis in ("x", "z")
+        for stage in ("measured", "transpiled")
+        for suffix in ("qpy", "txt")
+    ] + ["manifest.json", "predictions.json"]
+
+    manifest = run.manifest
+    assert manifest.schema_version == 1 and manifest.bases == ("z", "x")
+    assert (manifest.provider, manifest.backend, manifest.shots) == ("ibm", "fake_fez", 100)
+    assert manifest.local_backend and manifest.optimization_level == 1
+    assert manifest.account == {"profile": None, "instance": None}
+    assert manifest.provider_options == {
+        "initial_layout": list(FEZ_NATIVE_LAYOUT),
+        "require_swap_free": None,
+        "seed_transpiler": 2026,
+    }
+    assert manifest.sampler_options == {"simulator": {"seed_simulator": 7}}
+    assert manifest.input_strategy == "basis" and manifest.protocol["basis_bits"] == [0, 1]
+    assert manifest.model["lattice"]["edges"] == [[0, 1]]
+    assert manifest.model["gamma"] == [pytest.approx(np.pi / 4)]
+    assert manifest.bundle == {"kind": "generic", "physical_layout": None, "layout_backend": None}
+    plan = run.plans["z"]
+    assert manifest.compile_stats["z"]["two_qubit_gate_count"] == plan.two_qubit_gate_count
+    assert manifest.compile_stats["z"]["swap_count"] == 0
+    assert manifest.compile_stats["z"]["initial_layout"] == list(FEZ_NATIVE_LAYOUT)
+    assert manifest.calibration["physical_qubits"] == sorted(FEZ_NATIVE_LAYOUT)
+    assert {"qiskit", "qiskit-ibm-runtime", "qiskit-ionq"} <= set(manifest.environment["packages"])
+    assert set(manifest.git) == {"commit", "dirty"}
+
+    text = run.manifest_path.read_text(encoding="utf-8")
+    assert text == json.dumps(manifest.to_dict(), indent=2, sort_keys=True) + "\n"
+    reloaded = load_run(run.path)
+    assert reloaded.manifest == manifest
+    assert load_run(run.manifest_path).manifest == manifest
+    assert reloaded.load_circuits("z", "transpiled") == [plan.transpiled_circuit]
+    assert reloaded.load_circuits("z") == [plan.measured_circuit]
+    assert reloaded.load_predictions() == {"exact_zz": -0.3}
+    assert reloaded.load_counts("z") is None
+    with pytest.raises(FileExistsError):
+        create_run(bundle, executor, root=tmp_path, run_id="demo run")
+
+
+def test_manifest_redacts_credentials_and_rejects_unknown_fields() -> None:
+    manifest = RunManifest(
+        run_id="r",
+        created_utc="2026-12-06T00:00:00Z",
+        provider="ibm",
+        backend="ibm_fez",
+        shots=1,
+        bases=("z",),
+        provider_options={"api_token": "abc", "nested": {"Password": "x", "keep": [1, (2, 3)]}},
+        sampler_options={"environment": {"secret_key": "y", "job_tags": ["a"]}},
+    )
+    assert manifest.provider_options == {
+        "api_token": "<redacted>",
+        "nested": {"Password": "<redacted>", "keep": [1, [2, 3]]},
+    }
+    assert manifest.sampler_options == {
+        "environment": {"secret_key": "<redacted>", "job_tags": ["a"]}
+    }
+    assert "abc" not in json.dumps(manifest.to_dict())
+    assert RunManifest.from_dict(manifest.to_dict()) == manifest
+    with pytest.raises(ValueError, match="Unknown run manifest field"):
+        RunManifest.from_dict({**manifest.to_dict(), "surprise": 1})
+    with pytest.raises(ValueError, match="schema_version"):
+        RunManifest.from_dict({**manifest.to_dict(), "schema_version": 2})
+    assert json_safe({"nan": float("nan"), "n": np.int64(3), "s": {2, 1}, "t": (1, 2)}) == {
+        "nan": None,
+        "n": 3,
+        "s": [1, 2],
+        "t": [1, 2],
+    }
+
+
+def test_aer_round_trip_reproduces_the_in_memory_numbers(tmp_path) -> None:
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(2, 2), ITEProtocol(beta=0.75))
+    executor = AerExecutor(shots=2000, seed=5)
+    run = create_run(bundle, executor, root=tmp_path, run_id="aer", predictions={"note": "none"})
+    assert run.manifest.local_backend and run.manifest.provider == "aer"
+    assert run.manifest.input_strategy == "purification"
+    assert not run.circuit_path("z", "transpiled").exists()
+
+    jobs = submit_run(run, executor, bundle)
+    assert [record.basis for record in run.manifest.jobs] == ["z", "x"]
+    assert all(record.shots == 2000 for record in run.manifest.jobs)
+    with pytest.raises(ValueError, match="local backend"):
+        fetch_results(load_run(run.path))
+    fetched = fetch_results(run, jobs=jobs)
+    assert set(fetched) == {"z", "x"}
+
+    reloaded = load_run(run.path)
+    for record in reloaded.manifest.jobs:
+        assert record.status == "DONE" and record.counts_path == f"counts/{record.basis}.json"
+    z_counts, x_counts = jobs["z"].result().counts, jobs["x"].result().counts
+    assert reloaded.load_counts("z") == z_counts and reloaded.load_counts("x") == x_counts
+    rebuilt = rebuild_bundle(reloaded)
+    assert rebuilt.circuit == bundle.circuit and rebuilt.protocol == bundle.protocol
+    assert rebuilt.spec.lattice.edges == bundle.spec.lattice.edges
+
+    analysis = analyse_run(reloaded)
+    expected = conditioned_energy_from_counts(bundle, z_counts, x_counts)
+    summary = analysis["summary"]
+    assert summary["direct_unconditioned_energy"] == expected["direct_unconditioned_energy"]
+    assert summary["class_reconstructed_energy"] == expected["class_reconstructed_energy"]
+    pd.testing.assert_frame_equal(analysis["tables"]["class_energies"], expected["class_energies"])
+    assert summary["shots"] == {"z": 2000, "x": 2000} and summary["predictions"] == {"note": "none"}
+    stored = json.loads((reloaded.path / "analysis" / "summary.json").read_text(encoding="utf-8"))
+    assert stored["direct_unconditioned_energy"] == expected["direct_unconditioned_energy"]
+    assert (reloaded.path / "analysis" / "class_energies.csv").exists()
+    assert fetch_results(reloaded) == {}  # nothing left to fetch
+
+
+class _RuntimeJob:
+    """Synthetic qiskit-ibm-runtime job: status, SamplerV2 result, usage metrics."""
+
+    def __init__(self, status: str, rows: list[str] | None = None, usage: float = 0.0) -> None:
+        self._status, self._rows, self._usage = status, rows, usage
+
+    def status(self) -> str:
+        return self._status
+
+    def result(self):
+        data = DataBin(measurement=BitArray.from_samples(self._rows, num_bits=len(self._rows[0])))
+        return [SamplerPubResult(data, metadata={"shots": len(self._rows)})]
+
+    def metrics(self):
+        return {"usage": {"qpu_charge_time_seconds": self._usage, "status": "complete"}}
+
+
+def test_ibm_results_are_fetched_by_job_id_in_a_later_session(tmp_path) -> None:
+    bundle = _basis_bundle()
+    executor = IBMRuntimeExecutor(backend="fake_fez", shots=4, optimization_level=1)
+    run = create_run(bundle, executor, root=tmp_path, run_id="ibm", include_calibration=False)
+    assert run.manifest.calibration is None
+    run.manifest = replace(run.manifest, local_backend=False)  # as if sent to a real QPU
+    handles = {
+        basis: ExecutionJob(
+            provider="ibm",
+            backend="fake_fez",
+            raw_job=SimpleNamespace(
+                job_id=lambda basis=basis: f"job-{basis}", status=lambda: "QUEUED"
+            ),
+            loader=lambda raw: raw,
+            metadata={"basis": basis, "shots": 4},
+        )
+        for basis in ("z", "x")
+    }
+    record_jobs(run, handles, submitted_utc="2026-12-06T00:00:00Z")
+    assert [(r.basis, r.job_ids, r.status) for r in run.manifest.jobs] == [
+        ("z", ("job-z",), "QUEUED"),
+        ("x", ("job-x",), "QUEUED"),
+    ]
+
+    queue = {"job-z": _RuntimeJob("RUNNING"), "job-x": _RuntimeJob("QUEUED")}
+    stub = SimpleNamespace(retrieve_job=lambda job_id: queue[job_id])
+    assert fetch_results(load_run(run.path), executor=stub) == {}
+    assert [r.status for r in load_run(run.path).manifest.jobs] == ["RUNNING", "QUEUED"]
+
+    queue["job-z"] = _RuntimeJob("DONE", ["01101", "01101", "00000", "10010"], usage=2.5)
+
+    def flaky(job_id):
+        if job_id == "job-x":
+            raise RuntimeError("service unavailable")
+        return queue[job_id]
+
+    fetched = fetch_results(load_run(run.path), executor=SimpleNamespace(retrieve_job=flaky))
+    assert set(fetched) == {"z"} and fetched["z"].job_id == "job-z"
+    reloaded = load_run(run.path)
+    z_record, x_record = reloaded.manifest.job("z"), reloaded.manifest.job("x")
+    assert (z_record.status, z_record.usage_seconds, z_record.counts_path) == (
+        "DONE",
+        2.5,
+        "counts/z.json",
+    )
+    assert reloaded.load_counts("z") == {"00000": 1, "01101": 2, "10010": 1}
+    assert (
+        x_record.status == "RETRIEVE_FAILED" and "service unavailable" in x_record.metadata["error"]
+    )
+
+    queue["job-x"] = _RuntimeJob("DONE", ["00000"] * 4, usage=1.0)
+    fetched = fetch_results(reloaded, executor=stub)
+    assert set(fetched) == {"x"}
+    x_record = load_run(run.path).manifest.job("x")
+    assert x_record.status == "DONE" and "error" not in x_record.metadata
+    assert analyse_run(load_run(run.path))["summary"]["shots"] == {"z": 4, "x": 4}
+
+
+class _StoredJob:
+    def __init__(self, identifier: str, result) -> None:
+        self._identifier, self._result = identifier, result
+
+    def job_id(self) -> str:
+        return self._identifier
+
+    def status(self):
+        return JobStatus.DONE
+
+    def result(self):
+        return self._result
+
+
+class _KeepingIonQBackend(AerSimulator):
+    """Stand-in for a remote IonQ backend that keeps jobs for retrieval by id."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stored: dict[str, _StoredJob] = {}
+
+    def run(self, run_input, **options):
+        circuits = run_input if isinstance(run_input, list) else [run_input]
+        result = (
+            super()
+            .run(circuits, shots=options["shots"], seed_simulator=options["sampler_seed"])
+            .result()
+        )
+        job = _StoredJob(f"ionq-{len(self.stored) + 1}", result)
+        self.stored[job.job_id()] = job
+        return job
+
+    def retrieve_job(self, job_id):
+        return self.stored[job_id]
+
+
+def test_ionq_results_are_fetched_by_job_id_in_a_later_session(tmp_path) -> None:
+    backend = _KeepingIonQBackend()
+    provider = SimpleNamespace(get_backend=lambda name: backend)
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
+    executor = IonQExecutor(
+        "simulator",
+        shots=200,
+        input_instances=4,
+        noise_model="aria-1",
+        submit=True,
+        seed=11,
+        provider=provider,
+    )
+    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
+        run = create_run(bundle, executor, root=tmp_path, run_id="ionq")
+    assert run.manifest.provider_options == {
+        "error_mitigation": None,
+        "input_instances": 4,
+        "mixed_input": "random_basis",
+        "noise_model": "aria-1",
+    }
+    assert run.manifest.input_strategy == "random_basis" and not run.manifest.local_backend
+    assert run.manifest.compile_stats["z"]["num_instances"] == 4
+    assert len(run.load_circuits("z")) == 4 and len(run.load_circuits("x", "transpiled")) == 4
+
+    jobs = submit_run(run, executor, bundle)
+    z_record = run.manifest.job("z")
+    assert z_record.metadata["job_groups"] == [[0, 1, 2, 3]] and z_record.shots == 200
+    planned = [row["basis_bits"] for row in run.manifest.compile_stats["z"]["instances"]]
+    assert (
+        z_record.metadata["instance_basis_bits"] == planned
+    )  # same seeded instances as the dry run
+
+    later = IonQExecutor("simulator", shots=200, noise_model="aria-1", provider=provider)
+    fetched = fetch_results(load_run(run.path), executor=later)
+    assert fetched["z"].counts == jobs["z"].result().counts
+    assert fetched["x"].counts == jobs["x"].result().counts
+    summary = analyse_run(load_run(run.path))["summary"]
+    expected = conditioned_energy_from_counts(
+        bundle, jobs["z"].result().counts, jobs["x"].result().counts
+    )
+    assert summary["direct_unconditioned_energy"] == expected["direct_unconditioned_energy"]
+
+
+def test_rebuild_bundle_uses_the_registry_and_checks_registers(tmp_path, monkeypatch) -> None:
+    bundle = _basis_bundle()
+    run = create_run(bundle, AerExecutor(shots=10), bases=("z",), root=tmp_path, run_id="kind")
+    run.manifest = replace(run.manifest, bundle={**run.manifest.bundle, "kind": "heavy_hex"})
+    run.save()
+    with pytest.raises(ValueError, match="No bundle rebuilder registered for kind 'heavy_hex'"):
+        rebuild_bundle(run.path)
+
+    seen = []
+
+    def rebuild(spec, protocol, info):
+        seen.append(info["kind"])
+        return build_tfim_circuit(spec, protocol)
+
+    monkeypatch.setitem(BUNDLE_REBUILDERS, "heavy_hex", rebuild)
+    assert rebuild_bundle(run.path).protocol == bundle.protocol and seen == ["heavy_hex"]
+
+    def wrong(spec, protocol, info):
+        return build_tfim_circuit(
+            spec, replace(protocol, architecture="measure_reset_trajectory", steps=2)
+        )
+
+    monkeypatch.setitem(BUNDLE_REBUILDERS, "heavy_hex", wrong)
+    with pytest.raises(ValueError, match="does not describe these circuits"):
+        rebuild_bundle(run.path)
+
+
+def test_git_info_tolerates_missing_git(tmp_path, monkeypatch) -> None:
+    assert git_info(tmp_path) == {"commit": None, "dirty": None}  # not a checkout
+    info = git_info()
+    assert info["commit"] is None or len(info["commit"]) == 40
+    monkeypatch.setattr(runs.subprocess, "run", mock.Mock(side_effect=FileNotFoundError("git")))
+    assert git_info() == {"commit": None, "dirty": None}
