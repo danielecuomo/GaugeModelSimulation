@@ -25,8 +25,29 @@ dependencies = [
     "qiskit-ibm-runtime>=0.41",
 ]
 
+[project.optional-dependencies]
+ionq = ["qiskit-ionq>=1.1"]
+quantinuum = ["pytket>=2", "pytket-qiskit", "pytket-quantinuum"]
+notebook = ["nbformat>=5.10", "nbclient>=0.10", "ipykernel>=6.29", "jupyterlab>=4"]
+test = ["pytest>=8", "nbformat>=5.10", "nbclient>=0.10", "ipykernel>=6.29"]
+dev = ["gauge_simulation[test,ionq]", "ruff>=0.6"]
+
 [project.scripts]
 gauge-ite = "gauge_simulation.ancilla_resolved.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["gauge_simulation*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not slow and not hardware'"
+markers = [
+    "slow: multi-second numerical certification checks; run with `-m slow`",
+    "integration: simulator-level end-to-end checks (Aer, fake IBM backends)",
+    "hardware: needs provider credentials or network access; never run by default",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["notebooks"]

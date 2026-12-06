@@ -19,7 +19,7 @@ from .core import kron_matrices, thermal_average_H_H2, compute_free_energy_and_e
 
 
 class GaugeModel:
-    """
+    r"""
     Unified container for a Generalized TFIM or XY model, holding both the 
     exact Hamiltonian and the Qiskit-based simulation circuit.
 
@@ -74,7 +74,7 @@ class GaugeModel:
     # ---------- Internal Helpers ----------
 
     def _build_exact_matrix(self) -> np.ndarray:
-        """
+        r"""
         Rebuilds the exact $2^{N} \times 2^{N}$ Hamiltonian matrix for diagonalization, 
         using the coefficients $\gamma = \pi/4$ and $\eta = \pi/4$.
         """
@@ -110,12 +110,12 @@ class GaugeModel:
     # ---------- Exact Calculation API ----------
 
     def exact_ground_state(self) -> float:
-        """Ground-state energy $\lambda_0$ (E_min)."""
+        r"""Ground-state energy $\lambda_0$ (E_min)."""
         self._compute_spectrum()
         return float(self._lambda_n[0])
 
     def get_exact_thermal_quantities(self, beta_vals: np.ndarray) -> dict:
-        """
+        r"""
         Calculates the exact thermal average $\langle H \rangle$, variance, 
         free energy, and entropy for a range of inverse temperatures $\beta$.
         
