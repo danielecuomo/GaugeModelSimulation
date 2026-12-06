@@ -3,6 +3,7 @@
 Usage (from the repository root)::
 
     python scripts/validate_heavy_hex.py
+    python scripts/validate_heavy_hex.py --quick
     python scripts/validate_heavy_hex.py --spins 6 14 --betas 1.0 --shots 4000
     python scripts/validate_heavy_hex.py --output heavy_hex_validation.csv
 
@@ -183,15 +184,25 @@ def compare_generic(backend, beta: float, shots: int, seed: int) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--backend", default="fake_fez")
-    parser.add_argument("--spins", type=int, nargs="+", default=[6, 14, 24])
-    parser.add_argument("--betas", type=float, nargs="+", default=[0.5, 1.0, 1.5])
+    parser.add_argument(
+        "--quick",
+        action="store_true",
+        help="smoke test: 6 spins, beta 1, 4000 shots per basis, 2000 generic shots",
+    )
+    parser.add_argument("--spins", type=int, nargs="+", default=None, help="default 6 14 24")
+    parser.add_argument("--betas", type=float, nargs="+", default=None, help="default 0.5 1 1.5")
     parser.add_argument("--shots", type=int, default=None, help="shots per basis (default by size)")
-    parser.add_argument("--generic-shots", type=int, default=5000)
+    parser.add_argument("--generic-shots", type=int, default=None, help="default 5000")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--z-max", type=float, default=4.5)
     parser.add_argument("--p-min", type=float, default=1e-4)
     parser.add_argument("--output", default=None, help="optional CSV path for the patch table")
     args = parser.parse_args(argv)
+    args.spins = args.spins or ([6] if args.quick else [6, 14, 24])
+    args.betas = args.betas or ([1.0] if args.quick else [0.5, 1.0, 1.5])
+    args.generic_shots = args.generic_shots or (2000 if args.quick else 5000)
+    if args.quick and args.shots is None:
+        args.shots = 4000
     warnings.filterwarnings("ignore", category=DeprecationWarning)
     backend = _fake_backend(args.backend)
     pd.set_option("display.width", 200)
