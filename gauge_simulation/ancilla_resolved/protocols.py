@@ -11,7 +11,14 @@ ARCHITECTURES = {
     "measure_reset_trajectory",
 }
 ANGLE_MAPPINGS = {"linear", "exact_kraus"}
+# Input modes prepared by the generic builder ``circuits.build_tfim_circuit``.
 INPUT_MODES = {"purification", "basis", "zero"}
+# Input modes prepared only by layout-specific builders. ``measure_plus``
+# (``heavy_hex.build_heavy_hex_bundle``) applies H and a scratch measurement
+# to every spin, i.e. a uniformly random computational basis state.
+NATIVE_INPUT_MODES = {"measure_plus"}
+# Input modes whose ensemble-averaged system input is the maximally mixed state.
+MAXIMALLY_MIXED_INPUT_MODES = {"purification", "measure_plus"}
 
 
 @dataclass(frozen=True)
@@ -35,8 +42,10 @@ class ITEProtocol:
             raise ValueError(f"angle_mapping must be one of {sorted(ANGLE_MAPPINGS)}.")
         if architecture not in ARCHITECTURES:
             raise ValueError(f"architecture must be one of {sorted(ARCHITECTURES)}.")
-        if input_mode not in INPUT_MODES:
-            raise ValueError(f"input_mode must be one of {sorted(INPUT_MODES)}.")
+        if input_mode not in INPUT_MODES | NATIVE_INPUT_MODES:
+            raise ValueError(
+                f"input_mode must be one of {sorted(INPUT_MODES | NATIVE_INPUT_MODES)}."
+            )
         if input_mode == "basis" and self.basis_bits is None:
             raise ValueError("basis_bits are required when input_mode='basis'.")
         if self.basis_bits is not None and any(bit not in (0, 1) for bit in self.basis_bits):

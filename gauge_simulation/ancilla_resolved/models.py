@@ -1,14 +1,21 @@
-"""Physical TFIM model specifications and exact system Hamiltonians."""
+"""Physical TFIM model specifications and exact system Hamiltonians.
+
+Term convention (shared by every circuit builder and decoder): bond terms
+``Z_u Z_v`` come first, one per ``lattice.edges`` entry and in that order,
+then field terms ``X_v`` in vertex order. The signed coefficient of a bond is
+``gamma_b * sigma_b`` (``sigma_b`` = compiled bond sign) and of a field
+``eta_v``.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from .topology import RectangularLattice
+from .topology import GraphLattice, RectangularLattice, lattice_from_description
 
 
 def _coefficient_tuple(value: float | Sequence[float], length: int, name: str) -> tuple[float, ...]:
@@ -35,13 +42,27 @@ class Term:
 
 @dataclass(frozen=True)
 class TFIMSpec:
-    lattice: RectangularLattice
+    """Random-sign TFIM ``H = sum_b gamma_b sigma_b Z_u Z_v + sum_v eta_v X_v``.
+
+    ``lattice`` is a :class:`RectangularLattice` or a :class:`GraphLattice`;
+    ``terms`` follows the module-level term convention (bonds in
+    ``lattice.edges`` order, then fields in vertex order).
+    """
+
+    lattice: RectangularLattice | GraphLattice
     gamma: tuple[float, ...]
     eta: tuple[float, ...]
     compiled_bond_signs: tuple[int, ...]
     terms: tuple[Term, ...] = field(init=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "gamma", tuple(float(value) for value in self.gamma))
+        object.__setattr__(self, "eta", tuple(float(value) for value in self.eta))
+        object.__setattr__(
+            self,
+            "compiled_bond_signs",
+            tuple(int(sign) for sign in self.compiled_bond_signs),
+        )
         if len(self.gamma) != self.lattice.num_edges:
             raise ValueError("gamma must contain one value per lattice edge.")
         if len(self.eta) != self.lattice.num_vertices:
@@ -62,16 +83,20 @@ class TFIMSpec:
         object.__setattr__(self, "terms", tuple(terms))
 
     @classmethod
-    def rectangular(
+    def from_lattice(
         cls,
-        rows: int,
-        cols: int,
+        lattice: RectangularLattice | GraphLattice,
         gamma: float | Sequence[float] = np.pi / 4,
         eta: float | Sequence[float] = np.pi / 4,
         compiled_bond_signs: Sequence[int] | None = None,
-        boundary: str = "open",
     ) -> "TFIMSpec":
-        lattice = RectangularLattice(rows, cols, boundary=boundary)
+        """Build a spec on an existing lattice.
+
+        ``gamma`` (per edge, in ``lattice.edges`` order) and ``eta`` (per
+        vertex) are scalars or sequences; ``compiled_bond_signs`` defaults to
+        all ``+1``.
+        """
+
         compiled = (
             (1,) * lattice.num_edges
             if compiled_bond_signs is None
@@ -82,6 +107,81 @@ class TFIMSpec:
             gamma=_coefficient_tuple(gamma, lattice.num_edges, "gamma"),
             eta=_coefficient_tuple(eta, lattice.num_vertices, "eta"),
             compiled_bond_signs=compiled,
+        )
+
+    @classmethod
+    def rectangular(
+        cls,
+        rows: int,
+        cols: int,
+        gamma: float | Sequence[float] = np.pi / 4,
+        eta: float | Sequence[float] = np.pi / 4,
+        compiled_bond_signs: Sequence[int] | None = None,
+        boundary: str = "open",
+    ) -> "TFIMSpec":
+        return cls.from_lattice(
+            RectangularLattice(rows, cols, boundary=boundary),
+            gamma=gamma,
+            eta=eta,
+            compiled_bond_signs=compiled_bond_signs,
+        )
+
+    @classmethod
+    def from_graph(
+        cls,
+        num_sites: int,
+        edges: Sequence[Sequence[int]],
+        cycles: Sequence[Sequence[int]] | None = None,
+        name: str = "graph",
+        gamma: float | Sequence[float] = np.pi / 4,
+        eta: float | Sequence[float] = np.pi / 4,
+        compiled_bond_signs: Sequence[int] | None = None,
+    ) -> "TFIMSpec":
+        """Build a spec on a :class:`GraphLattice` (``cycles`` are edge-index tuples)."""
+
+        return cls.from_lattice(
+            GraphLattice(num_sites, tuple(tuple(edge) for edge in edges), cycles=cycles, name=name),
+            gamma=gamma,
+            eta=eta,
+            compiled_bond_signs=compiled_bond_signs,
+        )
+
+    def describe(self) -> dict[str, Any]:
+        """JSON-serialisable description; :meth:`from_description` inverts it exactly.
+
+        Floats are stored as Python floats, so ``json.dumps``/``json.loads``
+        preserves them bit for bit.
+        """
+
+        return {
+            "model": "tfim",
+            "lattice": self.lattice.describe(),
+            "gamma": [float(value) for value in self.gamma],
+            "eta": [float(value) for value in self.eta],
+            "compiled_bond_signs": [int(sign) for sign in self.compiled_bond_signs],
+        }
+
+    @classmethod
+    def from_description(cls, description: Mapping[str, Any]) -> "TFIMSpec":
+        """Rebuild a spec from :meth:`describe` output."""
+
+        if not isinstance(description, Mapping):
+            raise ValueError("A TFIMSpec description must be a mapping.")
+        model = description.get("model", "tfim")
+        if model != "tfim":
+            raise ValueError(f"Unsupported model {model!r}; expected 'tfim'.")
+        missing = [
+            key
+            for key in ("lattice", "gamma", "eta", "compiled_bond_signs")
+            if key not in description
+        ]
+        if missing:
+            raise ValueError(f"TFIMSpec description is missing keys {missing}.")
+        return cls(
+            lattice=lattice_from_description(description["lattice"]),
+            gamma=tuple(float(value) for value in description["gamma"]),
+            eta=tuple(float(value) for value in description["eta"]),
+            compiled_bond_signs=tuple(int(sign) for sign in description["compiled_bond_signs"]),
         )
 
     @property

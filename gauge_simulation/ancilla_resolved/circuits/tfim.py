@@ -8,12 +8,26 @@ from math import log2
 from qiskit import ClassicalRegister, QuantumCircuit
 
 from ..models import TFIMSpec
-from ..protocols import ITEProtocol
+from ..protocols import NATIVE_INPUT_MODES, ITEProtocol
 from .primitive import append_term_interaction
+
+
+BUNDLE_KINDS = ("generic", "heavy_hex")
 
 
 @dataclass(frozen=True)
 class RegisterLayout:
+    """Logical qubit roles and classical-bit layout of a bundle.
+
+    Record bit ``j`` belongs to term ``j`` (bonds in ``lattice.edges`` order,
+    then fields), with bit 0 meaning ``s_j = +1``. In every measured circuit
+    the record bits occupy clbits ``0 .. num_record_bits - 1`` and the system
+    bits (z/x bases) the following clbits. When
+    ``dynamic_record_register_name`` is set the record is measured inside the
+    circuit into that register (created first), and
+    :func:`add_final_measurements` only adds a ``"system"`` register.
+    """
+
     system_qubits: tuple[int, ...]
     record_qubits_by_step: tuple[tuple[int, ...], ...]
     purification_qubits: tuple[int, ...]
@@ -27,10 +41,36 @@ class RegisterLayout:
 
 @dataclass(frozen=True)
 class CircuitBundle:
+    """A logical circuit together with its spec, protocol and register layout.
+
+    ``kind`` is ``"generic"`` (``build_tfim_circuit``) or ``"heavy_hex"``
+    (``heavy_hex.build_heavy_hex_bundle``). ``physical_layout[i]`` is the
+    device qubit that logical circuit qubit ``i`` must occupy (``None``: free
+    placement), and ``layout_backend`` names the backend the layout was built
+    for.
+    """
+
     circuit: QuantumCircuit
     spec: TFIMSpec
     protocol: ITEProtocol
     layout: RegisterLayout
+    kind: str = "generic"
+    physical_layout: tuple[int, ...] | None = None
+    layout_backend: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in BUNDLE_KINDS:
+            raise ValueError(f"kind must be one of {list(BUNDLE_KINDS)}, received {self.kind!r}.")
+        if self.physical_layout is not None:
+            layout = tuple(int(qubit) for qubit in self.physical_layout)
+            if len(layout) != self.circuit.num_qubits:
+                raise ValueError(
+                    f"physical_layout has {len(layout)} entries; the circuit has "
+                    f"{self.circuit.num_qubits} qubits."
+                )
+            if len(set(layout)) != len(layout) or any(qubit < 0 for qubit in layout):
+                raise ValueError("physical_layout must contain distinct non-negative qubits.")
+            object.__setattr__(self, "physical_layout", layout)
 
     @property
     def interpretation(self) -> str:
@@ -72,6 +112,12 @@ def build_tfim_circuit(spec: TFIMSpec, protocol: ITEProtocol) -> CircuitBundle:
     ancillas after every step.
     """
 
+    if protocol.input_mode in NATIVE_INPUT_MODES:
+        raise ValueError(
+            f"input_mode={protocol.input_mode!r} is prepared only by layout-specific "
+            "builders (heavy_hex.build_heavy_hex_bundle); build_tfim_circuit supports "
+            "'purification', 'basis' and 'zero'."
+        )
     n_system = spec.num_system_qubits
     n_terms = spec.num_terms
     n_reference = n_system if protocol.input_mode == "purification" else 0
@@ -184,12 +230,21 @@ def add_final_measurements(
     bundle: CircuitBundle,
     basis: str = "ancilla",
 ) -> QuantumCircuit:
-    """Return a copy with final record and optional system measurements."""
+    """Return a copy with final record and optional system measurements.
+
+    Static circuits get one ``"measurement"`` register: record bits first,
+    then (z/x bases) the system bits. Circuits whose record is already
+    measured in-circuit (``layout.dynamic_record_register_name`` set:
+    measure-reset trajectories and heavy-hex bundles) only get a ``"system"``
+    register for the z/x bases; their Qiskit count keys read
+    ``"<system> <record>"``. The x basis applies H to every system qubit
+    before measuring; bit 0 means eigenvalue +1.
+    """
 
     basis = basis.lower()
     if basis not in {"ancilla", "z", "x"}:
         raise ValueError("basis must be 'ancilla', 'z', or 'x'.")
-    if bundle.protocol.architecture == "measure_reset_trajectory":
+    if bundle.layout.dynamic_record_register_name is not None:
         circuit = bundle.circuit.copy()
         include_system = basis in {"z", "x"}
         if basis == "x":
@@ -240,17 +295,22 @@ def add_final_measurements(
     return circuit
 
 
-def circuit_resource_row(spec: TFIMSpec, protocol: ITEProtocol) -> dict:
-    bundle = build_tfim_circuit(spec, protocol)
+def _resource_row(bundle: CircuitBundle) -> dict:
+    spec = bundle.spec
+    protocol = bundle.protocol
+    lattice = spec.lattice
     dense_gib = 16 * (2**bundle.circuit.num_qubits) / 2**30
+    label = getattr(lattice, "label", None)
+    if label is None:  # pragma: no cover - third-party lattice objects
+        label = f"{lattice.rows}x{lattice.cols}"
     return {
-        "lattice": f"{spec.lattice.rows}x{spec.lattice.cols}",
-        "boundary": spec.lattice.boundary,
+        "lattice": label,
+        "boundary": getattr(lattice, "boundary", "graph"),
         "system_qubits": spec.num_system_qubits,
         "bond_terms": spec.num_bond_terms,
         "field_terms": spec.num_system_qubits,
-        "cycle_rank": spec.lattice.cycle_rank,
-        "gauge_classes": spec.lattice.num_classes,
+        "cycle_rank": lattice.cycle_rank,
+        "gauge_classes": lattice.num_classes,
         "architecture": protocol.architecture,
         "steps": protocol.steps,
         "input_mode": protocol.input_mode,
@@ -258,4 +318,35 @@ def circuit_resource_row(spec: TFIMSpec, protocol: ITEProtocol) -> dict:
         "total_circuit_qubits": bundle.circuit.num_qubits,
         "dense_statevector_GiB": dense_gib,
         "dense_statevector_log2_amplitudes": int(log2(2**bundle.circuit.num_qubits)),
+    }
+
+
+def circuit_resource_row(spec: TFIMSpec, protocol: ITEProtocol) -> dict:
+    """Resource summary of the generic circuit ``build_tfim_circuit(spec, protocol)``."""
+
+    return _resource_row(build_tfim_circuit(spec, protocol))
+
+
+def bundle_resource_row(bundle: CircuitBundle) -> dict:
+    """Resource summary of an existing bundle (generic or heavy-hex).
+
+    Same keys as :func:`circuit_resource_row`, plus ``kind``,
+    ``layout_backend``, ``multi_qubit_operations`` (logical instructions on two
+    or more qubits, barriers excluded; exactly ``2|E| + n`` for a heavy-hex
+    bundle), ``mid_circuit_resets`` and ``logical_depth``.
+    """
+
+    operations = bundle.circuit.count_ops()
+    multi_qubit = sum(
+        1
+        for instruction in bundle.circuit.data
+        if instruction.operation.name != "barrier" and len(instruction.qubits) >= 2
+    )
+    return {
+        **_resource_row(bundle),
+        "kind": bundle.kind,
+        "layout_backend": bundle.layout_backend,
+        "multi_qubit_operations": int(multi_qubit),
+        "mid_circuit_resets": int(operations.get("reset", 0)),
+        "logical_depth": int(bundle.circuit.depth() or 0),
     }
