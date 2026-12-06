@@ -191,22 +191,28 @@ inputs differ in what they test:
   state does. The price is a mid-circuit measurement layer: a dynamic circuit,
   a longer run time and extra measurement error.
 
-**Noise breaks the equivalence unless it is gauge covariant.** The argument
-carries over to a noisy circuit only if every noise channel $\mathcal N$
-satisfies $\mathcal N(G\rho G^\dagger)=G\,\mathcal N(\rho)\,G^\dagger$. Pauli
-channels do, because $XPX=\pm P$, so depolarising and dephasing noise keep
-all inputs equivalent. Amplitude damping ($T_1$) and asymmetric readout do
-not: conjugating decay towards $|0\rangle$ by $X$ gives decay towards
-$|1\rangle$. With such noise, a fixed basis input biases the gauge-invariant
+**Noise breaks the equivalence unless it is gauge covariant.** Pushed through
+the circuit, $G$ stays a Pauli string $Q$: $X_v$ on the flipped spins and, on a
+bond ancilla with $g_ug_v=-1$, $Z_a$ between its CZs and $X_a$ after its final
+$H$ (heavy-hex primitive: $\mathrm{CZ}_{au}X_u=X_uZ_a\mathrm{CZ}_{au}$ and
+$HZ_a=X_aH$), which is what flips the record. The argument carries over to a
+noisy circuit only if every noise channel commutes with conjugation by the
+string at its location, $\mathcal N(Q\rho Q^\dagger)=Q\,\mathcal N(\rho)\,Q^\dagger$.
+Pauli channels do, because $QPQ^\dagger=\pm P$, so depolarising and dephasing
+noise keep all inputs equivalent. Amplitude damping ($T_1$) and asymmetric
+readout, on spins or ancillas, do not: conjugating decay towards $|0\rangle$ by
+$X$ gives decay towards $|1\rangle$. With such noise, a fixed basis input biases the gauge-invariant
 estimators by an amount that depends on its bits. A uniform mixture of inputs
 is the maximally mixed input for any noise, by linearity. `measure_plus`
 realises that mixture shot by shot, up to errors of the scratch measurement
 itself; a set of random basis instances realises it as an average over
 instances. On the FakeFez noise model (6-spin patch, $\beta=1$, 20000 shots
 per basis) six inputs give energies from $-4.432$ to $-4.467$, $\pm0.018$
-each, with $\chi^2=2.26$ on 5 degrees of freedom. That model has no idle
-relaxation and no readout asymmetry, so the comparison has to be repeated on
-the device: `experiments/pilot_heavy_hex_fez_static_control.json` is the
+each, with $\chi^2=2.26$ on 5 degrees of freedom. That model applies $T_1$
+only to gate and measurement operands, never to idle qubits, and makes readout
+symmetric: on qubit 21 the snapshot lists $P(0|1)=1.3\%$ and $P(1|0)=0.05\%$,
+the model uses $0.68\%$ both ways. The comparison has to be repeated on the
+device: `experiments/pilot_heavy_hex_fez_static_control.json` is the
 static-input control for the `measure_plus` pilot.
 
 ## 6. Validation

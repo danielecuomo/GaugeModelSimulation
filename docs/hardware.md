@@ -174,9 +174,10 @@ ones (`docs/physics.md`). T1 decay and asymmetric readout are not gauge
 covariant, so a difference between the two runs measures them. On the FakeFez
 noise model (Aer MPS, 20000 shots per basis) the energies of `measure_plus`,
 `zero`, all-ones and three random basis inputs agree: −4.432 to −4.467,
-± 0.018 each, χ² = 2.26 on 5 dof, against ideal −4.852. Aer's model has no
-idle relaxation and no readout asymmetry, so only the device can show the
-effect.
+± 0.018 each, χ² = 2.26 on 5 dof, against ideal −4.852. Aer's model puts no
+noise on idle qubits and makes readout symmetric (qubit 21: 0.68 % both ways,
+against P(0|1) = 1.3 % and P(1|0) = 0.05 % in the snapshot), so only the
+device can show the effect.
 
 The runner does a dry run by default and works offline for fake backends and
 the planted provider. To rehearse a whole run, use `"provider": "planted"`: it
