@@ -8,17 +8,23 @@ from importlib import metadata
 import json
 from pathlib import Path
 import platform
-from typing import Sequence
+import re
+from typing import Any, Sequence
 
-import numpy as np
 import pandas as pd
-from qiskit import transpile
+from qiskit import QuantumCircuit, transpile
 from qiskit_aer import AerSimulator
 
 from .backends import exact_class_probabilities, exact_conditioned_energies
 from .circuit_io import circuit_statistics, save_circuit_set
-from .circuits import CircuitBundle, add_final_measurements, build_tfim_circuit, circuit_resource_row
+from .circuits import add_final_measurements, build_tfim_circuit, circuit_resource_row
 from .execution import CircuitExecution, decode_counts, run_aer_experiment
+from .executors.base import (
+    active_qubits,
+    is_dynamic_circuit,
+    two_qubit_gate_count,
+    two_qubit_gate_counts,
+)
 from .experiments import ExperimentResult
 from .models import TFIMSpec
 from .protocols import ITEProtocol
@@ -61,9 +67,51 @@ def environment_report(backend_name: str | None = None) -> dict[str, object]:
                 "qiskit",
                 "qiskit-aer",
                 "qiskit-ibm-runtime",
+                "qiskit-ionq",
             )
         },
     }
+
+
+def lattice_label(lattice: Any) -> str:
+    """Short lattice label: ``lattice.label`` if defined, else ``"<rows>x<cols>"``."""
+
+    label = getattr(lattice, "label", None)
+    if label:
+        return str(label)
+    rows, cols = getattr(lattice, "rows", None), getattr(lattice, "cols", None)
+    if rows is not None and cols is not None:
+        return f"{rows}x{cols}"
+    return f"graph-{lattice.num_vertices}"
+
+
+def lattice_description(lattice: Any) -> dict[str, object]:
+    """JSON description: ``lattice.describe()`` if defined, else the rectangular fields."""
+
+    describe = getattr(lattice, "describe", None)
+    if callable(describe):
+        return dict(describe())
+    return {
+        "kind": "rectangular",
+        "rows": lattice.rows,
+        "cols": lattice.cols,
+        "boundary": lattice.boundary,
+    }
+
+
+def bundle_description(bundle: Any) -> dict[str, object]:
+    """Kind and physical placement of a circuit bundle (generic bundles: no layout)."""
+
+    layout = getattr(bundle, "physical_layout", None)
+    return {
+        "kind": getattr(bundle, "kind", "generic"),
+        "physical_layout": None if layout is None else [int(qubit) for qubit in layout],
+        "layout_backend": getattr(bundle, "layout_backend", None),
+    }
+
+
+def _safe_label(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(text)).strip("_") or "lattice"
 
 
 def experiment_config(execution: CircuitExecution) -> dict[str, object]:
@@ -73,9 +121,8 @@ def experiment_config(execution: CircuitExecution) -> dict[str, object]:
     return {
         "model": "tfim",
         "lattice": {
-            "rows": spec.lattice.rows,
-            "cols": spec.lattice.cols,
-            "boundary": spec.lattice.boundary,
+            **lattice_description(spec.lattice),
+            "label": lattice_label(spec.lattice),
             "edges": [list(edge) for edge in spec.lattice.edges],
         },
         "couplings": {
@@ -84,6 +131,7 @@ def experiment_config(execution: CircuitExecution) -> dict[str, object]:
             "compiled_bond_signs": list(spec.compiled_bond_signs),
         },
         "protocol": asdict(execution.bundle.protocol),
+        "bundle": bundle_description(execution.bundle),
         "measurement": {
             "basis": execution.basis,
             "shots": execution.shots,
@@ -95,6 +143,69 @@ def experiment_config(execution: CircuitExecution) -> dict[str, object]:
             "job_id": execution.job_id,
         },
     }
+
+
+def circuit_resources(circuit: QuantumCircuit, prefix: str) -> dict[str, object]:
+    """Width, depth, two-qubit gates and dynamic flag of one circuit, prefixed."""
+
+    return {
+        f"{prefix}_qubits": int(circuit.num_qubits),
+        f"{prefix}_active_qubits": len(active_qubits(circuit)),
+        f"{prefix}_clbits": int(circuit.num_clbits),
+        f"{prefix}_depth": int(circuit.depth() or 0),
+        f"{prefix}_two_qubit_gates": two_qubit_gate_count(circuit),
+        f"{prefix}_two_qubit_gate_counts": json.dumps(
+            two_qubit_gate_counts(circuit), sort_keys=True
+        ),
+        f"{prefix}_dynamic": is_dynamic_circuit(circuit),
+    }
+
+
+def execution_resource_row(execution: CircuitExecution) -> dict[str, object]:
+    """Resource summary computed from the circuits this execution actually used.
+
+    Nothing is rebuilt: logical, measured and (if present) transpiled circuit
+    statistics come from ``execution`` itself, so heavy-hex and random-basis
+    executions report their true widths and gate counts.  The width columns
+    (``total_circuit_qubits``, dense statevector size) describe the measured
+    circuit that was executed; for random-basis inputs it is narrower than
+    the logical purification circuit of ``execution.bundle``.
+    """
+
+    bundle = execution.bundle
+    spec = bundle.spec
+    lattice = spec.lattice
+    protocol = bundle.protocol
+    logical = execution.logical_circuit
+    measured_metadata = execution.measured_circuit.metadata or {}
+    width = int(execution.measured_circuit.num_qubits)
+    row: dict[str, object] = {
+        "lattice": lattice_label(lattice),
+        "boundary": getattr(lattice, "boundary", None),
+        "bundle_kind": getattr(bundle, "kind", "generic"),
+        "system_qubits": spec.num_system_qubits,
+        "bond_terms": spec.num_bond_terms,
+        "field_terms": spec.num_system_qubits,
+        "cycle_rank": lattice.cycle_rank,
+        "gauge_classes": lattice.num_classes,
+        "architecture": protocol.architecture,
+        "steps": protocol.steps,
+        "input_mode": protocol.input_mode,
+        "input_strategy": execution.metadata.get("input_strategy", protocol.input_mode),
+        "basis": execution.basis,
+        "provider": execution.provider,
+        "backend": execution.backend_name,
+        "record_bits": bundle.layout.num_record_bits,
+        "measured_system_bits": int(measured_metadata.get("num_system_bits", 0) or 0),
+        "total_circuit_qubits": width,
+        "dense_statevector_GiB": 16 * (2.0**width) / 2**30,
+        "dense_statevector_log2_amplitudes": width,
+    }
+    row.update(circuit_resources(logical, "logical"))
+    row.update(circuit_resources(execution.measured_circuit, "measured"))
+    if execution.transpiled_circuit is not None:
+        row.update(circuit_resources(execution.transpiled_circuit, "transpiled"))
+    return row
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -119,7 +230,7 @@ def save_experiment(
         protocol = execution.bundle.protocol
         beta_label = f"{protocol.beta:g}".replace(".", "p")
         run_name = (
-            f"{stamp}_{spec.lattice.rows}x{spec.lattice.cols}_"
+            f"{stamp}_{_safe_label(lattice_label(spec.lattice))}_"
             f"{protocol.architecture}_s{protocol.steps}_beta{beta_label}"
         )
     output = Path(output_root) / run_name
@@ -139,7 +250,7 @@ def save_experiment(
 
     decoded["branches"].to_csv(output / "branches.csv", index=False)
     decoded["classes"].to_csv(output / "classes.csv", index=False)
-    pd.DataFrame([circuit_resource_row(execution.bundle.spec, execution.bundle.protocol)]).to_csv(
+    pd.DataFrame([execution_resource_row(execution)]).to_csv(
         output / "resource_summary.csv",
         index=False,
     )
@@ -196,9 +307,8 @@ def save_experiment_result(
         protocol = result.bundle.protocol
         beta_label = f"{protocol.beta:g}".replace(".", "p")
         run_name = (
-            f"{stamp}_{result.bundle.spec.lattice.rows}x"
-            f"{result.bundle.spec.lattice.cols}_{protocol.architecture}_"
-            f"s{protocol.steps}_beta{beta_label}_energy"
+            f"{stamp}_{_safe_label(lattice_label(result.bundle.spec.lattice))}_"
+            f"{protocol.architecture}_s{protocol.steps}_beta{beta_label}_energy"
         )
     output = Path(output_root) / run_name
     if output.exists():
@@ -361,9 +471,14 @@ def quickstart_report(
 
 __all__ = [
     "RunArtifacts",
+    "bundle_description",
+    "circuit_resources",
     "environment_report",
+    "execution_resource_row",
     "experiment_config",
     "inspect_architectures",
+    "lattice_description",
+    "lattice_label",
     "quickstart_report",
     "run_and_save",
     "save_experiment",
