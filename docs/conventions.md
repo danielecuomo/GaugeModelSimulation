@@ -36,8 +36,9 @@ H_s=\sum_b s_b c_b\,Z_uZ_v+\sum_v s_v\eta_v X_v .
 $$
 
 The *effective* bond sign is $s_b\sigma_b$ (measured sign times compiled sign);
-it is what `spec.branch_hamiltonian(effective_bond_signs, field_signs)` and the
-gauge-class analysis use.
+the gauge-class analysis uses it, and `spec.branch_hamiltonian(bond_signs,
+field_signs)` expects it as `bond_signs` (that method multiplies by $\gamma_b$,
+not by $c_b$).
 
 ## 3. Angles and Kraus operators
 
@@ -108,10 +109,20 @@ The thermal protocol starts from the maximally mixed state $\mathbb 1/2^n$.
 | input | how | extra qubits | dynamic? |
 |---|---|---|---|
 | `purification` | Bell pair with a reference qubit per spin | $n$ | no |
-| random basis instances | uniform random $|z\rangle$, one circuit per instance, counts aggregated | 0 | no |
+| random basis instances | uniform random $\lvert z\rangle$, one circuit per instance, counts aggregated | 0 | no |
 | `measure_plus` (heavy-hex) | H then mid-circuit measure on each spin | 0 | yes |
 
 All three give the same record and readout statistics.
+
+Heavy-hex bundles also accept two static, non-mixed inputs:
+`input_strategy="zero"` (all spins $|0\rangle$) and `input_strategy="basis"`
+with `basis_bits` (X on spin $v$ when bit $v$ is 1). The choice is stored in
+`bundle.protocol.input_mode` and `bundle.protocol.basis_bits`. Without reused
+field ancillas these circuits are static. By gauge covariance they give the same
+law of every gauge-invariant quantity as a mixed input: fluxes, classes,
+$s_bz_uz_v$, $s_vx_v$ and the energies. Raw record means differ:
+$\mathbb E[s_b]=-\tanh(\beta c_b)\,z'_uz'_v$ instead of $0$. See
+[physics.md](physics.md) §5.
 
 ## 8. Gauge classes
 

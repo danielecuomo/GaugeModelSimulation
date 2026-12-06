@@ -1,0 +1,248 @@
+# Physics of the one-step circuits
+
+This page derives the closed forms in `gauge_simulation.ancilla_resolved.planted`
+(the *planted model*), explains the heavy-hex circuits of `heavy_hex.py` and the
+input options, and records how both were validated. Term order, signs, angles
+and bit conventions are fixed in [conventions.md](conventions.md); running on
+devices is covered in [hardware.md](hardware.md).
+
+## 1. One step of the instrument
+
+Term $j=1,\dots,m$ (bonds in `lattice.edges` order, then fields in vertex order)
+has a Pauli operator $P_j\in\{Z_uZ_v,X_v\}$, a signed coefficient $c_j$
+($c_b=\gamma_b\sigma_b$, $c_v=\eta_v$) and an angle
+$\theta_j=$ `ite_angle(beta, 1, c_j, mapping)`. Write
+
+$$
+t_j=\sin2\theta_j,\qquad \kappa_j=\cos2\theta_j;\qquad
+\texttt{exact\_kraus}:\ t_j=-\tanh\beta c_j,\ \ \kappa_j=\operatorname{sech}\beta c_j
+$$
+
+(`linear`: $t_j=-\sin\beta c_j$, $\kappa_j=\cos\beta c_j$). Each term is the
+two-outcome instrument
+
+$$
+K^{(j)}_{s}=\tfrac{1}{\sqrt2}\left(\cos\theta_j+s\sin\theta_j\,P_j\right),\qquad
+\sum_{s=\pm1}K^{(j)\dagger}_{s}K^{(j)}_{s}=\mathbb 1\quad(P_j^2=\mathbb 1),
+$$
+
+and one step applies $K_s=K^{(m)}_{s_m}\cdots K^{(1)}_{s_1}$ to the input, followed
+by a Z or X readout of the spins. All results below are for one step.
+
+## 2. The planted law
+
+Start from a basis state $|z'\rangle$, $z'\in\{\pm1\}^n$ (bit 0 ↔ $z'_v=+1$).
+
+**Bonds.** $Z_uZ_v|z'\rangle=z'_uz'_v|z'\rangle$, so the bond layer keeps
+$|z'\rangle$ and only multiplies it by $\prod_b(\cos\theta_b+s_b\sin\theta_b\,z'_uz'_v)/\sqrt2$:
+
+$$
+P(s_E\mid z')=\prod_{b=(u,v)\in E}\frac{1+s_b\,z'_uz'_v\,t_b}{2}.
+$$
+
+**Fields.** When field $v$ acts, the state is a product state with spin $v$
+still in $|z'_v\rangle$, so $\langle\psi|X_v|\psi\rangle=0$ and
+$\|K^{(v)}_{s_v}|\psi\rangle\|^2=\tfrac12\langle\psi|\psi\rangle$: each field record
+is uniform and independent of everything else. Spin $v$ ends in
+$\cos\theta_v|z'_v\rangle+s_v\sin\theta_v|{-z'_v}\rangle$.
+
+**Readout.** Z basis: spin $v$ reads $-z'_v$ with probability $\sin^2\theta_v$,
+independently of all records. X basis: $P(x_v\mid s_v)=(1+s_vx_vt_v)/2$,
+independently of $z'$.
+
+**Correlators and energy.** The per-sample estimators used by
+`planted_comparison` therefore have the means
+
+$$
+\mathbb E[s_b z_u z_v]=t_b\,\kappa_u\kappa_v,\qquad \mathbb E[s_v x_v]=t_v ,
+$$
+
+independent of $z'$. The direct energy
+$\sum_b c_b\,\mathbb E[s_bz_uz_v]+\sum_v\eta_v\,\mathbb E[s_vx_v]$ is, for
+`exact_kraus` (`native_energy`, using $c_b\tanh\beta c_b=\gamma_b\tanh\beta\gamma_b$),
+
+$$
+E(\beta)=-\sum_{b=(u,v)}\frac{\gamma_b\tanh\beta\gamma_b}{\cosh\beta\eta_u\,\cosh\beta\eta_v}
+-\sum_v\eta_v\tanh\beta\eta_v .
+$$
+
+**Maximally mixed input.** Average over uniform $z'$. Raw bond records become
+unbiased, $\mathbb E[s_b]=0$, while the correlators above are unchanged.
+
+### Effective signs, gauge classes and fluxes
+
+Let $\tau_b=s_b z'_uz'_v$. By the bond law the $\tau_b$ are independent, with
+$\mathbb E\tau_b=t_b$, and independent of $z'$. Every vertex of a cycle $C$ meets
+two of its bonds, so the flux is
+$\phi_C=\prod_{b\in C}s_b\sigma_b=\prod_{b\in C}\tau_b\sigma_b$. Hence **the flux
+pattern has the law of independent effective signs** $\varepsilon_b=s_b\sigma_b$
+with means
+
+$$
+m_b=\sigma_b t_b\overset{\text{exact\_kraus}}{=}-\tanh\beta\gamma_b,\qquad
+P(\varepsilon_b=-1)=\frac{1+\tanh\beta\gamma_b}{2}=\frac{e^{\beta\gamma_b}}{2\cosh\beta\gamma_b}.
+$$
+
+$\varepsilon_b=-1$ is a ferromagnetic effective bond ($-\gamma_bZ_uZ_v$). For
+uniform $\gamma_b=J>0$ this is the $\pm J$ model with $e^{-2\beta J}=(1-p)/p$,
+$p=P(\varepsilon_b=-1)$: the disorder lies on the **Nishimori line** at the
+circuit's own $\beta$ (`nishimori_probability`, `nishimori_beta`).
+
+For a cycle basis $C_1,\dots,C_r$ and $S\subseteq\{1,\dots,r\}$,
+$\mathbb E\prod_{k\in S}\phi_{C_k}=\prod_{b\in\triangle_{k\in S}C_k}m_b$
+($\triangle$ is the symmetric difference of edge sets). A Walsh–Hadamard
+transform gives the class law (`native_class_probabilities`):
+
+$$
+P(\phi=f)=2^{-r}\sum_{S\subseteq\{1,\dots,r\}}\Big(\prod_{k\in S}f_k\Big)
+\prod_{b\in\triangle_{k\in S}C_k}m_b .
+$$
+
+Single fluxes: $\mathbb E\phi_C=\prod_{b\in C}m_b$ (`cycle_flux_expectations`),
+e.g. $\tanh^6\beta\gamma$ for a hexagon with uniform $\gamma$. With the
+maximally mixed input on a connected graph, records are uniform within each
+class: $P(s_E)=P(\phi(s_E))/2^{\,n-1}$, because the gauge orbit of $s_E$ has
+$2^{n-1}$ elements.
+
+## 3. Heavy-hex primitive
+
+On a heavy-hex device the spins sit on degree-3 qubits. Each bond uses the
+degree-2 qubit $a$ between its spins. Each field uses a free neighbour of its
+spin or, when the patch leaves none, a bond ancilla after that ancilla has been
+measured and reset (`field_reuse_bonds`; the circuit is then dynamic).
+
+**Bond.** $\mathrm{RY}(2\theta)|0\rangle_a=\cos\theta|0\rangle+\sin\theta|1\rangle$.
+$\mathrm{CZ}(a,u)\,\mathrm{CZ}(a,v)$ gives $\cos\theta|0\rangle+\sin\theta|1\rangle Z_uZ_v$,
+and H gives $\tfrac1{\sqrt2}\sum_{r\in\{0,1\}}|r\rangle\big(\cos\theta+(-1)^r\sin\theta\,Z_uZ_v\big)$.
+Measuring $r$ applies $K_s$ with $s=(-1)^r$, so bit 0 ↔ $s=+1$.
+
+**Field.** RY$(2\theta)$, CX$(a\to v)$, H, measure: the same algebra with $X_v$
+in place of $Z_uZ_v$.
+
+**Order and cost.** The CZs are diagonal and commute. They are scheduled by a
+proper colouring of the (ancilla, spin) pairs into at most 3 layers (König's
+theorem: the graph is bipartite with maximum degree 3). Every field acts after
+all CZs on its spin, because $X_v$ does not commute with $Z_uZ_v$; this
+reproduces the term order bonds → fields. A patch with $n$ spins and $|E|$
+bonds uses $2|E|+n$ two-qubit gates and $n+|E|+(\text{free field ancillas})$
+qubits: 18 and 18 for the 6-spin hexagon, 46 and 39 for the 14-spin patch on
+FakeFez.
+
+## 4. Maximally mixed inputs
+
+The thermal protocol starts from $\mathbb 1/2^n$.
+
+| input | how | extra qubits | circuit |
+|---|---|---|---|
+| `purification` (generic builder) | Bell pair with a reference qubit per spin | $n$ | static |
+| random basis instances | uniform random $\lvert z'\rangle$ per circuit, counts aggregated | 0 | static |
+| `measure_plus` (heavy-hex) | H, then measure each spin into its field record bit, overwritten later | 0 | dynamic |
+
+All three give the same law of records and readouts. The reference qubits are
+never measured, so the spins see $\mathbb 1/2^n$; a measured $|+\rangle$ is a
+uniformly random basis state.
+
+## 5. Gauge covariance and input choice
+
+For $g\in\{\pm1\}^n$ let $G=\prod_{v:\,g_v=-1}X_v$. Then
+$GZ_uZ_vG^\dagger=g_ug_v\,Z_uZ_v$ and $GX_vG^\dagger=X_v$, so
+
+$$
+G K_s G^\dagger = K_{g(s)},\qquad g(s)_b=g_ug_v\,s_b,\quad g(s)_v=s_v .
+$$
+
+Take $|z'\rangle=G|0\cdots0\rangle$ with $g=z'$. The joint law of $(s,z,x)$
+from $|z'\rangle$ equals the law of $(g(s),\,g\circ z,\,x)$ from $|0\cdots0\rangle$:
+$G$ relabels the Z readout and leaves the X readout alone. Call a function
+gauge invariant if $f(g(s),g\circ z,x)=f(s,z,x)$ for all $g$. Examples are
+fluxes and classes, $s_bz_uz_v$, $s_vx_v$, and the per-sample direct and
+class-conditioned energies. Every such function has the same law for every
+basis input, and hence for their uniform mixture, the maximally mixed input.
+
+Raw records are not gauge invariant. For a basis input
+$\mathbb E[s_b]=t_b\,z'_uz'_v$, which is $-\tanh\beta c_b$ for the zero input,
+against $0$ for a mixed input (`per_term_predictions(..., input_bits=...)`).
+
+**Checks.**
+- Zero and maximally mixed inputs agree to $9\times10^{-14}$ on all
+  gauge-invariant probabilities. This was checked by brute force on 1×2, 2×2,
+  disordered 2×2 and the hexagon, at $\beta\in\{0.5,1,1.5\}$.
+- The exact output distribution of the static 6-spin heavy-hex bundle matches
+  the planted correlators, record means, fluxes, class law and energy to
+  $10^{-9}$, for the zero input and for a random basis input
+  (`tests/test_heavy_hex.py`).
+
+**Static inputs on hardware.** `build_heavy_hex_bundle(..., input_strategy="zero")`
+and `input_strategy="basis", basis_bits=...` therefore give the same physics with
+a **static** circuit: no scratch measurement and, when no field ancilla is
+reused, no reset. Every measurement is terminal, and the device needs no
+dynamic-circuit support. They also drop one mid-circuit measurement layer: on
+the FakeFez snapshot a measurement lasts 1.56 µs, against 84 ns for a CZ. The
+inputs differ in what they test:
+
+- `zero` tests the least. During the bond layer every spin is $|0\rangle$, so
+  each CZ only meets the $|0\rangle$ value of its spin, where it ideally acts
+  as the identity, and the conditional phase is never exercised. The Z readout
+  is dominated by 0s.
+- `basis` with random bits puts both values on the spins. Then $z'_uz'_v=-1$
+  on part of the bonds, so the CZ phase and both readout values are exercised.
+  Several random instances average out input-dependent errors.
+- `measure_plus` draws a fresh random input in every shot, as the true mixed
+  state does. The price is a mid-circuit measurement layer: a dynamic circuit,
+  a longer run time and extra measurement error.
+
+## 6. Validation
+
+| check | result |
+|---|---|
+| planted closed forms vs brute-force simulation, 5 graphs | max deviation $2.5\times10^{-12}$ |
+| deferred-measurement simulation, 6-spin heavy-hex bundle: record law, correlators, energy | $2\times10^{-18}$, $4\times10^{-15}$, $10^{-14}$ |
+| heavy-hex structure at 6, 14, 24 spins on FakeFez, FakeTorino, FakeSherbrooke | correct; the Fez layout is rejected on Torino |
+| MPS sampler on the dynamic circuit, 24 runs | mean $\chi^2$ 12.36 on 12 degrees of freedom |
+| zero vs maximally mixed input, gauge-invariant probabilities | $9\times10^{-14}$ |
+| static 6-spin bundle (zero and random basis input) vs planted | $<10^{-9}$ |
+
+**Aer MPS precision.** With Aer's default MPS `chop_threshold` (1e-8), small
+amplitudes are discarded and exact probabilities are biased. The resulting
+energy errors are $-2.6\times10^{-6}$ (4-cycle, 16 qubits, $\beta=2$),
+$-3.5\times10^{-5}$ (5-chain and 5-ring, $\beta=1.5$) and $-1.50\times10^{-3}$
+(hexagon, 18 qubits, $\beta=1.5$). `backends.default_simulator` sets
+`chop_threshold=1e-30`. All these cases then agree with the closed forms to
+about $10^{-12}$ (hexagon: $6\times10^{-13}$, all 262144 outcomes kept), and
+the truncation threshold makes no visible difference.
+`tests/test_aer_backend.py` guards the 4-cycle case.
+
+**Sampling sweep.** Produced by `python scripts/validate_heavy_hex.py`
+(FakeFez embeddings, noiseless MPS sampler, ancilla/Z/X bases). Each row has 14,
+34 or 62 checked quantities (per-term correlators, fluxes, direct energy).
+Columns:
+- "aer": circuit sampling; "planted": `PlantedExecutor` on the same bundle;
+- max $|z|$: the largest z-score over all checked quantities;
+- $p$: chi-square p-values of the class law decoded from the ancilla, Z and X
+  runs.
+
+| spins | $\beta$ | shots/basis | max $\lvert z\rvert$ aer | max $\lvert z\rvert$ planted | $E$ exact | $E$ aer | $p$ ancilla / Z / X (aer) |
+|---|---|---|---|---|---|---|---|
+| 6 | 0.5 | 20000 | 2.18 | 1.33 | −3.276 | −3.303 ± 0.018 | 0.089 / 0.028 / 0.039 |
+| 6 | 1.0 | 20000 | 2.48 | 2.32 | −4.852 | −4.875 ± 0.017 | 0.013 / 0.60 / 0.15 |
+| 6 | 1.5 | 20000 | 1.32 | 2.73 | −5.129 | −5.113 ± 0.017 | 0.68 / 0.33 / 0.53 |
+| 14 | 0.5 | 10000 | 2.22 | 2.61 | −8.149 | −8.151 ± 0.041 | 0.14 / 0.39 / 0.029 |
+| 14 | 1.0 | 10000 | 2.68 | 2.77 | −11.91 | −11.87 ± 0.041 | 0.92 / 0.83 / 0.50 |
+| 14 | 1.5 | 10000 | 3.22 | 1.93 | −12.38 | −12.33 ± 0.040 | 0.33 / 0.58 / 0.80 |
+| 24 | 0.5 | 5000 | 2.12 | 2.88 | −14.62 | −14.73 ± 0.078 | 0.37 / 0.68 / 0.29 |
+| 24 | 1.0 | 5000 | 2.95 | 2.42 | −21.17 | −21.30 ± 0.078 | 0.058 / 0.36 / 0.26 |
+| 24 | 1.5 | 5000 | 3.73 | 1.97 | −21.75 | −21.46 ± 0.078 | 0.22 / 0.19 / 0.092 |
+
+The largest deviation is the 24-spin energy at $\beta=1.5$ ($3.7\sigma$). A
+rerun with 15000 shots per basis and a new seed gave $-21.683\pm0.045$
+($z=+1.5$, all per-term $|z|\le2.3$), so it was a fluctuation. On the 6-spin
+patch the generic logical circuit and the heavy-hex circuit agree on the direct
+energy, the class probabilities and the class-resolved energies (largest
+$|z|=1.85$).
+
+**Noisy rehearsal.** `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb` runs
+the same patches with the FakeFez noise model (reference execution: 2000 shots
+per basis). The noise biases the energy towards zero: $-4.39\pm0.06$ against
+$-4.852$ for 6 spins at $\beta=1$, and $-10.82\pm0.09$ against $-11.908$ for
+14 spins. The per-term correlators of the 6-spin patch keep 72–96 % of their
+ideal values. The 14-spin mean flux drops from $0.0795$ to $0.004$.
