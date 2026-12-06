@@ -9,7 +9,25 @@ from .branches import BranchRecord, record_from_bits, record_from_signs
 from .config import ExecutionConfig, ExperimentConfig
 from .execution import CircuitExecution, decode_counts, run_aer_experiment
 from .experiments import ExperimentResult, GaugeITEExperiment
-from .executors import AerExecutor, BackendExecutor, ExecutionJob, create_executor
+from .executors import (
+    AerExecutor,
+    BackendExecutor,
+    ExecutionJob,
+    IBMRuntimeExecutor,
+    IonQExecutor,
+    create_executor,
+)
+from .runs import (
+    Run,
+    RunManifest,
+    analyse_run,
+    create_run,
+    fetch_results,
+    load_run,
+    rebuild_bundle,
+    run_experiment_file,
+    submit_run,
+)
 from .measurements import conditioned_energy_from_counts
 from .models import TFIMSpec, Term
 from .operational import operational_class_energy_sweep
@@ -39,27 +57,38 @@ __all__ = [
     "ExperimentResult",
     "GaugeITEExperiment",
     "GraphLattice",
+    "IBMRuntimeExecutor",
     "ITEProtocol",
+    "IonQExecutor",
     "PlantedExecutor",
     "QuenchedFreeEnergyStudy",
     "RectangularLattice",
+    "Run",
+    "RunManifest",
     "TFIMSpec",
     "Term",
     "AerExecutor",
     "BackendExecutor",
+    "analyse_run",
     "clean_ground_energy",
     "clean_spectrum",
     "clean_thermodynamics",
     "decode_counts",
     "conditioned_energy_from_counts",
     "create_executor",
+    "create_run",
+    "fetch_results",
+    "load_run",
     "operational_class_energy_sweep",
     "quadrature_convergence_report",
     "quenched_free_energy_summary",
     "record_from_bits",
     "record_from_signs",
+    "rebuild_bundle",
     "reconstruct_class_log_partitions",
     "run_aer_experiment",
+    "run_experiment_file",
+    "submit_run",
 ]
 
 __version__ = "0.3.0"

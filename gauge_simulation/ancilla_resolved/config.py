@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+import json
+import math
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
@@ -11,7 +14,7 @@ from .models import TFIMSpec
 from .protocols import ITEProtocol
 
 
-PROVIDERS = {"aer", "ibm", "ionq", "quantinuum"}
+PROVIDERS = {"aer", "ibm", "ionq", "planted", "quantinuum"}
 OBSERVABLES = {"class_probabilities", "trajectory_records", "energy"}
 
 #: Provider-specific options accepted by :func:`executors.create_executor`.
@@ -20,6 +23,7 @@ PROVIDER_OPTION_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
         "aer": frozenset(),
         "ibm": frozenset({"initial_layout", "sampler_options", "require_swap_free"}),
         "ionq": frozenset({"noise_model", "input_instances", "mixed_input", "error_mitigation"}),
+        "planted": frozenset(),
         "quantinuum": frozenset(),
     }
 )
@@ -206,7 +210,231 @@ class ExperimentConfig:
         object.__setattr__(self, "observable", observable)
 
 
+
+# ----------------------------------------------------------- experiment files
+#: Schema tag of declarative experiment files (``experiments/*.json``).
+EXPERIMENT_SCHEMA = "gauge-ite-experiment/1"
+#: Input strategies of heavy-hex bundles (``build_heavy_hex_bundle``).
+HEAVY_HEX_INPUTS = ("measure_plus", "zero", "basis")
+EXPERIMENT_PROVIDERS = ("aer", "ibm", "ionq", "planted")
+_BASES = ("ancilla", "z", "x")
+_NAME_CHARACTERS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"
+)
+_EXPERIMENT_FIELDS = frozenset(
+    {
+        "schema",
+        "name",
+        "description",
+        "provider",
+        "backend",
+        "shots",
+        "seed",
+        "betas",
+        "bases",
+        "patches",
+        "gamma",
+        "eta",
+        "input",
+        "calibration",
+        "exclude",
+        "optimization_level",
+        "protocol",
+        "provider_options",
+        "profile",
+        "instance",
+        "notes",
+    }
+)
+_PATCH_FIELDS = {
+    "heavy_hex": frozenset({"type", "spins", "exclude", "basis_bits"}),
+    "rectangular": frozenset({"type", "rows", "cols", "boundary"}),
+}
+_PROTOCOL_FIELDS = frozenset({"steps", "angle_mapping", "architecture", "input_mode", "basis_bits"})
+
+
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}.")
+    return value
+
+
+def _qubit_list(value: Any, name: str) -> list[int]:
+    if not isinstance(value, list) or any(
+        isinstance(q, bool) or not isinstance(q, int) or q < 0 for q in value
+    ):
+        raise ValueError(f"{name} must be a list of non-negative qubit indices.")
+    return list(value)
+
+
+def _bit_list(value: Any, name: str) -> list[int]:
+    text = "".join(str(bit) for bit in value) if isinstance(value, list) else str(value)
+    if not text or set(text) - {"0", "1"}:
+        raise ValueError(f"{name} must be a string or list of 0/1 values, got {value!r}.")
+    return [int(bit) for bit in text]
+
+
+def _validated_patch(patch: Any, index: int, input_strategy: str) -> dict[str, Any]:
+    label = f"patches[{index}]"
+    if not isinstance(patch, Mapping) or patch.get("type") not in _PATCH_FIELDS:
+        raise ValueError(f"{label} must be an object with type in {sorted(_PATCH_FIELDS)}.")
+    kind = patch["type"]
+    unknown = sorted(set(patch) - _PATCH_FIELDS[kind])
+    if unknown:
+        raise ValueError(
+            f"{label}: unknown key(s) {unknown} for type {kind!r}; "
+            f"allowed: {sorted(_PATCH_FIELDS[kind])}."
+        )
+    if kind == "rectangular":
+        boundary = patch.get("boundary", "open")
+        if boundary not in ("open", "periodic"):
+            raise ValueError(f"{label}.boundary must be 'open' or 'periodic'.")
+        return {
+            "type": kind,
+            "rows": _positive_int(patch.get("rows"), f"{label}.rows"),
+            "cols": _positive_int(patch.get("cols"), f"{label}.cols"),
+            "boundary": boundary,
+        }
+    spins = _positive_int(patch.get("spins"), f"{label}.spins")
+    bits = patch.get("basis_bits")
+    if input_strategy == "basis":
+        if bits is None:
+            raise ValueError(f"{label}.basis_bits is required when input is 'basis'.")
+        bits = _bit_list(bits, f"{label}.basis_bits")
+        if len(bits) != spins:
+            raise ValueError(f"{label}.basis_bits needs {spins} bits, got {len(bits)}.")
+    elif bits is not None:
+        raise ValueError(f"{label}.basis_bits is only used with input 'basis'.")
+    return {
+        "type": kind,
+        "spins": spins,
+        "exclude": _qubit_list(patch.get("exclude", []), f"{label}.exclude"),
+        "basis_bits": bits,
+    }
+
+
+def _number(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number, got {value!r}.")
+    return float(value)
+
+
+def validate_experiment_file(data: Any) -> dict[str, Any]:
+    """Validate a declarative experiment description; return it with defaults filled.
+
+    JSON object with schema :data:`EXPERIMENT_SCHEMA`.  Required: ``schema``,
+    ``name``, ``provider`` (aer, ibm, ionq or planted), ``shots``, ``betas``
+    and ``patches``.  Optional (default): ``description``, ``backend``,
+    ``seed`` (2026), ``bases`` (``["ancilla", "z", "x"]`` with heavy-hex
+    patches, else ``["z", "x"]``), ``gamma`` and ``eta`` (pi/4), ``input``
+    (heavy-hex input strategy, ``"measure_plus"``), ``calibration`` (true:
+    calibration-aware embedding), ``exclude`` (qubits never used),
+    ``optimization_level``, ``protocol`` (ITEProtocol fields for rectangular
+    patches), ``provider_options``, ``profile`` and ``instance`` (IBM profile
+    *names*), ``notes``.  A patch is ``{"type": "heavy_hex", "spins": n}``
+    (optional ``exclude``, and ``basis_bits`` when ``input`` is ``"basis"``),
+    embedded on ``backend`` for provider ibm or planted, or ``{"type":
+    "rectangular", "rows": r, "cols": c}`` (optional ``boundary``).  Unknown
+    keys and credential-like keys raise ``ValueError``.
+    """
+
+    if not isinstance(data, Mapping):
+        raise ValueError("An experiment file must contain a JSON object.")
+    _reject_secrets(data, "experiment")
+    unknown = sorted(set(data) - _EXPERIMENT_FIELDS)
+    if unknown:
+        raise ValueError(
+            f"Unknown experiment key(s) {unknown}; allowed: {sorted(_EXPERIMENT_FIELDS)}."
+        )
+    if data.get("schema") != EXPERIMENT_SCHEMA:
+        raise ValueError(f"schema must be {EXPERIMENT_SCHEMA!r}, got {data.get('schema')!r}.")
+    name = data.get("name")
+    if not isinstance(name, str) or not name or set(name) - _NAME_CHARACTERS:
+        raise ValueError("name must be a non-empty string of letters, digits, '.', '_' or '-'.")
+    provider = data.get("provider")
+    if provider not in EXPERIMENT_PROVIDERS:
+        raise ValueError(f"provider must be one of {list(EXPERIMENT_PROVIDERS)}.")
+    betas = data.get("betas")
+    if not isinstance(betas, list) or not betas:
+        raise ValueError("betas must be a non-empty list of positive numbers.")
+    betas = [_number(beta, "betas[]") for beta in betas]
+    if min(betas) <= 0:
+        raise ValueError("betas must be positive.")
+    input_strategy = data.get("input", "measure_plus")
+    if input_strategy not in HEAVY_HEX_INPUTS:
+        raise ValueError(f"input must be one of {list(HEAVY_HEX_INPUTS)}.")
+    patches = data.get("patches")
+    if not isinstance(patches, list) or not patches:
+        raise ValueError("patches must be a non-empty list.")
+    patches = [_validated_patch(patch, i, input_strategy) for i, patch in enumerate(patches)]
+    heavy = any(patch["type"] == "heavy_hex" for patch in patches)
+    backend = data.get("backend")
+    if backend is not None and not isinstance(backend, str):
+        raise ValueError("backend must be a string.")
+    if heavy:
+        if provider not in ("ibm", "planted"):
+            raise ValueError("heavy_hex patches run with provider 'ibm' or 'planted'.")
+        if backend is None or backend.lower() == "auto":
+            raise ValueError("heavy_hex patches need backend: a device or fake backend name.")
+    bases = data.get("bases", list(_BASES) if heavy else ["z", "x"])
+    if not isinstance(bases, list) or not bases or set(bases) - set(_BASES):
+        raise ValueError(f"bases must be a non-empty list drawn from {list(_BASES)}.")
+    protocol = data.get("protocol", {})
+    if not isinstance(protocol, Mapping) or set(protocol) - _PROTOCOL_FIELDS:
+        raise ValueError(f"protocol may only set {sorted(_PROTOCOL_FIELDS)}.")
+    level = data.get("optimization_level")
+    if level is not None and level not in range(4):
+        raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+    for key in ("description", "profile", "instance", "notes"):
+        if data.get(key) is not None and not isinstance(data[key], str):
+            raise ValueError(f"{key} must be a string.")
+    if not isinstance(data.get("calibration", True), bool):
+        raise ValueError("calibration must be true or false.")
+    seed = data.get("seed", 2026)
+    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
+        raise ValueError("seed must be an integer or null.")
+    options = data.get("provider_options") or {}
+    if not isinstance(options, Mapping):
+        raise ValueError("provider_options must be an object.")
+    validate_provider_options(provider, options)
+    return {
+        "schema": EXPERIMENT_SCHEMA,
+        "name": name,
+        "description": data.get("description"),
+        "provider": provider,
+        "backend": backend,
+        "shots": _positive_int(data.get("shots"), "shots"),
+        "seed": seed,
+        "betas": betas,
+        "bases": list(dict.fromkeys(bases)),
+        "patches": patches,
+        "gamma": _number(data.get("gamma", math.pi / 4), "gamma"),
+        "eta": _number(data.get("eta", math.pi / 4), "eta"),
+        "input": input_strategy,
+        "calibration": data.get("calibration", True),
+        "exclude": _qubit_list(data.get("exclude", []), "exclude"),
+        "optimization_level": level,
+        "protocol": dict(protocol),
+        "provider_options": dict(options),
+        "profile": data.get("profile"),
+        "instance": data.get("instance"),
+        "notes": data.get("notes"),
+    }
+
+
+def load_experiment_file(path: str | Path) -> dict[str, Any]:
+    """Read and validate an experiment file (see :func:`validate_experiment_file`)."""
+
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path} is not valid JSON: {exc}") from exc
+    return validate_experiment_file(data)
+
+
 __all__ = [
+    "EXPERIMENT_SCHEMA",
     "ExecutionConfig",
     "ExperimentConfig",
     "FrozenMapping",
@@ -214,7 +442,9 @@ __all__ = [
     "PROVIDERS",
     "PROVIDER_OPTION_KEYS",
     "SECRET_MARKERS",
+    "load_experiment_file",
     "normalize_provider_options",
     "thaw",
+    "validate_experiment_file",
     "validate_provider_options",
 ]

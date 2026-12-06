@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
+import math
 import warnings
 
 from qiskit import QuantumCircuit
@@ -453,10 +454,15 @@ class IBMRuntimeExecutor(BackendExecutor):
 
     @property
     def service(self):
-        """The Runtime service, created lazily from a saved profile."""
+        """The Runtime service, created lazily from a saved profile.
+
+        The saved account is looked up on disk first (no network), so a
+        missing profile fails with instructions instead of a service error.
+        """
 
         if self._service is None:
             service_class, _, _ = self._runtime_classes()
+            _require_saved_account(service_class, self.profile)
             kwargs = {}
             if self.profile:
                 kwargs["name"] = self.profile
@@ -475,18 +481,38 @@ class IBMRuntimeExecutor(BackendExecutor):
             return self.initial_layout
         return _validated_layout(getattr(bundle, "physical_layout", None))
 
+    def resolve_backend(self):
+        """Backend object of an explicit selection, without a circuit.
+
+        Fake names (``"fake_fez"``) and backend objects resolve offline; a
+        device name needs the saved profile (``QiskitRuntimeService(name=...)``),
+        even for a dry run, because the target comes from IBM Quantum.
+        ``"auto"`` needs a circuit: use :meth:`select_backend`.
+        """
+
+        selection = self.backend_selection
+        if not isinstance(selection, str):
+            return selection
+        key = selection.strip().lower()
+        if key.startswith("fake_"):
+            if key not in self._fake_backends:
+                self._fake_backends[key] = fake_backend(key)
+            return self._fake_backends[key]
+        if key == "auto":
+            raise ValueError(
+                "backend='auto' picks a device per circuit; name the device (e.g. 'ibm_fez') "
+                "or a fake backend (e.g. 'fake_fez')."
+            )
+        kwargs = {"instance": self.instance} if self.instance else {}
+        return self.service.backend(selection, **kwargs)
+
     def select_backend(self, bundle: CircuitBundle):
         """Resolve the backend; fake names and objects need no service."""
 
         selection = self.backend_selection
         dynamic = is_dynamic_circuit(bundle.circuit)
-        if not isinstance(selection, str):
-            backend = selection
-        elif selection.strip().lower().startswith("fake_"):
-            key = selection.strip().lower()
-            if key not in self._fake_backends:
-                self._fake_backends[key] = fake_backend(key)
-            backend = self._fake_backends[key]
+        if not isinstance(selection, str) or selection.strip().lower().startswith("fake_"):
+            backend = self.resolve_backend()
         elif selection.lower() == "auto":
             backend = self.service.least_busy(
                 min_num_qubits=bundle.circuit.num_qubits,
@@ -495,8 +521,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 filters=supports_dynamic_circuits if dynamic else None,
             )
         else:
-            kwargs = {"instance": self.instance} if self.instance else {}
-            backend = self.service.backend(selection, **kwargs)
+            backend = self.resolve_backend()
 
         num_qubits = int(getattr(backend, "num_qubits", 0) or 0)
         if num_qubits < bundle.circuit.num_qubits:
@@ -609,6 +634,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "bundle_kind": getattr(bundle, "kind", "generic"),
                 "layout_backend": getattr(bundle, "layout_backend", None),
                 "local_backend": _is_local_backend(backend),
+                "qpu_time_estimate": qpu_time_estimate(compiled, backend, self.shots),
             },
             backend=backend,
         )
@@ -666,6 +692,67 @@ class IBMRuntimeExecutor(BackendExecutor):
         return job_status_name(self.retrieve_job(job_id))
 
 
+def _require_saved_account(service_class: Any, profile: str | None) -> None:
+    """Raise ``ValueError`` unless a saved IBM account (or ``profile``) exists on disk."""
+
+    saved_accounts = getattr(service_class, "saved_accounts", None)
+    if not callable(saved_accounts):
+        return
+    try:
+        accounts = saved_accounts(name=profile) if profile else saved_accounts()
+    except Exception:  # noqa: BLE001 - AccountNotFoundError and friends mean "missing"
+        accounts = {}
+    if not accounts:
+        which = f"profile {profile!r}" if profile else "default IBM account"
+        raise ValueError(
+            f"No saved {which} found. IBM devices need a saved profile even for a dry run "
+            "(the device target comes from IBM Quantum). Save it once, outside this repository: "
+            "`gauge-ite configure ibm --profile NAME` or "
+            "QiskitRuntimeService.save_account(token=..., name=NAME); then pass --profile NAME."
+        )
+
+
+def qpu_time_estimate(
+    compiled: QuantumCircuit, backend: Any, shots: int
+) -> dict[str, object] | None:
+    """Rough QPU time: ``shots * (circuit duration + default rep delay)``.
+
+    The duration comes from ``QuantumCircuit.estimate_duration(target)`` and
+    the repetition delay from the backend's ``default_rep_delay``.  Queueing,
+    compilation and per-job overheads are not included.  Returns ``None``
+    when either number is unavailable (old Qiskit, missing durations,
+    control flow).
+    """
+
+    target = getattr(backend, "target", None)
+    estimate = getattr(compiled, "estimate_duration", None)
+    rep_delay = getattr(backend, "default_rep_delay", None)
+    if rep_delay is None:
+        configuration = getattr(backend, "configuration", None)
+        try:
+            configuration = configuration() if callable(configuration) else configuration
+        except Exception:  # noqa: BLE001 - optional information
+            configuration = None
+        rep_delay = getattr(configuration, "default_rep_delay", None)
+    if target is None or not callable(estimate) or rep_delay is None:
+        return None
+    try:
+        duration = float(estimate(target, unit="s"))
+        rep_delay = float(rep_delay)
+    except Exception:  # noqa: BLE001 - durations are optional target data
+        return None
+    if not (math.isfinite(duration) and math.isfinite(rep_delay)):
+        return None
+    return {
+        "seconds": round(int(shots) * (duration + rep_delay), 3),
+        "circuit_duration_s": duration,
+        "rep_delay_s": rep_delay,
+        "shots": int(shots),
+        "note": "rough: shots x (circuit duration + default rep delay); excludes queue "
+        "time and per-job overhead (a few seconds per job)",
+    }
+
+
 def _is_local_backend(backend: Any) -> bool:
     """True for fake/simulator backends that never reach a real QPU."""
 
@@ -712,6 +799,7 @@ __all__ = [
     "coupling_edges",
     "execution_from_sampler_result",
     "fake_backend",
+    "qpu_time_estimate",
     "supports_dynamic_circuits",
     "supports_measure_reset",
     "two_qubit_gate_count",

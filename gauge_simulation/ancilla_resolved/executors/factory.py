@@ -14,7 +14,9 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
     and forwarded: IBM accepts ``initial_layout``, ``sampler_options`` and
     ``require_swap_free``; IonQ accepts ``noise_model``, ``input_instances``,
     ``mixed_input`` and ``error_mitigation``.  Submission stays locked unless
-    ``config.submit`` is true.
+    ``config.submit`` is true.  ``"planted"`` samples the exact one-step
+    planted model offline (:class:`planted.PlantedExecutor`, seeded by
+    ``config.seed``), to rehearse a whole run without Aer or a device.
     """
 
     if config is None:
@@ -68,6 +70,12 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
             optimization_level=config.resolved_optimization_level,
             **options,
         )
+    if config.provider == "planted":
+        from ..planted import PlantedExecutor
+
+        if config.profile or config.instance:
+            raise ValueError("The planted provider runs offline; profile/instance do not apply.")
+        return PlantedExecutor(shots=config.shots, seed=config.seed)
     if config.provider == "quantinuum":
         if isinstance(config.backend, str):
             raise ValueError(

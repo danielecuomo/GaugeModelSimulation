@@ -343,9 +343,9 @@ def test_ionq_results_are_fetched_by_job_id_in_a_later_session(tmp_path) -> None
 def test_rebuild_bundle_uses_the_registry_and_checks_registers(tmp_path, monkeypatch) -> None:
     bundle = _basis_bundle()
     run = create_run(bundle, AerExecutor(shots=10), bases=("z",), root=tmp_path, run_id="kind")
-    run.manifest = replace(run.manifest, bundle={**run.manifest.bundle, "kind": "heavy_hex"})
+    run.manifest = replace(run.manifest, bundle={**run.manifest.bundle, "kind": "custom_kind"})
     run.save()
-    with pytest.raises(ValueError, match="No bundle rebuilder registered for kind 'heavy_hex'"):
+    with pytest.raises(ValueError, match="No bundle rebuilder registered for kind 'custom_kind'"):
         rebuild_bundle(run.path)
 
     seen = []
@@ -354,15 +354,15 @@ def test_rebuild_bundle_uses_the_registry_and_checks_registers(tmp_path, monkeyp
         seen.append(info["kind"])
         return build_tfim_circuit(spec, protocol)
 
-    monkeypatch.setitem(BUNDLE_REBUILDERS, "heavy_hex", rebuild)
-    assert rebuild_bundle(run.path).protocol == bundle.protocol and seen == ["heavy_hex"]
+    monkeypatch.setitem(BUNDLE_REBUILDERS, "custom_kind", rebuild)
+    assert rebuild_bundle(run.path).protocol == bundle.protocol and seen == ["custom_kind"]
 
     def wrong(spec, protocol, info):
         return build_tfim_circuit(
             spec, replace(protocol, architecture="measure_reset_trajectory", steps=2)
         )
 
-    monkeypatch.setitem(BUNDLE_REBUILDERS, "heavy_hex", wrong)
+    monkeypatch.setitem(BUNDLE_REBUILDERS, "custom_kind", wrong)
     with pytest.raises(ValueError, match="does not describe these circuits"):
         rebuild_bundle(run.path)
 

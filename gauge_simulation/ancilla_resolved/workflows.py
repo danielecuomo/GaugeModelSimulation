@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from importlib import metadata
 import json
+import math
 from pathlib import Path
 import platform
 import re
@@ -469,6 +470,114 @@ def quickstart_report(
     return output
 
 
+
+# ------------------------------------------------------------- heavy-hex plans
+def heavy_hex_patch(
+    backend: Any,
+    num_spins: int,
+    *,
+    calibration: bool = True,
+    exclude: Sequence[int] = (),
+    gamma: float = math.pi / 4,
+    eta: float = math.pi / 4,
+):
+    """Embed a ``num_spins`` honeycomb patch on ``backend``; return ``(embedding, spec)``.
+
+    With ``calibration`` the embedding is ranked by the backend's readout and
+    two-qubit errors (:func:`heavy_hex.qubit_error_scores`); ``exclude``
+    lists device qubits that may not be used.  The spec has uniform couplings
+    ``gamma``/``eta`` and compiled bond signs +1.
+    """
+
+    from .heavy_hex import embed_honeycomb, qubit_error_scores
+
+    errors = qubit_error_scores(backend) if calibration else None
+    embedding = embed_honeycomb(
+        backend, int(num_spins), qubit_error=errors, exclude=tuple(int(q) for q in exclude)
+    )
+    return embedding, embedding.spec(gamma=gamma, eta=eta)
+
+
+def heavy_hex_bundle(
+    embedding: Any,
+    spec: TFIMSpec,
+    beta: float,
+    input_strategy: str = "measure_plus",
+    basis_bits: Sequence[int] | None = None,
+):
+    """Call :func:`heavy_hex.build_heavy_hex_bundle`; ``basis_bits`` only for ``"basis"``.
+
+    ``"measure_plus"`` (default) prepares the maximally mixed input with
+    mid-circuit measurements; ``"zero"`` and ``"basis"`` give a static
+    circuit and, by gauge covariance, the same gauge-invariant observables.
+    """
+
+    from .heavy_hex import build_heavy_hex_bundle
+
+    if input_strategy != "basis":
+        if basis_bits is not None:
+            raise ValueError("basis_bits is only used with input 'basis'.")
+        return build_heavy_hex_bundle(embedding, spec, beta, input_strategy=input_strategy)
+    if basis_bits is None or len(basis_bits) != embedding.num_spins:
+        raise ValueError(f"input 'basis' needs basis_bits with {embedding.num_spins} bits.")
+    try:
+        return build_heavy_hex_bundle(
+            embedding,
+            spec,
+            beta,
+            input_strategy=input_strategy,
+            basis_bits=tuple(int(bit) for bit in basis_bits),
+        )
+    except TypeError as exc:
+        raise ValueError(
+            "This version of heavy_hex.build_heavy_hex_bundle has no basis input yet."
+        ) from exc
+
+
+#: Per-term columns of :func:`planted.per_term_predictions` kept in predictions.json.
+_PREDICTION_COLUMNS = (
+    "term",
+    "kind",
+    "sites",
+    "signed_coefficient",
+    "basis",
+    "correlator",
+    "expected",
+    "variance",
+    "energy_contribution",
+)
+
+
+def planted_predictions(
+    spec: TFIMSpec, beta: float, angle_mapping: str = "exact_kraus"
+) -> dict[str, object]:
+    """Exact one-step planted predictions (energy, cycle fluxes, per-term values).
+
+    Valid for one-step circuits with a maximally mixed input (purification,
+    measure_plus) and, by gauge covariance, for basis/zero inputs: every
+    quantity listed is gauge invariant.  Fluxes are ordered as
+    ``spec.lattice.cycle_basis`` (bond indices).
+    """
+
+    from .planted import cycle_flux_expectations, native_energy, per_term_predictions
+
+    table = per_term_predictions(spec, beta, angle_mapping)
+    fluxes = cycle_flux_expectations(spec, beta, angle_mapping)
+    return {
+        "model": "planted one-step model (exact)",
+        "beta": float(beta),
+        "angle_mapping": angle_mapping,
+        "energy": float(native_energy(spec, beta, angle_mapping)),
+        "cycle_fluxes": [
+            {"cycle": index, "bonds": [int(bond) for bond in cycle], "expected": float(value)}
+            for index, (cycle, value) in enumerate(zip(spec.lattice.cycle_basis, fluxes))
+        ],
+        "per_term": json.loads(table[list(_PREDICTION_COLUMNS)].to_json(orient="records")),
+        "note": "gauge-invariant expectations; valid for measure_plus, purification, zero "
+        "and basis inputs of the one-step circuit",
+    }
+
+
 __all__ = [
     "RunArtifacts",
     "bundle_description",
@@ -476,9 +585,12 @@ __all__ = [
     "environment_report",
     "execution_resource_row",
     "experiment_config",
+    "heavy_hex_bundle",
+    "heavy_hex_patch",
     "inspect_architectures",
     "lattice_description",
     "lattice_label",
+    "planted_predictions",
     "quickstart_report",
     "run_and_save",
     "save_experiment",

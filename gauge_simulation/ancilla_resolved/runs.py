@@ -446,15 +446,34 @@ def _rebuild_generic(
     return build_tfim_circuit(spec, protocol)
 
 
+def _rebuild_heavy_hex(
+    spec: TFIMSpec, protocol: ITEProtocol, bundle_info: Mapping[str, Any]
+) -> CircuitBundle:
+    """Rebuild from the embedding JSON that ``build_heavy_hex_bundle`` stores."""
+
+    from .heavy_hex import HoneycombEmbedding
+    from .workflows import heavy_hex_bundle
+
+    data = bundle_info.get("heavy_hex_embedding")
+    if data is None:
+        raise ValueError(
+            "The manifest's bundle section has no heavy_hex_embedding; pass bundle= explicitly."
+        )
+    basis_bits = protocol.basis_bits if protocol.input_mode == "basis" else None
+    return heavy_hex_bundle(
+        HoneycombEmbedding.from_dict(data), spec, protocol.beta, protocol.input_mode, basis_bits
+    )
+
+
 #: Bundle kind -> ``rebuilder(spec, protocol, bundle_info) -> CircuitBundle``.
 #: ``bundle_info`` is the manifest's ``bundle`` section (kind, physical
 #: layout, layout backend, heavy-hex embedding).  Register a rebuilder for
-#: new bundle kinds (e.g. heavy-hex) to analyse their runs without passing
-#: ``bundle=`` explicitly.
+#: new bundle kinds to analyse their runs without passing ``bundle=``.
 BUNDLE_REBUILDERS: dict[
     str, Callable[[TFIMSpec, ITEProtocol, Mapping[str, Any]], CircuitBundle]
 ] = {
     "generic": _rebuild_generic,
+    "heavy_hex": _rebuild_heavy_hex,
 }
 
 
@@ -522,7 +541,7 @@ def _save_circuits(path: Path, circuits: Sequence[QuantumCircuit]) -> None:
 
 def _local_backend(executor: Any, plans: Mapping[str, Any]) -> bool:
     provider = str(getattr(executor, "provider", ""))
-    if provider == "aer":
+    if provider in ("aer", "planted"):
         return True
     if provider == "ionq":
         return not bool(getattr(executor, "remote", True))
@@ -754,15 +773,23 @@ def write_counts(run: Run, execution: CircuitExecution) -> Path:
     return path
 
 
-def _default_executor(manifest: RunManifest) -> Any:
+def executor_for_run(
+    manifest: RunManifest, *, profile: str | None = None, instance: str | None = None
+) -> Any:
+    """Executor that retrieves this run's jobs by id (submission stays locked).
+
+    IBM uses ``profile``/``instance`` when given, else the names recorded in
+    the manifest; IonQ reads ``IONQ_API_KEY`` when a job is retrieved.
+    """
+
     if manifest.provider == "ibm":
         from .executors.ibm import IBMRuntimeExecutor
 
         return IBMRuntimeExecutor(
             backend=manifest.backend,
             shots=manifest.shots,
-            profile=manifest.account.get("profile"),
-            instance=manifest.account.get("instance"),
+            profile=profile or manifest.account.get("profile"),
+            instance=instance or manifest.account.get("instance"),
         )
     if manifest.provider == "ionq":
         from .executors.ionq import IonQExecutor
@@ -884,7 +911,7 @@ def fetch_results(
                     status = DONE
                     usage = execution.metadata.get("usage_seconds")
             else:
-                executor = executor or _default_executor(run.manifest)
+                executor = executor or executor_for_run(run.manifest)
                 if run.manifest.provider == "ibm":
                     status, execution, usage = _fetch_ibm(run, record, executor, bundle)
                 elif run.manifest.provider == "ionq":
@@ -916,6 +943,39 @@ def fetch_results(
     )
     run.save()
     return fetched
+
+
+def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, str]:
+    """Ask the provider for the status of every unfinished job; update the manifest.
+
+    Local runs keep their recorded status (their jobs lived in the submitting
+    session).  Query errors keep the old status and store the message in
+    ``metadata["error"]``.  Returns ``{basis: status}``.
+    """
+
+    run = _as_run(run)
+    updated = []
+    for record in run.manifest.jobs:
+        if record.status == DONE or run.manifest.local_backend:
+            updated.append(record)
+            continue
+        try:
+            executor = executor or executor_for_run(run.manifest)
+            raw_jobs = [executor.retrieve_job(job_id) for job_id in record.job_ids]
+            status = ExecutionJob(
+                provider=run.manifest.provider,
+                backend=run.manifest.backend,
+                raw_jobs=raw_jobs,
+                loader=lambda raw: raw,
+            ).status()
+            metadata = {key: value for key, value in record.metadata.items() if key != "error"}
+            updated.append(replace(record, status=status, metadata=metadata))
+        except Exception as exc:  # noqa: BLE001 - report, keep the other bases
+            error = f"{type(exc).__name__}: {exc}"
+            updated.append(replace(record, metadata={**record.metadata, "error": error}))
+    run.manifest = replace(run.manifest, jobs=tuple(updated))
+    run.save()
+    return {record.basis: record.status for record in run.manifest.jobs}
 
 
 def analyse_run(
@@ -963,6 +1023,19 @@ def analyse_run(
     predictions = run.load_predictions()
     if predictions is not None:
         summary["predictions"] = predictions
+        if "z" in available and "x" in available:
+            from .planted import planted_comparison
+
+            try:
+                comparison = planted_comparison(
+                    bundle, available["z"], available["x"], available.get("ancilla")
+                )
+            except (ValueError, KeyError, IndexError):
+                comparison = None  # not a one-step planted-model bundle
+            if comparison is not None:
+                tables["planted_comparison"] = comparison
+                scores = comparison["z_score"].abs().replace(np.inf, np.nan)
+                summary["planted_max_abs_z_score"] = float(scores.max())
     summary = json_safe(summary)
     if write:
         directory = run.path / "analysis"
@@ -973,6 +1046,152 @@ def analyse_run(
     return {"summary": summary, "tables": tables}
 
 
+# ----------------------------------------------------------- experiment files
+def _beta_label(beta: float) -> str:
+    return f"beta{beta:g}".replace(".", "p")
+
+
+def _experiment_executor(config: Mapping[str, Any], submit: bool) -> Any:
+    from .config import ExecutionConfig
+    from .executors import create_executor
+
+    return create_executor(
+        ExecutionConfig(
+            provider=config["provider"],
+            backend=config["backend"] or "auto",
+            shots=config["shots"],
+            seed=config["seed"],
+            optimization_level=config["optimization_level"],
+            profile=config["profile"],
+            instance=config["instance"],
+            submit=submit,
+            provider_options=config["provider_options"],
+        )
+    )
+
+
+def _embedding_backend(config: Mapping[str, Any], executor: Any) -> Any:
+    """Device whose coupling map (and calibration) hosts heavy-hex patches."""
+
+    from .executors.ibm import IBMRuntimeExecutor
+
+    if not isinstance(executor, IBMRuntimeExecutor):
+        executor = IBMRuntimeExecutor(
+            backend=config["backend"], profile=config["profile"], instance=config["instance"]
+        )
+    return executor.resolve_backend()
+
+
+def _experiment_bundles(config: Mapping[str, Any], executor: Any):
+    """Yield ``(patch_label, beta, bundle, predictions)`` for every (patch, beta)."""
+
+    from .workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
+
+    backend = None
+    for patch in config["patches"]:
+        if patch["type"] == "heavy_hex":
+            if backend is None:
+                backend = _embedding_backend(config, executor)
+            embedding, spec = heavy_hex_patch(
+                backend,
+                patch["spins"],
+                calibration=config["calibration"],
+                exclude=sorted({*config["exclude"], *patch["exclude"]}),
+                gamma=config["gamma"],
+                eta=config["eta"],
+            )
+            for beta in config["betas"]:
+                bundle = heavy_hex_bundle(
+                    embedding, spec, beta, config["input"], patch["basis_bits"]
+                )
+                yield f"hh{patch['spins']}", beta, bundle, planted_predictions(spec, beta)
+            continue
+        spec = TFIMSpec.rectangular(
+            patch["rows"],
+            patch["cols"],
+            gamma=config["gamma"],
+            eta=config["eta"],
+            boundary=patch["boundary"],
+        )
+        for beta in config["betas"]:
+            bundle = build_tfim_circuit(
+                spec, protocol_from_dict({**config["protocol"], "beta": beta})
+            )
+            protocol = bundle.protocol
+            predictions = None
+            if protocol.steps == 1 and protocol.input_mode in ("purification", "basis"):
+                try:
+                    predictions = planted_predictions(spec, beta, protocol.angle_mapping)
+                except ValueError:
+                    predictions = None
+            yield f"{patch['rows']}x{patch['cols']}", beta, bundle, predictions
+
+
+def run_experiment_file(
+    experiment: Mapping[str, Any] | str | Path,
+    *,
+    submit: bool = False,
+    output_root: str | Path = "runs",
+    stamp: str | None = None,
+) -> list[dict[str, Any]]:
+    """Create one run directory per (patch, beta) of an experiment file.
+
+    ``experiment`` is a path or a mapping in the format of
+    :func:`config.validate_experiment_file`.  By default this is a dry run:
+    every run is compiled offline and written by :func:`create_run` (with
+    planted predictions where they apply); nothing is submitted.  With
+    ``submit=True`` the executor is built with ``submit=True`` and each run
+    goes through :func:`submit_run`, so the executor's own checks still apply.
+    Runs on local backends (fake IBM devices, planted, Aer) are then fetched
+    and analysed in this session.  Remote jobs are only recorded; fetch them
+    later with ``gauge-ite jobs fetch <run_dir>``.  Returns one summary row
+    per run.
+    """
+
+    from .config import load_experiment_file, validate_experiment_file
+
+    if isinstance(experiment, (str, Path)):
+        config = load_experiment_file(experiment)
+    else:
+        config = validate_experiment_file(experiment)
+    stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    executor = _experiment_executor(config, submit)
+    rows: list[dict[str, Any]] = []
+    for label, beta, bundle, predictions in _experiment_bundles(config, executor):
+        run = create_run(
+            bundle,
+            executor,
+            bases=config["bases"],
+            root=output_root,
+            run_id=f"{stamp}-{config['name']}-{label}-{_beta_label(beta)}",
+            predictions=predictions,
+            notes=config["description"] or config["notes"],
+        )
+        row: dict[str, Any] = {
+            "run_dir": str(run.path),
+            "patch": label,
+            "beta": beta,
+            "provider": run.manifest.provider,
+            "backend": run.manifest.backend,
+            "submitted": False,
+            "dynamic": any(
+                bool(stats.get("dynamic", stats.get("measured_dynamic", False)))
+                for stats in run.manifest.compile_stats.values()
+            ),
+            "predicted_energy": None if predictions is None else predictions["energy"],
+        }
+        if submit:
+            jobs = submit_run(run, executor, bundle)
+            row["submitted"] = True
+            if run.manifest.local_backend:
+                fetch_results(run, jobs=jobs, bundle=bundle)
+                summary = analyse_run(run, bundle=bundle)["summary"]
+                row["measured_energy"] = summary.get("direct_unconditioned_energy")
+            row["status"] = {record.basis: record.status for record in run.manifest.jobs}
+        rows.append(row)
+    return rows
+
+
 __all__ = [
     "BUNDLE_REBUILDERS",
     "JobRecord",
@@ -981,6 +1200,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "analyse_run",
     "create_run",
+    "executor_for_run",
     "executor_options",
     "fetch_results",
     "git_info",
@@ -991,6 +1211,8 @@ __all__ = [
     "rebuild_bundle",
     "record_jobs",
     "redact_secrets",
+    "refresh_status",
+    "run_experiment_file",
     "spec_from_model",
     "submit_run",
     "write_counts",
