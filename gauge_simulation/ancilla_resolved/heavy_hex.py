@@ -27,7 +27,8 @@ coefficient of term ``j`` (package term order: bonds in ``lattice.edges``
 order, then fields). Bond Kraus factors commute and fields act on distinct
 spins, so the circuit equals the spec-ordered product as long as every field of
 spin ``v`` follows all bonds incident to ``v``; bonds are scheduled in parallel
-CZ layers (a proper edge colouring, 3 layers on a honeycomb).
+CZ layers (a proper colouring of the ancilla-spin CZ pairs: 3 layers when some
+spin has three bonds, otherwise 2, e.g. for a lone hexagon).
 
 Input ``measure_plus``: H on every spin and a scratch measurement into that
 spin's field record bit before any bond (the field measurement overwrites it

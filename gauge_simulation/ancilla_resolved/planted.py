@@ -93,7 +93,7 @@ which scales to heavy-hex patches (24 spins, 7 cycles: 128 patterns).
 from __future__ import annotations
 
 from math import inf, sqrt
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 import numpy as np
 import pandas as pd
@@ -105,6 +105,9 @@ from .executors.base import BackendExecutor, ExecutionJob
 from .measurements import displayed_bits_little_endian
 from .models import TFIMSpec
 from .protocols import ANGLE_MAPPINGS, MAXIMALLY_MIXED_INPUT_MODES
+
+if TYPE_CHECKING:
+    from qiskit import QuantumCircuit
 
 PLANTED_BACKEND_NAME = "planted"
 _BASIS_STREAM = {"ancilla": 0, "z": 1, "x": 2}
@@ -302,7 +305,10 @@ def native_class_probabilities(
     return pd.DataFrame(rows)
 
 
-def nishimori_probability(beta, coupling=1.0):
+def nishimori_probability(
+    beta: float | np.ndarray,
+    coupling: float | np.ndarray = 1.0,
+) -> float | np.ndarray:
     """Nishimori-line probability :math:`(1+\\tanh\\beta|J|)/2` of the favoured sign.
 
     For the one-step circuit this is :math:`P(\\varepsilon_b=-1)` of a bond with
@@ -412,7 +418,7 @@ def _counts_from_char_matrix(chars: np.ndarray) -> dict[str, int]:
 
 
 def format_counts_like_circuit(
-    measured_circuit,
+    measured_circuit: QuantumCircuit,
     record_bits: np.ndarray,
     system_bits: np.ndarray | None,
 ) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
