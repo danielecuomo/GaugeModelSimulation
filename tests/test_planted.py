@@ -113,6 +113,18 @@ def test_closed_forms_match_brute_force_kraus(spec, beta, mapping) -> None:
     assert list(classes["class_id"]) == list(range(spec.lattice.num_classes))
 
 
+def test_closed_forms_match_brute_force_on_a_mixed_hexagon() -> None:
+    """A six-cycle at large beta, with non-uniform couplings and compiled signs."""
+
+    spec = TFIMSpec.from_lattice(
+        honeycomb_patch("hexagon"),
+        gamma=[0.3, 0.9, 0.5, 1.1, 0.7, 0.2],
+        eta=[0.4, 0.8, 0.6, 1.0, 0.3, 0.5],
+        compiled_bond_signs=[1, -1, 1, 1, -1, -1],
+    )
+    test_closed_forms_match_brute_force_kraus(spec, 1.5, "exact_kraus")
+
+
 def test_exact_kraus_closed_forms_in_terms_of_tanh() -> None:
     spec = TFIMSpec.rectangular(2, 3, gamma=np.linspace(0.3, 1.2, 7), eta=np.linspace(0.9, 0.2, 6),
                                 compiled_bond_signs=(1, -1, 1, 1, -1, -1, 1))

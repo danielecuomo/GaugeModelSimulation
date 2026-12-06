@@ -43,6 +43,9 @@ from gauge_simulation.ancilla_resolved.planted import (
 BACKENDS = {"fake_fez": FakeFez, "fake_torino": FakeTorino, "fake_sherbrooke": FakeSherbrooke}
 _CACHE: dict = {}
 MPS = AerSimulator(method="matrix_product_state")
+# Static generic circuits go to the statevector: Aer MPS is not exact on the 24-qubit
+# generic hexagon circuit (its exact energy is off by 1.5e-3 at beta = 1.5).
+STATEVECTOR = AerSimulator(method="statevector")
 # Aer seeds shot k of a run with seed_simulator + k, so runs whose seeds differ by
 # less than the shot count share most of their samples; keep every run disjoint.
 SEED_STRIDE = 1_000_000
@@ -370,9 +373,9 @@ def test_generic_and_heavy_hex_circuits_are_statistically_identical() -> None:
     counts = {}
     runs = [(label, basis) for label in ("heavy", "generic") for basis in ("z", "x")]
     for k, (label, basis) in enumerate(runs):
-        bundle = heavy if label == "heavy" else generic
+        bundle, backend = (heavy, MPS) if label == "heavy" else (generic, STATEVECTOR)
         counts[label, basis] = sampled_counts(
-            bundle, basis, shots=shots, seed=40 + SEED_STRIDE * k, backend=MPS
+            bundle, basis, shots=shots, seed=40 + SEED_STRIDE * k, backend=backend
         )
     e_h, s_h = direct_energy_from_counts(heavy, counts["heavy", "z"], counts["heavy", "x"])
     e_g, s_g = direct_energy_from_counts(generic, counts["generic", "z"], counts["generic", "x"])

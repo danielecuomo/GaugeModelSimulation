@@ -145,11 +145,13 @@ def compare_generic(backend, beta: float, shots: int, seed: int) -> dict:
         "heavy": build_heavy_hex_bundle(embedding, spec, beta),
         "generic": build_tfim_circuit(spec, ITEProtocol(beta=beta)),
     }
-    simulator = _simulator(64)
+    # The static generic circuit (24 qubits) is sampled from the exact statevector:
+    # Aer MPS is not exact on it (its exact energy is off by 1.5e-3 at beta = 1.5).
+    simulators = {"heavy": _simulator(64), "generic": AerSimulator(method="statevector")}
     runs = [(label, basis) for label in bundles for basis in ("z", "x")]
     counts = {
         (label, basis): sampled_counts(
-            bundles[label], basis, shots=shots, seed=seed + SEED_STRIDE * k, backend=simulator
+            bundles[label], basis, shots=shots, seed=seed + SEED_STRIDE * k, backend=simulators[label]
         )
         for k, (label, basis) in enumerate(runs)
     }
