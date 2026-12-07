@@ -200,6 +200,10 @@ the planted model, Aer) until you pass `--submit`.
    `analysis/readout_calibration.csv` (per job and qubit: counts, estimates,
    standard errors, the snapshot's values and drift z-scores) and reports the
    snapshot-mitigated energy next to it in `summary.json`.
+   `analysis/readout_flip_correlations.csv` tests, pair by pair, whether the
+   calibration's readout errors are independent between qubits, as the
+   mitigation assumes (exact test; pairs flagged at a 1 % family-wise error
+   rate are listed in `summary.json`; `docs/physics.md`, section 6).
 
    ```bash
    gauge-ite heavy-hex --backend ibm_fez --profile lab --spins 6 --readout-calibration   # dry run
@@ -453,8 +457,12 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
     ancilla counts);
   - `readout_calibration.csv`: same-job calibration per job and qubit, with
     the snapshot's values and drift z-scores;
+  - `readout_flip_correlations.csv`: per job, preparation and qubit pair,
+    joint readout flips against independence (`p_value`, Holm-adjusted
+    `p_value_holm` over the run);
   - `summary.json["readout_mitigation"]`: `source`, `direct_energy`,
     `direct_energy_stderr`, `direct_energy_calibration_stderr`,
     `raw_direct_energy`, `max_abs_z_score` and, with a same-job calibration,
-    `calibration` (jobs, qubits, mean errors, largest drift) and `snapshot`
-    (the same numbers mitigated with the snapshot).
+    `calibration` (jobs, qubits, mean errors, largest drift,
+    `correlated_flips`) and `snapshot` (the same numbers mitigated with the
+    snapshot).

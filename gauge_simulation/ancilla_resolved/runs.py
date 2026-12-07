@@ -32,7 +32,7 @@ The manifest is JSON with sorted keys.  It stores IBM profile and instance
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone
 import json
@@ -325,11 +325,12 @@ class Run:
         payload = json.loads(path.read_text(encoding="utf-8"))
         return {str(key): int(value) for key, value in payload["counts"].items()}
 
-    def load_readout_calibration(self, basis: str) -> Any:
-        """Same-job readout calibration stored with a basis's counts, else ``None``.
+    def load_readout_calibration_counts(self, basis: str) -> dict[str, Any] | None:
+        """Raw counts of a basis job's readout-calibration circuits, else ``None``.
 
-        Returns a :class:`.mitigation.ReadoutCalibration` built from the
-        counts of the job's calibration circuits (IBM ``readout_calibration``).
+        ``{"qubits": [...], "counts": {"0": {...}, "1": {...}}, "job_id": ...}``:
+        the all-|0> and all-|1> circuits of IBM ``readout_calibration``, as
+        stored with the basis's counts; classical bit ``k`` reads ``qubits[k]``.
         """
 
         path = self.counts_path(basis)
@@ -339,6 +340,22 @@ class Run:
         data = (payload.get("metadata") or {}).get("readout_calibration")
         if not data:
             return None
+        return {
+            "qubits": [int(qubit) for qubit in data["qubits"]],
+            "counts": data["counts"],
+            "job_id": payload.get("job_id"),
+        }
+
+    def load_readout_calibration(self, basis: str) -> Any:
+        """Same-job readout calibration stored with a basis's counts, else ``None``.
+
+        Returns a :class:`.mitigation.ReadoutCalibration` built from the
+        counts of the job's calibration circuits (IBM ``readout_calibration``).
+        """
+
+        data = self.load_readout_calibration_counts(basis)
+        if data is None:
+            return None
         from .mitigation import ReadoutCalibration
 
         counts = data["counts"]
@@ -346,7 +363,7 @@ class Run:
             counts["0"],
             counts["1"],
             data["qubits"],
-            source=f"same-job calibration of the {check_basis(basis)} job {payload.get('job_id')}",
+            source=f"same-job calibration of the {check_basis(basis)} job {data['job_id']}",
         )
 
     def load_predictions(self) -> Any:
@@ -1060,7 +1077,12 @@ def analyse_run(
     ``tables["readout_calibration"]`` (per job and qubit, with the
     snapshot's values and drift z-scores), ``summary["readout_mitigation"]
     ["calibration"]`` and, when there is a snapshot, the snapshot-mitigated
-    energy in ``summary["readout_mitigation"]["snapshot"]``.
+    energy in ``summary["readout_mitigation"]["snapshot"]``. The calibration
+    counts also test the per-qubit readout model:
+    ``tables["readout_flip_correlations"]`` (per job, preparation and qubit
+    pair; :func:`.mitigation.calibration_flip_correlations`, Holm-adjusted
+    over the run) and ``summary["readout_mitigation"]["calibration"]
+    ["correlated_flips"]`` (pairs flagged at ``FLIP_CORRELATION_ALPHA``).
     """
 
     run = _as_run(run)
@@ -1125,6 +1147,9 @@ def analyse_run(
 
 #: String choices of ``analyse_run(readout=...)``.
 READOUT_CHOICES = ("auto", "calibration", "snapshot")
+
+#: Family-wise error rate at which ``analyse_run`` flags correlated calibration flips.
+FLIP_CORRELATION_ALPHA = 0.01
 
 
 def _readout_mitigation(
@@ -1192,6 +1217,13 @@ def _readout_mitigation(
         table = _calibration_table(calibrations, snapshot)
         result["tables"]["readout_calibration"] = table
         result["summary"]["calibration"] = _calibration_summary(table)
+        correlations = _flip_correlations(run, calibrations)
+        if isinstance(correlations, pd.DataFrame):
+            result["tables"]["readout_flip_correlations"] = correlations
+            correlated = _flip_correlation_summary(correlations)
+        else:
+            correlated = {"error": correlations}
+        result["summary"]["calibration"]["correlated_flips"] = correlated
         if snapshot is not None:
             result["summary"]["snapshot"] = _mitigated_comparison(
                 bundle, snapshot, circuits, available
@@ -1260,6 +1292,56 @@ def _calibration_table(calibrations: Mapping[str, Any], snapshot: Any) -> pd.Dat
                 ) / frame[f"{name}_stderr"]
         frames.append(frame)
     return pd.concat(frames, ignore_index=True)
+
+
+def _flip_correlations(run: Run, bases: Iterable[str]) -> pd.DataFrame | str:
+    """Flip-correlation tests of each job's calibration, Holm-adjusted over the run.
+
+    Returns the table, or the reason there is none (never fatal).
+    """
+
+    from .mitigation import calibration_flip_correlations, holm_adjusted
+
+    frames = []
+    try:
+        for basis in sorted(bases):
+            data = run.load_readout_calibration_counts(basis)
+            if data is None:
+                continue
+            counts = data["counts"]
+            frame = calibration_flip_correlations(counts["0"], counts["1"], data["qubits"])
+            frame.insert(0, "basis", basis)
+            frames.append(frame)
+    except (ValueError, KeyError, TypeError) as exc:
+        return f"{type(exc).__name__}: {exc}"
+    if not frames:
+        return "no readout-calibration counts stored"
+    table = pd.concat(frames, ignore_index=True)
+    table["p_value_holm"] = holm_adjusted(table["p_value"].to_numpy())
+    return table
+
+
+def _flip_correlation_summary(
+    table: pd.DataFrame, alpha: float = FLIP_CORRELATION_ALPHA, listed: int = 10
+) -> dict[str, Any]:
+    flagged = table[table["p_value_holm"] <= alpha].sort_values("p_value_holm", kind="stable")
+    return {
+        "tests": len(table),
+        "alpha": float(alpha),
+        "min_p_value_holm": None if table.empty else float(table["p_value_holm"].min()),
+        "flagged_count": len(flagged),
+        "flagged": [
+            {
+                "basis": str(row.basis),
+                "preparation": str(row.preparation),
+                "qubits": [int(row.qubit_a), int(row.qubit_b)],
+                "joint_flips": int(row.joint_flips),
+                "expected_joint_flips": float(row.expected_joint_flips),
+                "p_value_holm": float(row.p_value_holm),
+            }
+            for row in flagged.head(listed).itertuples(index=False)
+        ],
+    }
 
 
 def _calibration_summary(table: pd.DataFrame) -> dict[str, Any]:
@@ -1436,6 +1518,7 @@ def run_experiment_file(
 __all__ = [
     "BUNDLE_REBUILDERS",
     "CIRCUIT_STAGES",
+    "FLIP_CORRELATION_ALPHA",
     "JobRecord",
     "Run",
     "READOUT_CHOICES",

@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from scipy.stats import fisher_exact
 
 from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, planted
 from gauge_simulation.ancilla_resolved.backends import exact_probability_dict
@@ -30,9 +31,12 @@ from gauge_simulation.ancilla_resolved.executors.ibm import (
 )
 from gauge_simulation.ancilla_resolved.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
 from gauge_simulation.ancilla_resolved.mitigation import (
+    FLIP_CORRELATION_COLUMNS,
     ReadoutCalibration,
     ReadoutErrors,
     ReadoutMitigator,
+    calibration_flip_correlations,
+    holm_adjusted,
     measured_qubits,
 )
 from gauge_simulation.ancilla_resolved.runs import (
@@ -257,6 +261,68 @@ def test_calibration_uncertainty_matches_repeated_calibrations() -> None:
     assert abs(np.mean(energies) - exact_energy) < 4 * spread / sqrt(len(energies))
 
 
+def _calibration_counts(flips: np.ndarray, prepared: str) -> dict[str, int]:
+    """Qiskit-style counts (bit k = qubits[k], most significant first) of flip patterns."""
+
+    bits = flips if prepared == "0" else 1 - flips
+    keys, counts = np.unique(bits[:, ::-1].astype(np.int8), axis=0, return_counts=True)
+    return {"".join(map(str, key)): int(count) for key, count in zip(keys, counts)}
+
+
+def test_flip_correlations_are_exact_and_find_correlated_pairs() -> None:
+    zero = {"000": 900, "001": 30, "010": 20, "011": 25, "100": 15, "101": 4, "110": 3, "111": 3}
+    one = {"111": 950, "110": 20, "101": 15, "011": 10, "100": 2, "001": 1, "010": 1, "000": 1}
+    table = calibration_flip_correlations(zero, one, [10, 11, 12])
+    assert tuple(table.columns) == FLIP_CORRELATION_COLUMNS and len(table) == 6
+    first = table.iloc[0]  # all |0>, qubits 10 and 11 (bits 0 and 1)
+    assert (first.flips_a, first.flips_b, first.joint_flips) == (62, 51, 28)
+    assert first.expected_joint_flips == pytest.approx(62 * 51 / 1000)
+    for row in table.itertuples(index=False):
+        cells = [
+            [row.joint_flips, row.flips_a - row.joint_flips],
+            [row.flips_b - row.joint_flips, row.shots - row.flips_a - row.flips_b + row.joint_flips],
+        ]
+        exact = fisher_exact(cells, alternative="greater").pvalue
+        assert row.p_value == pytest.approx(exact, rel=1e-9)
+    assert np.allclose(table["p_value_holm"], holm_adjusted(table["p_value"]))
+    assert np.allclose(
+        holm_adjusted([0.01, 0.04, 0.03, np.nan, 0.5]),
+        [0.04, 0.09, 0.09, np.nan, 0.5],
+        equal_nan=True,
+    )
+    with pytest.raises(ValueError, match=r"\[0, 1\]"):
+        holm_adjusted([0.5, 1.5])
+    with pytest.raises(ValueError, match="one-dimensional"):
+        holm_adjusted([[0.1, 0.2]])
+
+    # Independent flips: nothing flagged; joint flips of one pair: only that pair.
+    rng = np.random.default_rng(11)
+    shots, qubits = 4000, 10
+    rates = {"0": rng.uniform(0.004, 0.02, qubits), "1": rng.uniform(0.01, 0.05, qubits)}
+    flips = {label: (rng.random((shots, qubits)) < rates[label]).astype(np.int8) for label in rates}
+    counts = {label: _calibration_counts(flips[label], label) for label in flips}
+    independent = calibration_flip_correlations(counts["0"], counts["1"], range(qubits))
+    assert len(independent) == 2 * 45 and independent["p_value_holm"].min() > 0.01
+    both = rng.random(shots) < 0.01  # joint flips in 1 % of the shots
+    flips["1"][both, 2] = flips["1"][both, 7] = 1
+    counts["1"] = _calibration_counts(flips["1"], "1")
+    correlated = calibration_flip_correlations(counts["0"], counts["1"], range(qubits))
+    flagged = correlated[correlated["p_value_holm"] <= 0.01]
+    assert [tuple(row) for row in flagged[["preparation", "qubit_a", "qubit_b"]].values] == [
+        ("1", 2, 7)
+    ]
+    assert flagged["phi"].iloc[0] > 0.1
+
+    # Edge cases: one qubit has no pairs; a qubit that never flips is never flagged.
+    assert calibration_flip_correlations({"0": 5}, {"1": 5}, [3]).empty
+    quiet = calibration_flip_correlations({"00": 90, "01": 10}, {"11": 100}, [0, 1])
+    assert (quiet["p_value"] == 1.0).all() and quiet["phi"].isna().all()
+    with pytest.raises(ValueError, match="distinct"):
+        calibration_flip_correlations({"00": 1}, {"11": 1}, [4, 4])
+    with pytest.raises(ValueError, match="no counts"):
+        calibration_flip_correlations({}, {"11": 1}, [4, 5])
+
+
 def test_calibration_circuits_measure_the_requested_device_qubits() -> None:
     zero, one = readout_calibration_circuits(3)
     assert [register.name for register in zero.cregs] == [CALIBRATION_REGISTER]
@@ -354,6 +420,14 @@ def test_same_job_calibration_runs_is_stored_and_drives_the_analysis(tmp_path) -
     assert set(table["basis"]) == set(BASES) and "drift_z_p0_given_1" in table
     assert (tmp_path / "calibrated" / "analysis" / "readout_calibration.csv").exists()
     assert "calibration_stderr" in result["tables"]["readout_mitigated_comparison"]
+    # The emulator's readout errors are independent per qubit: no pair is flagged.
+    correlations = result["tables"]["readout_flip_correlations"]
+    widths = [len(run.load_readout_calibration(basis).qubits) for basis in BASES]
+    assert len(correlations) == sum(m * (m - 1) for m in widths)  # 2 preparations x pairs
+    correlated = mitigation["calibration"]["correlated_flips"]
+    assert correlated["tests"] == len(correlations) and correlated["flagged"] == []
+    assert correlated["min_p_value_holm"] > correlated["alpha"] == 0.01
+    assert (tmp_path / "calibrated" / "analysis" / "readout_flip_correlations.csv").exists()
 
     # Errors that drifted since the snapshot (here: a third of the true ones) bias the
     # energy; the same-job calibration does not.

@@ -385,6 +385,46 @@ $\operatorname{Var}\hat\lambda/\lambda^2\approx10^{-5}$ at $N=4000$.
 
 At these shot counts the calibration adds a few per cent to the energy's error.
 
+### Testing the per-qubit readout model
+
+Mitigation assumes that readout flips are independent between qubits, with fixed rates (a
+product of per-qubit confusion matrices). The calibration circuits test this. In each of
+them, let $F_{s,q}=1$ when shot $s$ reads qubit $q$ wrong. For a pair $(a,b)$ with $k_a$
+and $k_b$ flips and $J_{ab}=\sum_sF_{s,a}F_{s,b}$ joint flips in $N$ shots, independence
+makes $J_{ab}$ hypergeometric given the margins,
+
+$$
+P(J_{ab}=j\mid k_a,k_b)=\binom{k_a}{j}\binom{N-k_a}{k_b-j}\Big/\binom{N}{k_b},
+$$
+
+so $p_{ab}=P(J_{ab}\ge j_{\text{obs}}\mid k_a,k_b)$ (the one-sided Fisher exact test) needs
+no large-$N$ approximation; at these error rates $k_ak_b/N$ is often below 1. Holm's
+adjustment over all pairs, both preparations and all jobs of a run bounds the family-wise
+error rate, and `analyse_run` flags pairs with adjusted $p\le0.01$
+(`readout_flip_correlations.csv`; `correlated_flips` in the summary). A positive result
+means correlated readout errors (crosstalk, leakage, bursts) or rates that change between
+shots. Errors that depend on a neighbour's state are not tested, because both circuits
+prepare every qubit alike; that would need mixed preparations.
+
+Why it matters: if a common event flips both bits with probability $\varepsilon$ on top
+of independent flips, the product of the two bits is unchanged by it, but the per-qubit
+correction counts it in both rates, so the mitigated two-bit mean is too large by the
+factor $(1-2\varepsilon)^{-2}\approx1+4\varepsilon$ for symmetric errors (1.2 % at
+$\varepsilon=0.003$), and by $\approx4\varepsilon\,y_ay_b$ to leading order for asymmetric
+ones.
+
+**Checks** (`tests/test_readout_calibration.py`; `python scripts/readout_model_check.py`):
+the $p$-values equal `scipy.stats.fisher_exact(..., alternative="greater")`. Simulated
+calibrations at the pilot's size (18 qubits, 3 jobs, 4000 shots, 918 tests per run;
+$P(1|0)$ 0.4–2 %, $P(0|1)$ 1–5 %), 300 runs with independent flips: family-wise
+false-positive rate 0.003 at $\alpha=0.01$ and 0.013 at $\alpha=0.05$ (exact discrete tests
+are conservative). One pair read wrong together in a fraction $\varepsilon$ of the
+all-$|1\rangle$ shots of every job, 100 runs per value: flagged in 10 %, 55 %, 91 % and
+100 % of the runs at $\varepsilon=0.001$, $0.002$, $0.003$ and $0.005$, almost always that
+pair alone. The test therefore catches joint-flip rates from about 0.3 %, where two-bit
+means are biased by about 1 %. Nothing is flagged on the emulator test run or on the
+FakeFez-model control run (612 tests, smallest unadjusted $p=0.0036$).
+
 ## 7. Validation
 
 | check | result |
