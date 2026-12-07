@@ -67,6 +67,8 @@ _LOCK_MESSAGE = (
 EMULATOR_PREFIX = "emulator:"
 # Idle-time placement of ``"emulator:<device>:<scheduling>"`` names; the first is the default.
 EMULATOR_SCHEDULING = ("alap", "asap")
+#: Default wait (seconds) of :meth:`IBMRuntimeExecutor.server_dry_run` for its job.
+SERVER_DRY_RUN_TIMEOUT = 600.0
 
 #: Classical register of the readout-calibration circuits.
 CALIBRATION_REGISTER = "readout_cal"
@@ -881,7 +883,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "seed_transpiler": self.seed_transpiler,
                 "bundle_kind": getattr(bundle, "kind", "generic"),
                 "layout_backend": getattr(bundle, "layout_backend", None),
-                "local_backend": _is_local_backend(backend),
+                "local_backend": is_local_backend(backend),
                 "qpu_time_estimate": qpu_time_estimate(compiled, backend, self.shots),
                 **extra,
             },
@@ -990,6 +992,110 @@ class IBMRuntimeExecutor(BackendExecutor):
             metadata=job_metadata,
         )
 
+    # --------------------------------------------------------- server dry run
+    def server_dry_run(
+        self,
+        bundle: CircuitBundle,
+        plan: CompiledPlan,
+        *,
+        timeout: float | None = SERVER_DRY_RUN_TIMEOUT,
+    ) -> dict[str, Any]:
+        """Check a compiled plan on IBM's servers without QPU time (Runtime ``dry_run``).
+
+        Sends exactly the pubs of :meth:`submit_plan` (the experiment circuit,
+        then any readout-calibration circuits) with ``SamplerV2.run(...,
+        dry_run=True)`` (qiskit-ibm-runtime 0.52 or later). IBM runs them on
+        the device's ``mock_`` counterpart: the job is validated server-side
+        and its QPU time is estimated, and the results are random mock data.
+        They are decoded once, to check that this package reads the server's
+        result format, and never stored. The job lives on IBM Quantum (no QPU
+        time), so a device backend and the saved profile are needed; local and
+        fake backends are refused, because Runtime ignores the flag there.
+        IBM notes that access to the dry run may be restricted, so errors are
+        reported, not raised. ``timeout`` bounds the wait for the job in
+        seconds (``None``: no limit; ``0``: return after submitting).
+
+        Returns ``basis``, ``backend``, ``pubs``, ``shots``, ``job_id``,
+        ``status``, ``quantum_seconds_estimate`` (IBM's),
+        ``local_estimate_seconds`` (this package's rough estimate of the same
+        pubs), ``decoded``, ``note`` and, when something failed, ``error``.
+        """
+
+        if timeout is not None and not float(timeout) >= 0:
+            raise ValueError("timeout must be None or a non-negative number of seconds.")
+        if self.swap_free_required(bundle) and plan.problems:
+            raise ValueError(
+                "Refusing a dry run of a plan with layout problems: " + "; ".join(plan.problems)
+            )
+        backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
+        name = backend_name(backend)
+        if is_local_backend(backend):
+            raise ValueError(
+                f"Server dry runs need an IBM device backend; {name!r} runs locally, where "
+                "Runtime ignores dry_run. Name the device (e.g. 'ibm_fez') with a saved profile."
+            )
+        calibration = (
+            plan.metadata.get("readout_calibration") if plan.calibration_circuits else None
+        )
+        pubs = [plan.transpiled_circuit, *plan.calibration_circuits]
+        local = (plan.metadata.get("qpu_time_estimate") or {}).get("seconds")
+        if local is not None and calibration is not None:
+            extra = calibration.get("qpu_time_estimate_seconds")
+            local = None if extra is None else float(local) + float(extra)
+        report: dict[str, Any] = {
+            "basis": plan.basis,
+            "backend": name,
+            "pubs": len(pubs),
+            "shots": self.shots,
+            "job_id": None,
+            "status": None,
+            "quantum_seconds_estimate": None,
+            "local_estimate_seconds": None if local is None else round(float(local), 3),
+            "decoded": False,
+            "note": "dry run on the device's mock counterpart: no QPU time, random mock data",
+        }
+        sampler = self._make_sampler(backend, basis=plan.basis)
+        try:
+            job = sampler.run(pubs, shots=self.shots, dry_run=True)
+        except Exception as exc:  # noqa: BLE001 - access limits and validation errors are results
+            report["error"] = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, TypeError) and "dry_run" in str(exc):
+                report["error"] += " (SamplerV2 dry runs need qiskit-ibm-runtime 0.52 or later)"
+            return report
+        report["job_id"] = raw_job_id(job)
+        if timeout is None or timeout > 0:
+            try:
+                results = job.result(timeout=timeout)
+                execution = execution_from_sampler_result(
+                    results[0],
+                    bundle=bundle,
+                    basis=plan.basis,
+                    measured=plan.measured_circuit,
+                    compiled=plan.transpiled_circuit,
+                    backend_name=name,
+                    job_id=report["job_id"],
+                )
+                if calibration is not None:
+                    readout_calibration_payload(results, calibration)
+                report["decoded"] = execution.shots == self.shots
+                if not report["decoded"]:
+                    report["error"] = (
+                        f"The result decoded to {execution.shots} shots; {self.shots} were sent."
+                    )
+            except Exception as exc:  # noqa: BLE001 - reported with the job id for a later look
+                report["error"] = f"{type(exc).__name__}: {exc}"
+        try:
+            report["status"] = job_status_name(job)
+        except Exception:  # noqa: BLE001 - status needs the network
+            report["status"] = None
+        try:
+            estimate = job.usage_estimation
+        except Exception:  # noqa: BLE001 - the estimate may not exist yet
+            estimate = None
+        if isinstance(estimate, Mapping):
+            report["quantum_seconds_estimate"] = _json_number(estimate.get("quantum_seconds"))
+        return report
+
     # -------------------------------------------------------------- retrieval
     def retrieve_job(self, job_id: str):
         """Fetch a previously submitted Runtime job by id (``service.job``)."""
@@ -1061,7 +1167,7 @@ def qpu_time_estimate(
     }
 
 
-def _is_local_backend(backend: Any) -> bool:
+def is_local_backend(backend: Any) -> bool:
     """True for fake/simulator backends that never reach a real QPU."""
 
     module = type(backend).__module__
@@ -1104,6 +1210,7 @@ __all__ = [
     "EMULATOR_PREFIX",
     "EMULATOR_SCHEDULING",
     "FAKE_BACKENDS",
+    "SERVER_DRY_RUN_TIMEOUT",
     "IBMRuntimeExecutor",
     "calibration_snapshot",
     "check_faulty_components",
@@ -1111,6 +1218,7 @@ __all__ = [
     "coupling_edges",
     "execution_from_sampler_result",
     "fake_backend",
+    "is_local_backend",
     "measured_device_qubits",
     "parse_emulator_name",
     "qpu_time_estimate",

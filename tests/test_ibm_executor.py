@@ -9,7 +9,7 @@ exact conversions are tested on synthetic SamplerV2 results.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from types import SimpleNamespace
 from unittest import mock
@@ -378,6 +378,183 @@ def test_calibration_snapshot_on_fake_fez() -> None:
     assert pairs == {(2, 3), (3, 4), (3, 16), (16, 23)}
     assert all(0 < row["error"] < 0.5 for row in snapshot["two_qubit_gates"])
     assert snapshot["properties_timestamp"].startswith("20")
+
+
+class _StubIBMDevice:
+    """Stands in for an IBM device backend (``is_local_backend`` is False for it)."""
+
+    name = "ibm_stub"
+
+
+_StubIBMDevice.__module__ = "qiskit_ibm_runtime.ibm_backend"
+
+
+def _mock_pub_result(circuit: QuantumCircuit, shots: int, rng) -> SamplerPubResult:
+    """Random bits for every classical register of ``circuit``, like IBM's mock results."""
+
+    registers = {
+        register.name: _bit_array(
+            ["".join(rng.choice(("0", "1"), size=register.size)) for _ in range(shots)]
+        )
+        for register in circuit.cregs
+    }
+    return SamplerPubResult(DataBin(**registers), metadata={"shots": shots})
+
+
+def _stub_sampler_class(
+    calls: list, *, run_error=None, dry_run_kwarg=True, drop_register=None, result_shots=None
+):
+    """A SamplerV2 stand-in recording ``run`` calls; its jobs return random results."""
+
+    rng = np.random.default_rng(5)
+
+    class StubJob:
+        def __init__(self, pubs, shots):
+            self._pubs, self._shots = pubs, shots
+
+        def job_id(self):
+            return "dry-run-1"
+
+        def status(self):
+            return "DONE"
+
+        def result(self, timeout=None):
+            calls.append(("result", timeout))
+            shots = self._shots if result_shots is None else result_shots
+            results = [_mock_pub_result(pub, shots, rng) for pub in self._pubs]
+            if drop_register is not None:  # a result format this package cannot read
+                data = {k: v for k, v in results[0].data.items() if k != drop_register}
+                results[0] = SamplerPubResult(DataBin(**data))
+            return results
+
+        @property
+        def usage_estimation(self):
+            if drop_register is not None:
+                raise RuntimeError("no estimate yet")
+            return {"quantum_seconds": 3.5}
+
+    class StubSampler:
+        def __init__(self, mode=None, options=None):
+            assert isinstance(mode, _StubIBMDevice) and options is None
+
+        def _run(self, pubs, shots, dry_run):
+            calls.append(("run", len(pubs), shots, dry_run))
+            if run_error is not None:
+                raise run_error
+            return StubJob(pubs, shots)
+
+        if dry_run_kwarg:
+
+            def run(self, pubs, *, shots=None, dry_run=False):
+                return self._run(pubs, shots, dry_run)
+
+        else:  # qiskit-ibm-runtime before 0.52
+
+            def run(self, pubs, *, shots=None):
+                return self._run(pubs, shots, None)
+
+    return StubSampler
+
+
+def _device_plan(executor: IBMRuntimeExecutor, bundle, basis: str = "z"):
+    """Compile on FakeFez, then pretend the plan targets an IBM device."""
+
+    plan = executor.compile(bundle, basis)
+    return replace(plan, backend=_StubIBMDevice())
+
+
+def test_server_dry_run_sends_the_submission_pubs_with_dry_run_and_reports() -> None:
+    bundle = _heavy_hex_like(FEZ_NATIVE_LAYOUT)
+    executor = IBMRuntimeExecutor(
+        backend="fake_fez", shots=64, optimization_level=1, readout_calibration=True
+    )
+    plan = _device_plan(executor, bundle)
+    assert plan.problems == () and len(plan.calibration_circuits) == 2
+    calls: list = []
+    stub = (None, _stub_sampler_class(calls), None)
+    with mock.patch.object(executor, "_runtime_classes", return_value=stub):
+        report = executor.server_dry_run(bundle, plan)
+    assert executor.hardware_submission_enabled is False  # the lock does not apply
+    assert calls == [("run", 3, 64, True), ("result", 600.0)]
+    local = (
+        plan.metadata["qpu_time_estimate"]["seconds"]
+        + plan.metadata["readout_calibration"]["qpu_time_estimate_seconds"]
+    )
+    assert report == {
+        "basis": "z",
+        "backend": "ibm_stub",
+        "pubs": 3,
+        "shots": 64,
+        "job_id": "dry-run-1",
+        "status": "DONE",
+        "quantum_seconds_estimate": 3.5,
+        "local_estimate_seconds": round(local, 3),
+        "decoded": True,
+        "note": report["note"],
+    }
+    assert "no QPU time" in report["note"]
+    json.dumps(report)
+
+    calls.clear()  # timeout 0: submit and return; the job keeps running on IBM's side
+    with mock.patch.object(executor, "_runtime_classes", return_value=stub):
+        report = executor.server_dry_run(bundle, plan, timeout=0)
+    assert calls == [("run", 3, 64, True)]
+    assert report["job_id"] == "dry-run-1" and report["decoded"] is False
+    assert "error" not in report
+
+
+def test_server_dry_run_reports_failures_instead_of_raising() -> None:
+    bundle = _basis_bundle()
+    executor = IBMRuntimeExecutor(backend="fake_fez", shots=32, optimization_level=1)
+    plan = _device_plan(executor, bundle)
+    assert plan.calibration_circuits == ()
+
+    def dry_run(**stub_options):
+        calls: list = []
+        sampler = _stub_sampler_class(calls, **stub_options)
+        with mock.patch.object(executor, "_runtime_classes", return_value=(None, sampler, None)):
+            return executor.server_dry_run(bundle, plan, timeout=None), calls
+
+    report, calls = dry_run()
+    assert calls == [("run", 1, 32, True), ("result", None)]
+    assert report["decoded"] is True and report["pubs"] == 1 and "error" not in report
+
+    report, _ = dry_run(result_shots=31)  # a short result is flagged, not trusted
+    assert report["decoded"] is False
+    assert report["error"] == "The result decoded to 31 shots; 32 were sent."
+
+    report, _ = dry_run(run_error=RuntimeError("dry runs are not enabled for this instance"))
+    assert report["error"] == "RuntimeError: dry runs are not enabled for this instance"
+    assert report["job_id"] is None and report["status"] is None and not report["decoded"]
+
+    report, calls = dry_run(dry_run_kwarg=False)
+    assert report["error"].startswith("TypeError:") and calls == []
+    assert "unexpected keyword argument 'dry_run'" in report["error"]
+    assert report["error"].endswith("need qiskit-ibm-runtime 0.52 or later)")
+
+    register = plan.measured_circuit.cregs[0].name
+    report, _ = dry_run(drop_register=register)
+    assert report["job_id"] == "dry-run-1" and report["status"] == "DONE"
+    assert "lacks classical register" in report["error"] and not report["decoded"]
+    assert report["quantum_seconds_estimate"] is None
+
+
+def test_server_dry_run_refuses_local_backends_and_bad_plans() -> None:
+    bundle = _heavy_hex_like(FEZ_NATIVE_LAYOUT)
+    executor = IBMRuntimeExecutor(backend="fake_fez", optimization_level=1)
+    local_plan = executor.compile(bundle, "z")
+    refuse = AssertionError("a refused dry run must not build a sampler")
+    with mock.patch.object(executor, "_runtime_classes", side_effect=refuse):
+        with pytest.raises(ValueError, match="need an IBM device backend; 'fake_fez'"):
+            executor.server_dry_run(bundle, local_plan)
+        device_plan = replace(local_plan, backend=_StubIBMDevice())
+        with pytest.raises(ValueError, match="layout problems: routing inserted"):
+            executor.server_dry_run(
+                bundle, replace(device_plan, problems=("routing inserted 1 SWAP",))
+            )
+        for timeout in (-1.0, float("nan")):
+            with pytest.raises(ValueError, match="non-negative"):
+                executor.server_dry_run(bundle, device_plan, timeout=timeout)
 
 
 # Fast end-to-end runs use FakeGuadalupe (16 qubits, readout errors <= 2%): building

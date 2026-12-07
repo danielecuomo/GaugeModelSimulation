@@ -350,11 +350,15 @@ def _qpu_seconds(plans) -> float | None:
 def _command_heavy_hex(args) -> int:
     """Embed, build and compile a heavy-hex patch; save or submit only on request."""
 
-    from .executors.ibm import IBMRuntimeExecutor
+    from .executors.ibm import IBMRuntimeExecutor, is_local_backend
     from .heavy_hex import faulty_components
     from .runs import analyse_run, create_run, fetch_results, submit_run
     from .workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
 
+    if args.server_dry_run and args.submit:
+        raise ValueError("Choose --server-dry-run (no QPU time) or --submit, not both.")
+    if not args.server_dry_run_timeout >= 0:
+        raise ValueError("--server-dry-run-timeout must be zero or a positive number of seconds.")
     executor = IBMRuntimeExecutor(
         backend=args.backend,
         shots=args.shots,
@@ -366,6 +370,11 @@ def _command_heavy_hex(args) -> int:
         readout_calibration=args.readout_calibration,
     )
     backend = executor.resolve_backend()  # device names need the saved profile
+    if args.server_dry_run and is_local_backend(backend):
+        raise ValueError(
+            f"--server-dry-run needs an IBM device backend; {args.backend!r} runs locally, "
+            "where Runtime ignores dry_run. Name the device (e.g. ibm_fez) with --profile."
+        )
     faulty_qubits, faulty_couplers = faulty_components(backend)
     embedding, spec = heavy_hex_patch(
         backend,
@@ -410,6 +419,18 @@ def _command_heavy_hex(args) -> int:
         "plans": {basis: plan.to_dict() for basis, plan in plans.items()},
         "predictions": predictions,
     }
+    server_failed = False
+    if args.server_dry_run:
+        checks = {
+            basis: executor.server_dry_run(bundle, plan, timeout=args.server_dry_run_timeout)
+            for basis, plan in plans.items()
+        }
+        estimates = [check["quantum_seconds_estimate"] for check in checks.values()]
+        report["server_dry_run"] = checks
+        report["server_quantum_seconds_estimate"] = (
+            None if any(value is None for value in estimates) else round(sum(estimates), 3)
+        )
+        server_failed = any("error" in check for check in checks.values())
     if args.save or args.submit:
         run = create_run(
             bundle,
@@ -431,7 +452,7 @@ def _command_heavy_hex(args) -> int:
             else:
                 report["next_step"] = f"gauge-ite jobs fetch {run.path}"
     _print_json(report)
-    return 0
+    return 1 if server_failed else 0  # a failed server check exits 1 after the full report
 
 
 _LOCAL_RUN_MESSAGE = (
@@ -684,6 +705,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--submit",
         action="store_true",
         help="Submit (implies --save). Real devices: only after the explicit go-ahead.",
+    )
+    heavy.add_argument(
+        "--server-dry-run",
+        action="store_true",
+        help=(
+            "Device backends only: send each basis's job to IBM with dry_run=True, so IBM "
+            "validates it on the device's mock counterpart and estimates its QPU time; no QPU "
+            "time is used and the mock results are not stored. Creates jobs on IBM Quantum. "
+            "Exits with status 1 if any basis reports an error."
+        ),
+    )
+    heavy.add_argument(
+        "--server-dry-run-timeout",
+        type=float,
+        default=600.0,
+        help="Seconds to wait for each dry-run job (0: do not wait). Default 600.",
     )
     heavy.set_defaults(func=_command_heavy_hex)
 

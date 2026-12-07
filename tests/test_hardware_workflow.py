@@ -116,6 +116,54 @@ def test_heavy_hex_inputs_and_device_backends_are_checked(capsys) -> None:
         IBMRuntimeExecutor(backend="auto").resolve_backend()
 
 
+def test_heavy_hex_server_dry_run_needs_a_device_and_sums_estimates(capsys) -> None:
+    base = ["heavy-hex", "--spins", "6", "--bases", "z,x", "--server-dry-run"]
+    for extra, message in (
+        ([], "needs an IBM device backend; 'fake_fez' runs locally"),
+        (["--backend", "emulator:fake_fez"], "'emulator:fake_fez' runs locally"),
+        (["--submit"], "--server-dry-run (no QPU time) or --submit, not both"),
+        (["--server-dry-run-timeout", "-1"], "--server-dry-run-timeout must be zero or"),
+    ):
+        with pytest.raises(SystemExit):
+            main([*base, *extra])
+        assert message in capsys.readouterr().err
+
+    estimates: dict[str, float | None] = {"z": 1.25, "x": 2.5}
+
+    def dry_run(bundle, plan, *, timeout):
+        assert bundle.kind == "heavy_hex" and timeout == 30.0
+        return {"basis": plan.basis, "quantum_seconds_estimate": estimates[plan.basis]}
+
+    # As if fake_fez were a device: the per-basis checks are stubbed, nothing reaches IBM.
+    with (
+        mock.patch(
+            "gauge_simulation.ancilla_resolved.executors.ibm.is_local_backend",
+            return_value=False,
+        ),
+        mock.patch.object(IBMRuntimeExecutor, "server_dry_run", side_effect=dry_run) as check,
+    ):
+        report = _cli_json([*base, "--server-dry-run-timeout", "30"], capsys)
+        assert check.call_count == 2
+        assert report["server_dry_run"] == {
+            "z": {"basis": "z", "quantum_seconds_estimate": 1.25},
+            "x": {"basis": "x", "quantum_seconds_estimate": 2.5},
+        }
+        assert report["server_quantum_seconds_estimate"] == 3.75
+        assert report["dry_run"] is True and report["submitted"] is False
+        assert "run_dir" not in report
+        estimates["x"] = None  # one estimate missing: no total
+        report = _cli_json([*base, "--server-dry-run-timeout", "30"], capsys)
+        assert report["server_quantum_seconds_estimate"] is None
+        check.side_effect = lambda bundle, plan, *, timeout: {
+            "quantum_seconds_estimate": None,
+            **({"error": "QiskitBackendNotFoundError: no mock_fez"} if plan.basis == "x" else {}),
+        }
+        assert main([*base, "--server-dry-run-timeout", "30"]) == 1  # full report, then status 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["server_dry_run"]["x"]["error"].startswith("QiskitBackendNotFoundError")
+        assert "error" not in report["server_dry_run"]["z"]
+
+
 def test_heavy_hex_save_rebuild_and_local_submission(tmp_path, capsys) -> None:
     common = ["heavy-hex", "--spins", "6", "--bases", "z,x", "--output-root", str(tmp_path)]
     report = _cli_json([*common, "--save", "--run-name", "dry"], capsys)

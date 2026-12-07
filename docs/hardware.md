@@ -17,6 +17,10 @@ the planted model, Aer) until you pass `--submit`.
   credentials (`token`, `api_key`, `password`, `secret`, ...).
 - Always look at a dry run first. Dry runs compile offline and print what
   would be submitted.
+- `--server-dry-run` (step 4) is the only option that sends jobs to IBM
+  without `--submit`. They run on a mock device and use no QPU time, but they
+  are created under the profile's instance; agree on it with the project
+  owner like a submission.
 
 ## IBM heavy-hex runbook
 
@@ -104,6 +108,32 @@ the planted model, Aer) until you pass `--submit`.
    gauge-ite heavy-hex --backend ibm_fez --profile lab --spins 14 --beta 1.0 \
        --save --output-root runs --run-name fez-hh14-beta1
    ```
+
+   **Optional server-side check (no QPU time).** `--server-dry-run` sends
+   each basis's job, with exactly the circuits `--submit` would send
+   (experiment circuit, then any calibration circuits), with Runtime's
+   `dry_run=True` (qiskit-ibm-runtime 0.52 or later). IBM runs it on the
+   device's mock counterpart (`ibm_fez` becomes `mock_fez`): the job is
+   validated on IBM's side and its QPU time estimated. The results are random
+   mock data; they are decoded once, to check that this package reads IBM's
+   result format, and never stored.
+
+   ```bash
+   gauge-ite heavy-hex --backend ibm_fez --profile lab --spins 14 --beta 1.0 \
+       --readout-calibration --server-dry-run
+   ```
+
+   The report gains `server_dry_run.<basis>` (`job_id`, `status`, `decoded`,
+   IBM's `quantum_seconds_estimate` next to this package's
+   `local_estimate_seconds`, and `error` if something failed) and the total
+   `server_quantum_seconds_estimate` (null if any basis has no estimate).
+   Failures are reported, not raised (IBM notes that access to dry runs may
+   be restricted); the command then exits with status 1 after printing the
+   full report. Each basis waits up to `--server-dry-run-timeout` seconds
+   (default 600; 0 returns right after sending, and the job id can be looked
+   up later). Fake and `emulator:` backends are refused, because Runtime's
+   local mode ignores `dry_run`; `--submit` cannot be combined with it. In
+   Python: `IBMRuntimeExecutor(...).server_dry_run(bundle, plan)`.
 
 5. **Submit only after the explicit go-ahead.** Add `--submit` to the same
    command; it implies `--save`. The executor recompiles nothing: it submits
@@ -359,6 +389,8 @@ keys.
     per job at 4000 shots. With it the pilot is about 54 s plus overhead, and
     the static control about 6 s. The plan field is
     `metadata.readout_calibration.qpu_time_estimate_seconds`.
+  - `--server-dry-run` (step 4) adds IBM's own estimate for each job
+    (`quantum_seconds_estimate`), next to this one, without using QPU time.
   - After `jobs fetch`, the manifest records the charged `usage_seconds` per job.
 - **IonQ.** Cost depends on shots, gate counts and the backend. The dry run
   reports `two_qubit_gates_per_instance`, `num_instances` and `num_jobs` (2x2:
