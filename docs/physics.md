@@ -207,15 +207,59 @@ is the maximally mixed input for any noise, by linearity. `measure_plus`
 realises that mixture shot by shot, up to errors of the scratch measurement
 itself; a set of random basis instances realises it as an average over
 instances. On the FakeFez noise model (6-spin patch, $\beta=1$, 20000 shots
-per basis) six inputs give energies from $-4.432$ to $-4.467$, $\pm0.018$
-each, with $\chi^2=2.26$ on 5 degrees of freedom. That model applies $T_1$
+per basis) six runs (`measure_plus`, `zero`, and basis inputs 111111 twice,
+100001, 100101) give energies from $-4.432$ to $-4.467$, $\pm0.018$ each,
+with $\chi^2=2.26$ on 5 degrees of freedom. That model applies $T_1$
 only to gate and measurement operands, never to idle qubits, and makes readout
 symmetric: on qubit 21 the snapshot lists $P(0|1)=1.3\%$ and $P(1|0)=0.05\%$,
 the model uses $0.68\%$ both ways. The comparison has to be repeated on the
 device: `experiments/pilot_heavy_hex_fez_static_control.json` is the
 static-input control for the `measure_plus` pilot.
 
-## 6. Validation
+## 6. Readout-error mitigation
+
+`mitigation.py`. Every classical bit has an independent assignment error set by the
+device qubit $q$ it was read from: $e^0_q=P(1|0)$ (IBM `prob_meas1_prep0`) and
+$e^1_q=P(0|1)$ (`prob_meas0_prep1`). For a sign $y=1-2\,\mathrm{bit}$,
+
+$$
+\mathbb E[\tilde y\,|\,y]=\alpha_q+\lambda_q y,\qquad
+\lambda_q=1-e^0_q-e^1_q,\qquad \alpha_q=e^1_q-e^0_q ,
+$$
+
+so $\hat y=(\tilde y-\alpha_q)/\lambda_q$ has $\mathbb E[\hat y\,|\,y]=y$. Given the true
+outcomes the errors of distinct bits are independent, hence
+$\mathbb E\big[\prod_{i\in S}\hat y_i\big]=\mathbb E\big[\prod_{i\in S}y_i\big]$ for every set
+$S$ of distinct bits. All one-step estimators are of this form:
+
+- per-term correlators $\hat s_b\hat z_u\hat z_v$ and $\hat s_v\hat x_v$ (3 and 2 bits);
+- the direct energy, a sum of them with coefficients $\gamma_b\sigma_b$ and $\eta_v$;
+- cycle fluxes $\prod_{b\in C}\sigma_b\hat s_b$;
+- class probabilities. With basis cycles $C_1,\dots,C_r$ and class bits $x\in\{0,1\}^r$,
+  $P(x)=2^{-r}\sum_{A}(-1)^{|A\cap x|}\,\mathbb E\big[\prod_{k\in A}F_k\big]$, and
+  $\prod_{k\in A}F_k=\prod_{b\in\triangle_{k\in A}C_k}\sigma_b s_b$ because $s_b^2=1$:
+  a product over the symmetric difference, i.e. over distinct bits.
+
+Every shot gives one mitigated value, so standard errors are sample standard errors. The
+variance of a $k$-bit product grows by roughly $\prod_i\lambda_i^{-2}$ (a few per cent per
+bit at IBM readout errors). Mitigated class probabilities are unbiased but can be slightly
+negative.
+
+Bits measured several times keep the last measurement (the `measure_plus` scratch
+measurements are overwritten by the record), and the device qubit of each bit comes from the
+executed (transpiled) circuit. Not modelled: crosstalk, readout errors that depend on
+earlier measurements, and measurements that disturb the state differently from what they
+report. With symmetric errors ($\alpha_q=0$) mitigation only rescales each term by
+$\prod_i\lambda_i^{-1}$; with asymmetric errors it also removes input-dependent offsets,
+which is what the static-input control needs (section 5).
+
+**Checks.** Readout channel applied analytically to the exact output law of the static
+6-spin heavy-hex patch and of a generic 4-cycle: mitigated correlators, fluxes, energy and
+class probabilities equal the planted values to $10^{-9}$ (raw ones are off by
+$>10^{-2}$). Aer with readout-only noise, 20000 shots: raw energy $>8\sigma$ off, mitigated
+within $4.5\sigma$ (`tests/test_mitigation.py`).
+
+## 7. Validation
 
 | check | result |
 |---|---|
@@ -266,7 +310,9 @@ $|z|=1.85$).
 
 **Noisy rehearsal.** `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb` runs
 the same patches with the FakeFez noise model (reference execution: 2000 shots
-per basis). The noise biases the energy towards zero: $-4.39\pm0.06$ against
-$-4.852$ for 6 spins at $\beta=1$, and $-10.82\pm0.09$ against $-11.908$ for
-14 spins. The per-term correlators of the 6-spin patch keep 72–96 % of their
-ideal values. The 14-spin mean flux drops from $0.0795$ to $0.004$.
+per basis). The noise biases the energy towards zero: $-4.35\pm0.06$ against
+$-4.852$ for 6 spins at $\beta=1$, and $-10.86\pm0.09$ against $-11.908$ for
+14 spins. The per-term correlators of the 6-spin patch keep 74–100 % of their
+ideal values. The 14-spin mean flux drops from $0.0795$ to $0.029$. Readout
+mitigation (section 6) gives $-4.66\pm0.06$ and $-11.50\pm0.10$; the
+remaining 3–4 % is gate noise.

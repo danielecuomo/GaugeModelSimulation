@@ -107,6 +107,23 @@ the planted model, Aer) until you pass `--submit`.
    existed only in the submitting session, so `jobs fetch` explains that and
    exits with status 1.
 
+7. **Readout-error mitigation** is part of `jobs analyse` / `analyse_run`
+   whenever the manifest has a calibration snapshot (every IBM run created
+   with the default `include_calibration=True`). It writes
+   `analysis/readout_mitigated_comparison.csv` (raw and mitigated estimates
+   next to the planted values), `readout_mitigated_classes.csv` with ancilla
+   counts, and `summary.json["readout_mitigation"]`; the raw tables are
+   unchanged. For a device it uses the snapshot's asymmetric `prob_meas1_prep0`
+   and `prob_meas0_prep1`; for fake and Aer backends the symmetric
+   `readout_error`, which is what their local noise models apply. The method
+   and its limits are in `docs/physics.md`, section 6. To use other numbers:
+
+   ```python
+   from gauge_simulation.ancilla_resolved import ReadoutErrors, ReadoutMitigator
+   readout = ReadoutErrors.from_backend(backend, qubits)   # or from_dict / from_noise_model
+   analyse_run(run_dir, readout=readout)                    # readout=None turns it off
+   ```
+
 The same steps are available in Python:
 
 ```python
@@ -269,7 +286,7 @@ QPY file per basis.
 | `model` | lattice (description, label, edges), `gamma`, `eta`, compiled bond signs, `spec` |
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit) |
-| `calibration` | IBM calibration snapshot of the used qubits, at creation |
+| `calibration` | IBM calibration snapshot of the used qubits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
 | `jobs` | per basis: `job_ids`, `status`, `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors) |
 | `notes` | free text |
