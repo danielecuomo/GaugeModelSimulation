@@ -319,10 +319,21 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
     duration of every two-qubit gate on coupling edges among those qubits,
     and the properties timestamp if the backend exposes one.  Values are
     read from the backend ``Target`` (works for fake backends offline).
+    Where ``backend.properties()`` publishes them, each qubit row also has
+    the asymmetric assignment errors ``prob_meas1_prep0`` = P(1|0) and
+    ``prob_meas0_prep1`` = P(0|1), used by readout-error mitigation
+    (:mod:`gauge_simulation.ancilla_resolved.mitigation`).
     """
 
     qubits = sorted({int(qubit) for qubit in physical_qubits})
     target = getattr(backend, "target", None)
+    device_properties = None
+    properties_method = getattr(backend, "properties", None)
+    if callable(properties_method):
+        try:
+            device_properties = properties_method()
+        except Exception:  # noqa: BLE001 - optional, provider dependent
+            device_properties = None
     snapshot: dict[str, object] = {
         "backend": backend_name(backend),
         "num_qubits": int(getattr(backend, "num_qubits", 0) or 0),
@@ -348,6 +359,10 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
             row["t1_s"] = _json_number(getattr(properties, "t1", None))
             row["t2_s"] = _json_number(getattr(properties, "t2", None))
             row["frequency_hz"] = _json_number(getattr(properties, "frequency", None))
+        for name in ("prob_meas1_prep0", "prob_meas0_prep1"):
+            value = _qubit_property(device_properties, qubit, name)
+            if value is not None:
+                row[name] = value
         qubit_rows.append(row)
     snapshot["qubits"] = qubit_rows
 
@@ -373,17 +388,26 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
     snapshot["two_qubit_gates"] = gate_rows
 
     timestamp = None
-    properties_method = getattr(backend, "properties", None)
-    if callable(properties_method):
-        try:
-            properties = properties_method()
-        except Exception:  # noqa: BLE001 - optional, provider dependent
-            properties = None
-        stamp = getattr(properties, "last_update_date", None)
-        if stamp is not None:
-            timestamp = stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)
+    stamp = getattr(device_properties, "last_update_date", None)
+    if stamp is not None:
+        timestamp = stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)
     snapshot["properties_timestamp"] = timestamp
     return snapshot
+
+
+def _qubit_property(properties: Any, qubit: int, name: str) -> float | None:
+    """One published qubit property (``BackendProperties.qubit_property``), else ``None``."""
+
+    getter = getattr(properties, "qubit_property", None)
+    if not callable(getter):
+        return None
+    try:
+        value = getter(qubit, name)
+    except Exception:  # noqa: BLE001 - BackendPropertyError when not published
+        return None
+    if isinstance(value, tuple):
+        value = value[0] if value else None
+    return _json_number(value)
 
 
 class IBMRuntimeExecutor(BackendExecutor):

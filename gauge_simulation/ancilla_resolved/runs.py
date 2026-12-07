@@ -983,11 +983,21 @@ def analyse_run(
     *,
     bundle: CircuitBundle | None = None,
     write: bool = True,
+    readout: Any = "auto",
 ) -> dict[str, Any]:
     """Decode stored counts; with Z and X counts also estimate class energies.
 
     Returns ``{"summary": dict, "tables": {name: DataFrame}}`` and, with
     ``write``, stores ``analysis/summary.json`` and one CSV per table.
+
+    ``readout`` adds readout-error mitigation to the planted comparison
+    (:mod:`.mitigation`); the raw analysis is unchanged. ``"auto"`` uses the
+    manifest's calibration snapshot when there is one (IBM runs; symmetric
+    errors for fake/Aer backends, ``prob_meas*`` for devices), ``None``
+    turns it off, and a :class:`.mitigation.ReadoutErrors` is used as given.
+    Results: ``tables["readout_mitigated_comparison"]`` (and
+    ``"readout_mitigated_classes"`` with ancilla counts) and
+    ``summary["readout_mitigation"]``.
     """
 
     run = _as_run(run)
@@ -1036,6 +1046,10 @@ def analyse_run(
                 tables["planted_comparison"] = comparison
                 scores = comparison["z_score"].abs().replace(np.inf, np.nan)
                 summary["planted_max_abs_z_score"] = float(scores.max())
+                mitigation = _readout_mitigation(run, bundle, available, readout)
+                if mitigation is not None:
+                    summary["readout_mitigation"] = mitigation["summary"]
+                    tables.update(mitigation["tables"])
     summary = json_safe(summary)
     if write:
         directory = run.path / "analysis"
@@ -1043,6 +1057,60 @@ def analyse_run(
         _write_json(directory / "summary.json", summary)
         for name, table in tables.items():
             table.to_csv(directory / f"{name}.csv", index=False)
+    return {"summary": summary, "tables": tables}
+
+
+def _readout_mitigation(
+    run: Run,
+    bundle: CircuitBundle,
+    available: Mapping[str, Mapping[str, int]],
+    readout: Any,
+) -> dict[str, Any] | None:
+    """Readout-mitigated planted comparison for :func:`analyse_run` (never fatal)."""
+
+    from .mitigation import ReadoutErrors, ReadoutMitigator
+
+    if readout is None:
+        return None
+    if isinstance(readout, str):
+        if readout != "auto":
+            raise ValueError("readout must be 'auto', None or a ReadoutErrors instance.")
+        calibration = run.manifest.calibration
+        if not calibration or "error" in calibration or not calibration.get("qubits"):
+            return None
+        try:
+            readout = ReadoutErrors.from_calibration_snapshot(calibration)
+        except (ValueError, KeyError, TypeError) as exc:
+            return {"summary": {"error": f"{type(exc).__name__}: {exc}"}, "tables": {}}
+    if not isinstance(readout, ReadoutErrors):
+        raise TypeError("readout must be 'auto', None or a ReadoutErrors instance.")
+    circuits = {}
+    for basis in available:
+        transpiled = run.load_circuits(basis, "transpiled")
+        if len(transpiled) == 1:  # device qubits as executed
+            circuits[basis] = transpiled[0]
+    try:
+        mitigator = ReadoutMitigator(bundle, readout, circuits)
+        table = mitigator.comparison(available["z"], available["x"], available.get("ancilla"))
+        tables = {"readout_mitigated_comparison": table}
+        if "ancilla" in available and bundle.spec.lattice.cycle_rank <= 12:
+            tables["readout_mitigated_classes"] = mitigator.class_probabilities(
+                available["ancilla"]
+            )
+    except (ValueError, KeyError) as exc:
+        return {
+            "summary": {"source": readout.source, "error": f"{type(exc).__name__}: {exc}"},
+            "tables": {},
+        }
+    energy = table[table["quantity"] == "direct energy"].iloc[0]
+    scores = table["z_score"].abs().replace(np.inf, np.nan)
+    summary = {
+        "source": readout.source,
+        "direct_energy": float(energy["mitigated"]),
+        "direct_energy_stderr": float(energy["stderr"]),
+        "raw_direct_energy": float(energy["raw"]),
+        "max_abs_z_score": float(scores.max()),
+    }
     return {"summary": summary, "tables": tables}
 
 

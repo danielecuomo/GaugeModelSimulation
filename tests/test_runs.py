@@ -373,3 +373,49 @@ def test_git_info_tolerates_missing_git(tmp_path, monkeypatch) -> None:
     assert info["commit"] is None or len(info["commit"]) == 40
     monkeypatch.setattr(runs.subprocess, "run", mock.Mock(side_effect=FileNotFoundError("git")))
     assert git_info() == {"commit": None, "dirty": None}
+
+
+def test_analyse_run_adds_readout_mitigation_from_the_calibration(tmp_path) -> None:
+    """Local FakeGuadalupe run: the snapshot's (symmetric) readout errors rescale each term."""
+
+    from gauge_simulation.ancilla_resolved import planted
+    from gauge_simulation.ancilla_resolved.mitigation import ReadoutErrors, measured_qubits
+
+    beta = 0.8
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=beta))
+    executor = IBMRuntimeExecutor(
+        backend="fake_guadalupe",
+        shots=400,
+        optimization_level=1,
+        submit=True,
+        sampler_options={"simulator": {"seed_simulator": 3}},
+    )
+    run = create_run(
+        bundle,
+        executor,
+        bases=("z", "x"),
+        root=tmp_path,
+        run_id="mitigated",
+        predictions=planted.per_term_predictions(bundle.spec, beta),
+    )
+    fetch_results(run, jobs=submit_run(run, executor, bundle), bundle=bundle)
+    result = analyse_run(load_run(run.path), bundle=bundle)
+    summary = result["summary"]["readout_mitigation"]
+    assert "readout_error" in summary["source"] and "error" not in summary
+    table = result["tables"]["readout_mitigated_comparison"]
+    assert (run.path / "analysis" / "readout_mitigated_comparison.csv").exists()
+    # Symmetric errors: every mitigated term is the raw term divided by its readout scales.
+    readout = ReadoutErrors.from_calibration_snapshot(run.manifest.calibration)
+    qubits = {basis: measured_qubits(run.load_circuits(basis, "transpiled")[0]) for basis in "zx"}
+    n_record = bundle.layout.num_record_bits
+    for term, row in zip(bundle.spec.terms, table.itertuples(index=False)):
+        basis = "z" if term.kind == "ZZ" else "x"
+        bits = [term.index] + [n_record + site for site in term.sites]
+        scale = np.prod([readout.scale(qubits[basis][bit]) for bit in bits])
+        assert row.mitigated == pytest.approx(row.raw / scale, rel=1e-12)
+    assert summary["raw_direct_energy"] == pytest.approx(
+        result["summary"]["direct_unconditioned_energy"], abs=1e-12
+    )
+    assert analyse_run(load_run(run.path), bundle=bundle, readout=None, write=False)[
+        "summary"
+    ].get("readout_mitigation") is None
