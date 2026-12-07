@@ -90,7 +90,8 @@ class DeviceLikeEmulator(AerSimulator):
         Aer simulation method; matrix product state by default, with
         ``chop_threshold=1e-30`` (``backends.aer.MPS_CHOP_THRESHOLD``).
     name:
-        Backend name; default ``"emulator_<device name>"``.
+        Backend name; default ``"emulator_<device name>"``, with ``"_asap"``
+        appended under ASAP scheduling so runs of the two brackets differ.
 
     Notes
     -----
@@ -121,7 +122,8 @@ class DeviceLikeEmulator(AerSimulator):
             )
         device_name = getattr(device, "name", "device")
         device_name = str(device_name() if callable(device_name) else device_name)
-        backend_name = name or f"emulator_{device_name}"
+        suffix = "" if scheduling == "alap" else f"_{scheduling}"
+        backend_name = name or f"emulator_{device_name}{suffix}"
         readout_errors = _readout_errors(device, readout)
         noise_model = _noise_model(device, readout_errors, gate_noise=bool(gate_noise))
         coupling_map = getattr(device, "coupling_map", None)

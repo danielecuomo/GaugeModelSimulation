@@ -20,7 +20,10 @@ from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, planted
 from gauge_simulation.ancilla_resolved.backends import DeviceLikeEmulator
 from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
 from gauge_simulation.ancilla_resolved.executors import IBMRuntimeExecutor
-from gauge_simulation.ancilla_resolved.executors.ibm import calibration_snapshot
+from gauge_simulation.ancilla_resolved.executors.ibm import (
+    calibration_snapshot,
+    parse_emulator_name,
+)
 from gauge_simulation.ancilla_resolved.mitigation import ReadoutErrors
 from gauge_simulation.ancilla_resolved.runs import (
     analyse_run,
@@ -266,7 +269,36 @@ def test_ibm_executor_resolves_emulator_names() -> None:
     backend = executor.resolve_backend()
     assert isinstance(backend, DeviceLikeEmulator)
     assert backend.name == "emulator_fake_manila" and backend.idle_noise
+    assert backend.scheduling == "alap"
     assert executor.resolve_backend() is backend  # built once per executor
-    for name in ("emulator:", "emulator:auto"):
+    for name in ("emulator:", "emulator:auto", "emulator::asap", "emulator:auto:asap"):
         with pytest.raises(ValueError, match="Name the emulated device"):
             IBMRuntimeExecutor(backend=name).resolve_backend()
+
+
+@pytest.mark.parametrize(
+    ("selection", "device_name", "scheduling", "backend_name"),
+    [
+        ("emulator:fake_manila:alap", "fake_manila", "alap", "emulator_fake_manila"),
+        ("emulator:fake_manila:asap", "fake_manila", "asap", "emulator_fake_manila_asap"),
+        (" Emulator: FAKE_MANILA : ASAP ", "FAKE_MANILA", "asap", "emulator_fake_manila_asap"),
+    ],
+)
+def test_emulator_names_choose_the_idle_time_schedule(
+    selection: str, device_name: str, scheduling: str, backend_name: str
+) -> None:
+    assert parse_emulator_name(selection) == (device_name, scheduling)
+    backend = IBMRuntimeExecutor(backend=selection).resolve_backend()
+    assert isinstance(backend, DeviceLikeEmulator)
+    assert (backend.scheduling, backend.name, backend.idle_noise) == (scheduling, backend_name, True)
+
+
+def test_emulator_names_reject_unknown_schedules() -> None:
+    assert parse_emulator_name("fake_manila") is None
+    assert parse_emulator_name("ibm_fez") is None
+    for selection in ("emulator:fake_manila:late", "emulator:fake_manila:", "emulator:a:asap:b"):
+        with pytest.raises(ValueError, match="Unknown emulator scheduling"):
+            IBMRuntimeExecutor(backend=selection).resolve_backend()
+    # The Python constructor names its ASAP bracket the same way.
+    assert DeviceLikeEmulator(FakeManilaV2(), scheduling="asap").name == "emulator_fake_manila_asap"
+    assert DeviceLikeEmulator(FakeManilaV2(), scheduling="asap", name="mine").name == "mine"

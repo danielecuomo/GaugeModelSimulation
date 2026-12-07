@@ -534,7 +534,9 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Aer uses its default simulator; IBM 'auto' chooses the least busy compatible "
             "device, 'fake_fez'/'fake_torino'/... are offline fake devices, 'emulator:fake_fez' "
-            "a local device-like emulator; IonQ accepts 'simulator' (default) or 'qpu.<device>'."
+            "a local device-like emulator (idle time as late as possible; "
+            "'emulator:fake_fez:asap' as soon as possible); IonQ accepts 'simulator' (default) "
+            "or 'qpu.<device>'."
         ),
     )
     run.add_argument("--profile", help="Name of a locally saved IBM Runtime profile.")
@@ -633,7 +635,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="fake_fez",
         help=(
             "fake_fez, fake_torino, ... or ibm_*; emulator:<fake or ibm name> runs a local "
-            "device-like emulator (asymmetric readout, idle relaxation) and never submits."
+            "device-like emulator (asymmetric readout, idle relaxation scheduled as late as "
+            "possible; append ':asap' for as soon as possible) and never submits."
         ),
     )
     heavy.add_argument("--spins", type=int, default=6)

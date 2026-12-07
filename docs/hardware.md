@@ -146,7 +146,10 @@ the planted model, Aer) until you pass `--submit`.
    (`gauge-ite heavy-hex --backend emulator:fake_fez --spins 6 --submit`).
    `emulator:ibm_fez` reads the device's current target and calibration with
    the saved profile and emulates it locally; nothing is submitted to the
-   device. `python scripts/device_like_emulator.py` compares the inputs of
+   device. Both schedule idle time as late as possible; append `:asap`
+   (`emulator:fake_fez:asap`, backend name `emulator_fake_fez_asap`) for the
+   other bracket, in the CLI and in an experiment file's `backend`.
+   `python scripts/device_like_emulator.py` compares the inputs of
    the pilot and its control on the emulator, raw and readout-mitigated.
 
 6. **Fetch later, by job id**, from any session:

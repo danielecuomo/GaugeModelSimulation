@@ -65,9 +65,39 @@ _LOCK_MESSAGE = (
 
 
 EMULATOR_PREFIX = "emulator:"
+# Idle-time placement of ``"emulator:<device>:<scheduling>"`` names; the first is the default.
+EMULATOR_SCHEDULING = ("alap", "asap")
 
 #: Classical register of the readout-calibration circuits.
 CALIBRATION_REGISTER = "readout_cal"
+
+
+def parse_emulator_name(selection: str) -> tuple[str, str] | None:
+    """``(device, scheduling)`` of an ``"emulator:<device>[:alap|:asap]"`` name.
+
+    Returns ``None`` for any other selection. The device keeps its spelling
+    (fake names are matched case-insensitively later); the scheduling is
+    lower case and ``"alap"`` when omitted.
+    """
+
+    text = selection.strip()
+    if not text.lower().startswith(EMULATOR_PREFIX):
+        return None
+    device_name, separator, qualifier = text[len(EMULATOR_PREFIX) :].partition(":")
+    device_name = device_name.strip()
+    if not device_name or device_name.lower() == "auto":
+        raise ValueError(
+            "Name the emulated device: 'emulator:fake_fez' (offline) or "
+            "'emulator:ibm_fez' (calibration read with the saved profile)."
+        )
+    scheduling = qualifier.strip().lower() if separator else EMULATOR_SCHEDULING[0]
+    if scheduling not in EMULATOR_SCHEDULING:
+        raise ValueError(
+            f"Unknown emulator scheduling {qualifier.strip()!r} in {text!r}: use "
+            f"'emulator:{device_name}' or 'emulator:{device_name}:alap' (idle time as late "
+            f"as possible, the default) or 'emulator:{device_name}:asap' (as soon as possible)."
+        )
+    return device_name, scheduling
 
 
 def fake_backend(name: str):
@@ -664,7 +694,10 @@ class IBMRuntimeExecutor(BackendExecutor):
         :class:`~gauge_simulation.ancilla_resolved.backends.DeviceLikeEmulator`
         (``"emulator:fake_fez"`` offline; ``"emulator:ibm_fez"`` reads the
         device's current target and calibration with the saved profile and
-        never submits to it). ``"auto"`` needs a circuit: use
+        never submits to it). A ``":asap"`` suffix (``"emulator:fake_fez:asap"``)
+        schedules idle time as soon as possible instead of as late as possible
+        (``":alap"``, the default), and names the backend
+        ``"emulator_<device>_asap"``. ``"auto"`` needs a circuit: use
         :meth:`select_backend`.
         """
 
@@ -672,14 +705,11 @@ class IBMRuntimeExecutor(BackendExecutor):
         if not isinstance(selection, str):
             return selection
         key = selection.strip().lower()
-        if key.startswith(EMULATOR_PREFIX):
+        emulated = parse_emulator_name(selection)
+        if emulated is not None:
+            device_name, scheduling = emulated
+            key = f"{EMULATOR_PREFIX}{device_name.lower()}:{scheduling}"
             if key not in self._fake_backends:
-                device_name = selection.strip()[len(EMULATOR_PREFIX) :].strip()
-                if not device_name or device_name.lower() == "auto":
-                    raise ValueError(
-                        "Name the emulated device: 'emulator:fake_fez' (offline) or "
-                        "'emulator:ibm_fez' (calibration read with the saved profile)."
-                    )
                 from ..backends.emulator import DeviceLikeEmulator
 
                 if device_name.lower().startswith("fake_"):
@@ -687,7 +717,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 else:
                     kwargs = {"instance": self.instance} if self.instance else {}
                     device = self.service.backend(device_name, **kwargs)
-                self._fake_backends[key] = DeviceLikeEmulator(device)
+                self._fake_backends[key] = DeviceLikeEmulator(device, scheduling=scheduling)
             return self._fake_backends[key]
         if key.startswith("fake_"):
             if key not in self._fake_backends:
@@ -1072,6 +1102,7 @@ def _plain_mapping(value: Any) -> Any:
 __all__ = [
     "CALIBRATION_REGISTER",
     "EMULATOR_PREFIX",
+    "EMULATOR_SCHEDULING",
     "FAKE_BACKENDS",
     "IBMRuntimeExecutor",
     "calibration_snapshot",
@@ -1081,6 +1112,7 @@ __all__ = [
     "execution_from_sampler_result",
     "fake_backend",
     "measured_device_qubits",
+    "parse_emulator_name",
     "qpu_time_estimate",
     "readout_calibration_circuits",
     "readout_calibration_payload",
