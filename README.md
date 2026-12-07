@@ -122,6 +122,15 @@ gauge-ite run --rows 2 --cols 2 --beta 0.75 --observable energy
 For the complete ancilla-resolved API, thermodynamics, and hardware workflow,
 see [the extension guide](docs/ancilla_resolved.md).
 
+## Tutorials
+
+[`notebooks/tutorials/`](notebooks/tutorials) holds seven notebooks stored **with their
+outputs**, each run top to bottom in one fresh kernel: the one-step instrument, a 2×2 lattice
+end to end, the planted reference model, the heavy-hex plan on FakeFez, the run lifecycle on a
+local noise simulator, the device-like emulator study, and experiment files with preflight.
+Nothing in them contacts a QPU. Re-execute them with `python scripts/execute_notebooks.py`
+(needs the `notebook` extra).
+
 ## Hardware runs
 
 - Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation with same-job calibration), [hardware](docs/hardware.md) (providers, run directories, submission).

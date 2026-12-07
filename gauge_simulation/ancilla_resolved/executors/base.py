@@ -406,6 +406,15 @@ def basis_seed(seed: int | None, basis: str) -> int | None:
     largest seed Aer accepts). The shot blocks ``[s, s + shots)`` of two bases,
     or of two neighbouring executor seeds, overlap with probability about
     ``2 * shots / 2**62``. ``None`` stays ``None``: fresh entropy for every job.
+
+    Within one ``run`` call Aer also seeds circuit ``i`` with
+    ``seed_simulator + 2113 * i`` (Aer 0.17, seeded or not), whatever the shot
+    count, so circuits of more than 2113 shots in one call share random
+    numbers too. The executors run one basis per call. The IBM local sampler
+    puts a job's readout-calibration pubs in the experiment's call; they are
+    different circuits and use the shared numbers differently (flips of the
+    two calibration pubs at 4000 shots: correlation |r| <= 0.02, none
+    detectable). To batch copies of one circuit, keep each below 2113 shots.
     """
 
     seed = check_seed(seed)
