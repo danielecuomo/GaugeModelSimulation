@@ -124,7 +124,7 @@ see [the extension guide](docs/ancilla_resolved.md).
 
 ## Hardware runs
 
-- Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation), [hardware](docs/hardware.md) (providers, run directories, submission).
+- Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation with same-job calibration), [hardware](docs/hardware.md) (providers, run directories, submission).
 - Examples: [`07_planted_reference.py`](examples/07_planted_reference.py) (closed-form reference) and [`08_heavy_hex_plan.py`](examples/08_heavy_hex_plan.py) (SWAP-free heavy-hex plan; broken couplers are avoided).
 - [`07_pilot_heavy_hex.ipynb`](notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb) rehearses the pilot end to end on a local FakeFez noise model.
 - [`scripts/device_like_emulator.py`](scripts/device_like_emulator.py) runs a patch on `DeviceLikeEmulator` (asymmetric readout, idle relaxation scheduled as late or as soon as possible) and compares inputs, raw and readout-mitigated, for either heavy-hex gate order.

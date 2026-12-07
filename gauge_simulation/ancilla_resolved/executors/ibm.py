@@ -22,12 +22,13 @@ from typing import Any
 import math
 import warnings
 
-from qiskit import QuantumCircuit
+from qiskit import ClassicalRegister, QuantumCircuit, QuantumRegister
 from scipy.sparse import SparseEfficiencyWarning
 
 from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
 from ..heavy_hex import MAX_COUPLER_ERROR, faulty_components
+from ..mitigation import CALIBRATION_PREPARATIONS, measured_qubits
 from .base import (
     BackendExecutor,
     CompiledPlan,
@@ -64,6 +65,9 @@ _LOCK_MESSAGE = (
 
 
 EMULATOR_PREFIX = "emulator:"
+
+#: Classical register of the readout-calibration circuits.
+CALIBRATION_REGISTER = "readout_cal"
 
 
 def fake_backend(name: str):
@@ -307,6 +311,80 @@ def execution_from_sampler_result(
     )
 
 
+def readout_calibration_circuits(num_qubits: int) -> tuple[QuantumCircuit, ...]:
+    """Logical readout-calibration circuits: every qubit in |0>, then every qubit in |1>.
+
+    One circuit per entry of ``mitigation.CALIBRATION_PREPARATIONS``; a
+    barrier aligns the measurements, and classical bit ``k`` of register
+    :data:`CALIBRATION_REGISTER` reads qubit ``k``. Transpile them with
+    ``initial_layout`` set to the device qubits to calibrate.
+    """
+
+    if int(num_qubits) <= 0:
+        raise ValueError("num_qubits must be positive.")
+    circuits = []
+    for prepared in CALIBRATION_PREPARATIONS:
+        circuit = QuantumCircuit(
+            QuantumRegister(num_qubits, "q"),
+            ClassicalRegister(num_qubits, CALIBRATION_REGISTER),
+            name=f"readout_calibration_{prepared}",
+            metadata={"readout_calibration": prepared},
+        )
+        if prepared == "1":
+            circuit.x(range(num_qubits))
+        circuit.barrier()
+        circuit.measure(range(num_qubits), range(num_qubits))
+        circuits.append(circuit)
+    return tuple(circuits)
+
+
+def measured_device_qubits(circuit: QuantumCircuit) -> tuple[int, ...]:
+    """Sorted qubits of a transpiled circuit that any top-level measurement reads."""
+
+    return tuple(
+        sorted(
+            {
+                circuit.find_bit(instruction.qubits[0]).index
+                for instruction in circuit.data
+                if instruction.operation.name == "measure"
+            }
+        )
+    )
+
+
+def readout_calibration_payload(results: Any, spec: Mapping[str, Any]) -> dict[str, Any]:
+    """Counts of a job's readout-calibration pubs, as stored with the run's counts.
+
+    ``spec`` is ``plan.metadata["readout_calibration"]`` (also kept in the job
+    record): the calibrated ``qubits``, the ``preparations`` and the ``pubs``
+    that hold them. Returns ``{"qubits", "preparations", "counts":
+    {preparation: counts}}``; :meth:`mitigation.ReadoutCalibration.from_counts`
+    turns it into errors.
+    """
+
+    register = str(spec.get("register", CALIBRATION_REGISTER))
+    preparations = [str(value) for value in spec["preparations"]]
+    pubs = [int(value) for value in spec["pubs"]]
+    if len(preparations) != len(pubs):
+        raise ValueError("readout_calibration needs one pub index per preparation.")
+    if len(results) <= max(pubs):
+        raise RuntimeError(
+            f"The job returned {len(results)} pub result(s); its readout calibration "
+            f"expects pubs {pubs}."
+        )
+    counts = {}
+    for prepared, index in zip(preparations, pubs):
+        bits = getattr(results[index].data, register, None)
+        if bits is None:
+            raise RuntimeError(f"Pub {index} has no classical register {register!r}.")
+        counts[prepared] = _counts(bits)
+    return {
+        "qubits": [int(qubit) for qubit in spec["qubits"]],
+        "preparations": preparations,
+        "counts": counts,
+    }
+
+
 def usage_seconds(raw_job: Any) -> float | None:
     """Quantum (QPU-charged) seconds of a Runtime job, or ``None`` if unknown.
 
@@ -482,6 +560,15 @@ class IBMRuntimeExecutor(BackendExecutor):
     runs) is turned into one seed per basis with
     :func:`~gauge_simulation.ancilla_resolved.executors.base.basis_seed`, so
     the ancilla, z and x jobs do not share Aer's per-shot random numbers.
+
+    ``readout_calibration=True`` adds two circuits to every job, after the
+    measured circuit and with the same shots: every measured device qubit in
+    |0>, then in |1> (:func:`readout_calibration_circuits`). Their counts are
+    stored with the run's counts, and the run analysis mitigates readout
+    errors with these same-job values (and their binomial uncertainty)
+    instead of the published calibration, which drifts. It costs two more
+    circuits' worth of shots per job (:attr:`CompiledPlan.metadata`
+    ``["readout_calibration"]["qpu_time_estimate_seconds"]``).
     """
 
     provider = "ibm"
@@ -500,6 +587,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         sampler_options: Mapping[str, Any] | None = None,
         require_swap_free: bool | None = None,
         seed_transpiler: int | None = 2026,
+        readout_calibration: bool = False,
     ) -> None:
         if isinstance(shots, bool) or int(shots) <= 0:
             raise ValueError("shots must be positive.")
@@ -507,6 +595,8 @@ class IBMRuntimeExecutor(BackendExecutor):
             raise ValueError("optimization_level must be 0, 1, 2, or 3.")
         if require_swap_free not in (None, True, False):
             raise ValueError("require_swap_free must be True, False or None (auto).")
+        if not isinstance(readout_calibration, bool):
+            raise ValueError("readout_calibration must be true or false.")
         if sampler_options is not None and not isinstance(sampler_options, Mapping):
             raise ValueError(
                 "sampler_options must be a mapping of SamplerV2 options, e.g. "
@@ -522,6 +612,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         self.sampler_options = _plain_mapping(sampler_options) if sampler_options else None
         self.require_swap_free = require_swap_free
         self.seed_transpiler = seed_transpiler
+        self.readout_calibration = readout_calibration
         self._service = service
         self._fake_backends: dict[str, Any] = {}
 
@@ -731,6 +822,12 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "or pass require_swap_free=False."
             )
         self._make_sampler(backend)  # validates sampler_options during the dry run
+        calibration_circuits: tuple[QuantumCircuit, ...] = ()
+        extra: dict[str, Any] = {}
+        if self.readout_calibration:
+            calibration_circuits, extra["readout_calibration"] = self._compile_readout_calibration(
+                compiled, backend, pass_manager_factory
+            )
         return CompiledPlan(
             provider=self.provider,
             backend_name=name,
@@ -756,9 +853,49 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "layout_backend": getattr(bundle, "layout_backend", None),
                 "local_backend": _is_local_backend(backend),
                 "qpu_time_estimate": qpu_time_estimate(compiled, backend, self.shots),
+                **extra,
             },
+            calibration_circuits=calibration_circuits,
             backend=backend,
         )
+
+    def _compile_readout_calibration(
+        self, compiled: QuantumCircuit, backend: Any, pass_manager_factory: Any
+    ) -> tuple[tuple[QuantumCircuit, ...], dict[str, Any]]:
+        """Transpile the calibration circuits onto the device qubits ``compiled`` measures."""
+
+        qubits = measured_device_qubits(compiled)
+        if not qubits:
+            raise ValueError("The circuit measures no qubit, so there is no readout to calibrate.")
+        pass_manager = pass_manager_factory(
+            backend=backend,
+            optimization_level=self.optimization_level,
+            initial_layout=list(qubits),
+            seed_transpiler=self.seed_transpiler,
+        )
+        circuits = tuple(
+            pass_manager.run(circuit) for circuit in readout_calibration_circuits(len(qubits))
+        )
+        for prepared, circuit in zip(CALIBRATION_PREPARATIONS, circuits):
+            if measured_qubits(circuit) != qubits:
+                raise RuntimeError(
+                    f"The all-|{prepared}> calibration circuit reads device qubits "
+                    f"{list(measured_qubits(circuit))}, not {list(qubits)}."
+                )
+        estimates = [qpu_time_estimate(circuit, backend, self.shots) for circuit in circuits]
+        seconds = (
+            None
+            if any(estimate is None for estimate in estimates)
+            else round(sum(float(estimate["seconds"]) for estimate in estimates), 3)
+        )
+        return circuits, {
+            "qubits": list(qubits),
+            "preparations": list(CALIBRATION_PREPARATIONS),
+            "pubs": list(range(1, len(circuits) + 1)),
+            "register": CALIBRATION_REGISTER,
+            "shots_per_circuit": self.shots,
+            "qpu_time_estimate_seconds": seconds,
+        }
 
     # ----------------------------------------------------------------- submit
     def submit(self, bundle: CircuitBundle, basis: str = "ancilla") -> ExecutionJob:
@@ -780,30 +917,47 @@ class IBMRuntimeExecutor(BackendExecutor):
         seed_simulator = ((self._sampler_options_for(plan.basis) or {}).get("simulator") or {}).get(
             "seed_simulator"
         )
-        raw_job = sampler.run([plan.transpiled_circuit], shots=self.shots)
+        calibration = (
+            plan.metadata.get("readout_calibration") if plan.calibration_circuits else None
+        )
+        raw_job = sampler.run(
+            [plan.transpiled_circuit, *plan.calibration_circuits], shots=self.shots
+        )
         name = backend_name(backend)
         identifier = raw_job_id(raw_job)
 
         def load(job) -> CircuitExecution:
+            results = job.result()
+            metadata: dict[str, Any] = {
+                "usage_seconds": usage_seconds(job),
+                "seed_simulator": seed_simulator,
+            }
+            if calibration is not None:
+                metadata["readout_calibration"] = readout_calibration_payload(results, calibration)
             return execution_from_sampler_result(
-                job.result()[0],
+                results[0],
                 bundle=bundle,
                 basis=plan.basis,
                 measured=plan.measured_circuit,
                 compiled=plan.transpiled_circuit,
                 backend_name=name,
                 job_id=identifier,
-                metadata={"usage_seconds": usage_seconds(job), "seed_simulator": seed_simulator},
+                metadata=metadata,
                 provider=self.provider,
             )
 
+        job_metadata: dict[str, Any] = {"basis": plan.basis, "shots": self.shots}
+        if calibration is not None:
+            job_metadata["readout_calibration"] = {
+                key: calibration[key] for key in ("qubits", "preparations", "pubs", "register")
+            }
         return ExecutionJob(
             provider=self.provider,
             backend=name,
             raw_job=raw_job,
             loader=load,
             job_id=identifier,
-            metadata={"basis": plan.basis, "shots": self.shots},
+            metadata=job_metadata,
         )
 
     # -------------------------------------------------------------- retrieval
@@ -916,6 +1070,7 @@ def _plain_mapping(value: Any) -> Any:
 
 
 __all__ = [
+    "CALIBRATION_REGISTER",
     "EMULATOR_PREFIX",
     "FAKE_BACKENDS",
     "IBMRuntimeExecutor",
@@ -925,7 +1080,10 @@ __all__ = [
     "coupling_edges",
     "execution_from_sampler_result",
     "fake_backend",
+    "measured_device_qubits",
     "qpu_time_estimate",
+    "readout_calibration_circuits",
+    "readout_calibration_payload",
     "supports_dynamic_circuits",
     "supports_measure_reset",
     "two_qubit_gate_count",

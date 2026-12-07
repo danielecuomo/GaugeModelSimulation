@@ -21,7 +21,9 @@ OBSERVABLES = {"class_probabilities", "trajectory_records", "energy"}
 PROVIDER_OPTION_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
     {
         "aer": frozenset(),
-        "ibm": frozenset({"initial_layout", "sampler_options", "require_swap_free"}),
+        "ibm": frozenset(
+            {"initial_layout", "sampler_options", "require_swap_free", "readout_calibration"}
+        ),
         "ionq": frozenset({"noise_model", "input_instances", "mixed_input", "error_mitigation"}),
         "planted": frozenset(),
         "quantinuum": frozenset(),

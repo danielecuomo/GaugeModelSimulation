@@ -11,9 +11,10 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
     """Return the requested executor; Aer is the default.
 
     Provider options (``config.provider_options``) are validated per provider
-    and forwarded: IBM accepts ``initial_layout``, ``sampler_options`` and
-    ``require_swap_free``; IonQ accepts ``noise_model``, ``input_instances``,
-    ``mixed_input`` and ``error_mitigation``.  Submission stays locked unless
+    and forwarded: IBM accepts ``initial_layout``, ``sampler_options``,
+    ``require_swap_free`` and ``readout_calibration``; IonQ accepts
+    ``noise_model``, ``input_instances``, ``mixed_input`` and
+    ``error_mitigation``.  Submission stays locked unless
     ``config.submit`` is true.  ``"planted"`` samples the exact one-step
     planted model offline (:class:`planted.PlantedExecutor`, seeded by
     ``config.seed``), to rehearse a whole run without Aer or a device.

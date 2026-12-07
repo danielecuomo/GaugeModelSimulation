@@ -64,12 +64,14 @@ from .workflows import (
 
 SCHEMA_VERSION = 1
 MANIFEST_NAME = "manifest.json"
+#: Circuit files of a run: ``circuits/<basis>_<stage>.qpy``.
+CIRCUIT_STAGES = ("measured", "transpiled", "readout_calibration")
 REDACTED = "<redacted>"
 DONE = "DONE"
 RETRIEVE_FAILED = "RETRIEVE_FAILED"
 
 _EXECUTOR_OPTION_ATTRIBUTES: Mapping[str, tuple[str, ...]] = {
-    "ibm": ("initial_layout", "require_swap_free", "seed_transpiler"),
+    "ibm": ("initial_layout", "require_swap_free", "seed_transpiler", "readout_calibration"),
     "ionq": ("noise_model", "error_mitigation", "input_instances", "mixed_input"),
 }
 
@@ -300,8 +302,8 @@ class Run:
         return self.manifest_path
 
     def circuit_path(self, basis: str, stage: str = "measured") -> Path:
-        if stage not in {"measured", "transpiled"}:
-            raise ValueError("stage must be 'measured' or 'transpiled'.")
+        if stage not in CIRCUIT_STAGES:
+            raise ValueError(f"stage must be one of {list(CIRCUIT_STAGES)}.")
         return self.path / "circuits" / f"{check_basis(basis)}_{stage}.qpy"
 
     def load_circuits(self, basis: str, stage: str = "measured") -> list[QuantumCircuit]:
@@ -322,6 +324,30 @@ class Run:
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
         return {str(key): int(value) for key, value in payload["counts"].items()}
+
+    def load_readout_calibration(self, basis: str) -> Any:
+        """Same-job readout calibration stored with a basis's counts, else ``None``.
+
+        Returns a :class:`.mitigation.ReadoutCalibration` built from the
+        counts of the job's calibration circuits (IBM ``readout_calibration``).
+        """
+
+        path = self.counts_path(basis)
+        if not path.exists():
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        data = (payload.get("metadata") or {}).get("readout_calibration")
+        if not data:
+            return None
+        from .mitigation import ReadoutCalibration
+
+        counts = data["counts"]
+        return ReadoutCalibration.from_counts(
+            counts["0"],
+            counts["1"],
+            data["qubits"],
+            source=f"same-job calibration of the {check_basis(basis)} job {payload.get('job_id')}",
+        )
 
     def load_predictions(self) -> Any:
         path = self.path / "predictions.json"
@@ -641,6 +667,11 @@ def create_run(
         _save_circuits(path / "circuits" / f"{basis}_measured.qpy", measured)
         if transpiled:
             _save_circuits(path / "circuits" / f"{basis}_transpiled.qpy", transpiled)
+        calibration_circuits = getattr(plan, "calibration_circuits", ()) if plan is not None else ()
+        if calibration_circuits:
+            _save_circuits(
+                path / "circuits" / f"{basis}_readout_calibration.qpy", calibration_circuits
+            )
 
     if predictions is not None:
         _write_json(path / "predictions.json", _clean(predictions))
@@ -809,7 +840,11 @@ def executor_for_run(
 
 
 def _fetch_ibm(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle):
-    from .executors.ibm import execution_from_sampler_result, usage_seconds
+    from .executors.ibm import (
+        execution_from_sampler_result,
+        readout_calibration_payload,
+        usage_seconds,
+    )
 
     if len(record.job_ids) != 1:
         raise ValueError(
@@ -821,15 +856,20 @@ def _fetch_ibm(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle
         return status, None, None
     usage = usage_seconds(raw)
     transpiled = run.load_circuits(record.basis, "transpiled")
+    results = raw.result()
+    metadata: dict[str, Any] = {"usage_seconds": usage}
+    calibration = record.metadata.get("readout_calibration")
+    if calibration:
+        metadata["readout_calibration"] = readout_calibration_payload(results, calibration)
     execution = execution_from_sampler_result(
-        raw.result()[0],
+        results[0],
         bundle=bundle,
         basis=record.basis,
         measured=run.load_circuits(record.basis, "measured")[0],
         compiled=transpiled[0] if transpiled else None,
         backend_name=run.manifest.backend,
         job_id=record.job_ids[0],
-        metadata={"usage_seconds": usage},
+        metadata=metadata,
     )
     return status, execution, usage
 
@@ -1001,13 +1041,26 @@ def analyse_run(
     ``write``, stores ``analysis/summary.json`` and one CSV per table.
 
     ``readout`` adds readout-error mitigation to the planted comparison
-    (:mod:`.mitigation`); the raw analysis is unchanged. ``"auto"`` uses the
-    manifest's calibration snapshot when there is one (IBM runs; symmetric
-    errors for fake/Aer backends, ``prob_meas*`` for devices), ``None``
-    turns it off, and a :class:`.mitigation.ReadoutErrors` is used as given.
+    (:mod:`.mitigation`); the raw analysis is unchanged.
+
+    * ``"auto"``: the same-job readout calibration when every analysed job
+      has one (IBM ``readout_calibration``; its binomial uncertainty enters
+      the standard errors), otherwise the manifest's calibration snapshot
+      (IBM runs; symmetric errors for fake/Aer backends, ``prob_meas*`` for
+      devices and the device-like emulator);
+    * ``"calibration"`` / ``"snapshot"``: only that source;
+    * ``None``: no mitigation;
+    * a :class:`.mitigation.ReadoutErrors`, a
+      :class:`.mitigation.ReadoutCalibration` or a mapping ``{basis: either}``:
+      used as given.
+
     Results: ``tables["readout_mitigated_comparison"]`` (and
     ``"readout_mitigated_classes"`` with ancilla counts) and
-    ``summary["readout_mitigation"]``.
+    ``summary["readout_mitigation"]``. With a same-job calibration also
+    ``tables["readout_calibration"]`` (per job and qubit, with the
+    snapshot's values and drift z-scores), ``summary["readout_mitigation"]
+    ["calibration"]`` and, when there is a snapshot, the snapshot-mitigated
+    energy in ``summary["readout_mitigation"]["snapshot"]``.
     """
 
     run = _as_run(run)
@@ -1070,6 +1123,10 @@ def analyse_run(
     return {"summary": summary, "tables": tables}
 
 
+#: String choices of ``analyse_run(readout=...)``.
+READOUT_CHOICES = ("auto", "calibration", "snapshot")
+
+
 def _readout_mitigation(
     run: Run,
     bundle: CircuitBundle,
@@ -1078,27 +1135,89 @@ def _readout_mitigation(
 ) -> dict[str, Any] | None:
     """Readout-mitigated planted comparison for :func:`analyse_run` (never fatal)."""
 
-    from .mitigation import ReadoutErrors, ReadoutMitigator
+    from .mitigation import ReadoutCalibration, ReadoutErrors
 
     if readout is None:
         return None
+    snapshot = None
+    calibrations: dict[str, Any] = {}
     if isinstance(readout, str):
-        if readout != "auto":
-            raise ValueError("readout must be 'auto', None or a ReadoutErrors instance.")
-        calibration = run.manifest.calibration
-        if not calibration or "error" in calibration or not calibration.get("qubits"):
+        if readout not in READOUT_CHOICES:
+            raise ValueError(
+                f"readout must be one of {list(READOUT_CHOICES)}, None, a ReadoutErrors, "
+                "a ReadoutCalibration or a mapping {basis: either}."
+            )
+        if readout in ("auto", "calibration"):
+            try:
+                loaded = {basis: run.load_readout_calibration(basis) for basis in available}
+            except (ValueError, KeyError, TypeError) as exc:
+                error = f"same-job readout calibration: {type(exc).__name__}: {exc}"
+                return {"summary": {"error": error}, "tables": {}}
+            missing = sorted(basis for basis, value in loaded.items() if value is None)
+            if not missing:
+                calibrations = loaded
+            elif readout == "calibration":
+                error = f"No same-job readout calibration for the {missing} run(s)."
+                return {"summary": {"error": error}, "tables": {}}
+        snapshot_error = None
+        if readout in ("auto", "snapshot"):
+            stored = run.manifest.calibration
+            if stored and "error" not in stored and stored.get("qubits"):
+                try:
+                    snapshot = ReadoutErrors.from_calibration_snapshot(stored)
+                except (ValueError, KeyError, TypeError) as exc:
+                    snapshot_error = f"{type(exc).__name__}: {exc}"
+        if calibrations:
+            primary: Any = calibrations
+        elif snapshot is not None:
+            primary = snapshot
+        elif snapshot_error is not None:
+            return {"summary": {"error": snapshot_error}, "tables": {}}
+        else:
             return None
-        try:
-            readout = ReadoutErrors.from_calibration_snapshot(calibration)
-        except (ValueError, KeyError, TypeError) as exc:
-            return {"summary": {"error": f"{type(exc).__name__}: {exc}"}, "tables": {}}
-    if not isinstance(readout, ReadoutErrors):
-        raise TypeError("readout must be 'auto', None or a ReadoutErrors instance.")
+    elif isinstance(readout, (ReadoutErrors, ReadoutCalibration, Mapping)):
+        primary = readout
+    else:
+        raise TypeError(
+            "readout must be 'auto', 'calibration', 'snapshot', None, a ReadoutErrors, "
+            "a ReadoutCalibration or a mapping {basis: either}."
+        )
     circuits = {}
     for basis in available:
         transpiled = run.load_circuits(basis, "transpiled")
         if len(transpiled) == 1:  # device qubits as executed
             circuits[basis] = transpiled[0]
+    result = _mitigated_comparison(bundle, primary, circuits, available)
+    if calibrations and "error" not in result["summary"]:
+        table = _calibration_table(calibrations, snapshot)
+        result["tables"]["readout_calibration"] = table
+        result["summary"]["calibration"] = _calibration_summary(table)
+        if snapshot is not None:
+            result["summary"]["snapshot"] = _mitigated_comparison(
+                bundle, snapshot, circuits, available
+            )["summary"]
+    return result
+
+
+def _readout_label(readout: Any) -> str:
+    if isinstance(readout, Mapping):
+        names = ", ".join(sorted(readout))
+        kinds = {type(source).__name__ for source in readout.values()}
+        if kinds == {"ReadoutCalibration"}:
+            return f"same-job readout calibration ({names} jobs)"
+        return f"per-basis readout errors ({names})"
+    return str(getattr(readout, "source", readout))
+
+
+def _mitigated_comparison(
+    bundle: CircuitBundle,
+    readout: Any,
+    circuits: Mapping[str, QuantumCircuit],
+    available: Mapping[str, Mapping[str, int]],
+) -> dict[str, Any]:
+    from .mitigation import ReadoutMitigator
+
+    label = _readout_label(readout)
     try:
         mitigator = ReadoutMitigator(bundle, readout, circuits)
         table = mitigator.comparison(available["z"], available["x"], available.get("ancilla"))
@@ -1109,19 +1228,58 @@ def _readout_mitigation(
             )
     except (ValueError, KeyError) as exc:
         return {
-            "summary": {"source": readout.source, "error": f"{type(exc).__name__}: {exc}"},
+            "summary": {"source": label, "error": f"{type(exc).__name__}: {exc}"},
             "tables": {},
         }
     energy = table[table["quantity"] == "direct energy"].iloc[0]
     scores = table["z_score"].abs().replace(np.inf, np.nan)
     summary = {
-        "source": readout.source,
+        "source": label,
         "direct_energy": float(energy["mitigated"]),
         "direct_energy_stderr": float(energy["stderr"]),
+        "direct_energy_calibration_stderr": float(energy["calibration_stderr"]),
         "raw_direct_energy": float(energy["raw"]),
         "max_abs_z_score": float(scores.max()),
     }
     return {"summary": summary, "tables": tables}
+
+
+def _calibration_table(calibrations: Mapping[str, Any], snapshot: Any) -> pd.DataFrame:
+    """Per job and qubit: same-job estimates, their errors and the snapshot's values."""
+
+    frames = []
+    for basis in sorted(calibrations):
+        frame = calibrations[basis].table()
+        frame.insert(0, "basis", basis)
+        if snapshot is not None:
+            for name in ("p1_given_0", "p0_given_1"):
+                published = getattr(snapshot, name)
+                frame[f"snapshot_{name}"] = [published.get(int(q), np.nan) for q in frame["qubit"]]
+                frame[f"drift_z_{name}"] = (
+                    frame[name] - frame[f"snapshot_{name}"]
+                ) / frame[f"{name}_stderr"]
+        frames.append(frame)
+    return pd.concat(frames, ignore_index=True)
+
+
+def _calibration_summary(table: pd.DataFrame) -> dict[str, Any]:
+    summary: dict[str, Any] = {
+        "jobs": sorted(table["basis"].unique().tolist()),
+        "qubits": int(table["qubit"].nunique()),
+        "shots_per_circuit": int(table["shots_prepared_0"].min()),
+        "mean_p1_given_0": float(table["p1_given_0"].mean()),
+        "mean_p0_given_1": float(table["p0_given_1"].mean()),
+    }
+    if "drift_z_p1_given_0" in table:
+        drift = table[["drift_z_p1_given_0", "drift_z_p0_given_1"]].abs()
+        if drift.notna().any().any():
+            row = int(drift.max(axis=1).idxmax())
+            summary["max_abs_drift_z"] = float(drift.max().max())
+            summary["max_drift_at"] = {
+                "basis": str(table.loc[row, "basis"]),
+                "qubit": int(table.loc[row, "qubit"]),
+            }
+    return summary
 
 
 # ----------------------------------------------------------- experiment files
@@ -1277,8 +1435,10 @@ def run_experiment_file(
 
 __all__ = [
     "BUNDLE_REBUILDERS",
+    "CIRCUIT_STAGES",
     "JobRecord",
     "Run",
+    "READOUT_CHOICES",
     "RunManifest",
     "SCHEMA_VERSION",
     "analyse_run",

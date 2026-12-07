@@ -330,6 +330,23 @@ def _print_json(value: object) -> None:
     print(json.dumps(value, indent=2, sort_keys=True, default=str))
 
 
+def _qpu_seconds(plans) -> float | None:
+    """Rough QPU time of all plans (experiments and same-job readout calibrations)."""
+
+    total = 0.0
+    for plan in plans:
+        estimate = plan.metadata.get("qpu_time_estimate")
+        if not estimate:
+            return None
+        total += float(estimate["seconds"])
+        calibration = plan.metadata.get("readout_calibration")
+        if calibration:
+            if calibration.get("qpu_time_estimate_seconds") is None:
+                return None
+            total += float(calibration["qpu_time_estimate_seconds"])
+    return round(total, 3)
+
+
 def _command_heavy_hex(args) -> int:
     """Embed, build and compile a heavy-hex patch; save or submit only on request."""
 
@@ -346,6 +363,7 @@ def _command_heavy_hex(args) -> int:
         optimization_level=args.optimization_level,
         submit=args.submit,
         seed_transpiler=args.seed,
+        readout_calibration=args.readout_calibration,
     )
     backend = executor.resolve_backend()  # device names need the saved profile
     faulty_qubits, faulty_couplers = faulty_components(backend)
@@ -373,6 +391,8 @@ def _command_heavy_hex(args) -> int:
         "input": args.input,
         "basis_bits": None if args.basis_bits is None else list(args.basis_bits),
         "gate_order": args.gate_order,
+        "readout_calibration": args.readout_calibration,
+        "qpu_time_estimate_seconds": _qpu_seconds(plans.values()),
         "dynamic": any(plan.dynamic for plan in plans.values()),
         "embedding": {
             **embedding.summary(),
@@ -442,7 +462,8 @@ def _command_jobs(args) -> int:
 
     run = load_run(args.run_dir)
     if args.jobs_command == "analyse":
-        _print_json(analyse_run(run)["summary"])
+        readout = None if args.readout == "none" else args.readout
+        _print_json(analyse_run(run, readout=readout)["summary"])
         return 0
     if not run.manifest.jobs:
         raise ValueError(f"Run {run.run_id!r} has no submitted jobs (it was a dry run).")
@@ -525,7 +546,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="KEY=VALUE",
         help=(
             "Provider-specific option, repeatable; VALUE is parsed as JSON when possible. "
-            "IBM: initial_layout, sampler_options, require_swap_free. IonQ: noise_model, "
+            "IBM: initial_layout, sampler_options, require_swap_free, readout_calibration. "
+            "IonQ: noise_model, "
             "input_instances, mixed_input, error_mitigation."
         ),
     )
@@ -638,6 +660,14 @@ def build_parser() -> argparse.ArgumentParser:
             "late schedule; compact: fewest CZ layers, no barriers. Same gates either way."
         ),
     )
+    heavy.add_argument(
+        "--readout-calibration",
+        action="store_true",
+        help=(
+            "Add an all-|0> and an all-|1> circuit on the measured qubits to every job "
+            "(same shots); the analysis then mitigates readout with these same-job errors."
+        ),
+    )
     heavy.add_argument("--bases", type=_basis_names, default=("ancilla", "z", "x"))
     heavy.add_argument("--shots", type=int, default=4000)
     heavy.add_argument("--seed", type=int, default=2026, help="Transpiler seed.")
@@ -668,6 +698,16 @@ def build_parser() -> argparse.ArgumentParser:
             command.add_argument("--instance")
         if name == "fetch":
             command.add_argument("--refetch", action="store_true")
+        if name == "analyse":
+            command.add_argument(
+                "--readout",
+                choices=("auto", "calibration", "snapshot", "none"),
+                default="auto",
+                help=(
+                    "Readout errors for mitigation: auto (same-job calibration if every job "
+                    "has one, else the calibration snapshot), only one of them, or none."
+                ),
+            )
         command.set_defaults(func=_command_jobs)
     return parser
 

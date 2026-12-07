@@ -334,6 +334,57 @@ class probabilities equal the planted values to $10^{-9}$ (raw ones are off by
 $>10^{-2}$). Aer with readout-only noise, 20000 shots: raw energy $>8\sigma$ off, mitigated
 within $4.5\sigma$ (`tests/test_mitigation.py`).
 
+### Same-job calibration and its uncertainty
+
+Published errors drift. With `readout_calibration` each job also prepares all measured
+qubits in $|0\rangle$, then in $|1\rangle$, with the job's $N$ shots (one shot count per
+job is a Runtime rule). Then $k^0_q\sim\mathrm{Bin}(N,e^0_q)$ and
+$k^1_q\sim\mathrm{Bin}(N,e^1_q)$, independent of the experiment's shots;
+$\hat e^{a}_q=k^a_q/N$ is unbiased, with variance estimated as $\tilde e(1-\tilde e)/N$,
+$\tilde e=(k+\tfrac12)/(N+1)$, which stays positive when no error was read. These
+circuits measure preparation and readout together: residual excitation of $|0\rangle$
+and the X gate's error count as readout errors, as in the published `prob_meas*`.
+
+The mitigated estimator $\hat Y(\hat e)$ is a smooth function of the calibration, so to
+first order (delta method)
+
+$$
+\operatorname{Var}\hat Y\simeq\sigma^2_{\text{shots}}
++\sum_{q,a}\Big(\frac{\partial\hat Y}{\partial e^a_q}\Big)^2\operatorname{Var}\hat e^a_q .
+$$
+
+From $\partial\hat y/\partial e^0=(1+\hat y)/\lambda$ and
+$\partial\hat y/\partial e^1=-(1-\hat y)/\lambda$, for the mean $m_T$ of a product over a
+set $T$ of bits (mitigated signs are never zero),
+
+$$
+\frac{\partial m_T}{\partial e^0_q}=\sum_{i\in T:\,q(i)=q}\frac{m_T+m_{T\setminus i}}{\lambda_q},
+\qquad
+\frac{\partial m_T}{\partial e^1_q}=\sum_{i\in T:\,q(i)=q}\frac{m_T-m_{T\setminus i}}{\lambda_q}.
+$$
+
+For example, a bit that is always $+1$ ($m_T=m_{T\setminus i}$) depends on $e^0$ only. The
+energy and the class probabilities are linear combinations of such means, so their
+gradients are summed before squaring. Each job's calibration is an independent set of
+parameters, and one calibration shared by several bases is one set. The bias from the
+nonlinearity in $1/\hat\lambda$ is of second order, relative size
+$\operatorname{Var}\hat\lambda/\lambda^2\approx10^{-5}$ at $N=4000$.
+`ReadoutMitigator` reports the calibration part as `calibration_stderr` and includes it in
+`stderr`.
+
+**Checks** (`tests/test_readout_calibration.py`):
+- the analytic gradients equal central finite differences to $10^{-6}$ (relative) for the
+  energy, every term, flux and class probability, also with a calibration shared by two
+  bases;
+- over 400 independent calibrations ($N=2000$, 4-cycle with exact output law), the spread
+  of the mitigated energy is $0.00973$ against $0.00972$ from the delta method, and the
+  mean is $1.0$ standard error from the exact value;
+- on the emulator (6 spins, $\beta=1$, 4000 shots, readout errors only), the estimated
+  errors match the applied ones, and the energy is $-4.837\pm0.047$ (calibration part
+  $0.009$) against $-4.852$.
+
+At these shot counts the calibration adds a few per cent to the energy's error.
+
 ## 7. Validation
 
 | check | result |

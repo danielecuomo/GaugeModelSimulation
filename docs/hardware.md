@@ -185,6 +185,43 @@ the planted model, Aer) until you pass `--submit`.
    estimates (`docs/physics.md`, section 5). Gate errors and relaxation make up
    the rest.
 
+   **Same-job readout calibration.** The snapshot holds the device's last
+   published calibration, and readout errors drift between calibrations.
+   With `readout_calibration` every job also runs two short circuits on the
+   qubits it measures: all |0>, then all |1>, each with a barrier before the
+   measurements and with the job's shots (Runtime wants one shot count for
+   every circuit of a job). Their counts are stored with the run's counts.
+   `analyse_run` (`readout="auto"`) then mitigates each run with the errors
+   measured in its own job, and adds their binomial uncertainty to every
+   standard error (`docs/physics.md`, section 6). It also writes
+   `analysis/readout_calibration.csv` (per job and qubit: counts, estimates,
+   standard errors, the snapshot's values and drift z-scores) and reports the
+   snapshot-mitigated energy next to it in `summary.json`.
+
+   ```bash
+   gauge-ite heavy-hex --backend ibm_fez --profile lab --spins 6 --readout-calibration   # dry run
+   gauge-ite jobs analyse runs/<run> --readout calibration   # or snapshot, none; default auto
+   ```
+
+   In experiment files the option is `"provider_options": {"readout_calibration": true}`
+   (set in both pilot files); in Python it is
+   `IBMRuntimeExecutor(..., readout_calibration=True)`. It costs two circuits'
+   worth of shots per job: about 2 s of QPU time per job at 4000 shots on Fez,
+   against about 1 s for the experiment circuit. The dry-run report adds both
+   in `qpu_time_estimate_seconds`. The experiment circuit is the first pub of
+   the job and is unchanged (same counts for the same simulator seed).
+
+   On the emulator with known asymmetric readout errors (6 spins, beta = 1,
+   4000 shots per basis, readout errors only):
+   - the same-job estimates match the applied errors (largest deviation 2.6
+     standard errors over 108 values);
+   - the mitigated energy is −4.837 ± 0.047 against −4.852 exact (raw −4.228);
+   - the calibration adds 0.009 to that error, in quadrature.
+
+   With errors one third of the true ones, as a stale snapshot would give,
+   the mitigated energy misses by more than 4 standard errors
+   (`tests/test_readout_calibration.py`).
+
 The same steps are available in Python:
 
 ```python
@@ -310,6 +347,11 @@ keys.
 
     The 250 µs rep delay dominates. The pilot (2 patches x 3 betas x 3 bases
     = 18 jobs) is therefore about 18 s of QPU time plus overhead.
+  - Same-job readout calibration (`readout_calibration`, on in the pilot
+    files) adds two circuits with the job's shots to every job: about 2.0 s
+    per job at 4000 shots. With it the pilot is about 54 s plus overhead, and
+    the static control about 6 s. The plan field is
+    `metadata.readout_calibration.qpu_time_estimate_seconds`.
   - After `jobs fetch`, the manifest records the charged `usage_seconds` per job.
 - **IonQ.** Cost depends on shots, gate counts and the backend. The dry run
   reports `two_qubit_gates_per_instance`, `num_instances` and `num_jobs` (2x2:
@@ -323,6 +365,8 @@ keys.
     manifest.json                     RunManifest, schema_version 1
     circuits/<basis>_measured.qpy     measured circuit(s) (+ .txt drawing)
     circuits/<basis>_transpiled.qpy   compiled circuit(s) (+ .txt drawing)
+    circuits/<basis>_readout_calibration.qpy
+                                      same-job calibration circuits, if enabled
     predictions.json                  planted predictions, when they apply
     counts/<basis>.json               canonical counts (written by fetch)
     analysis/                         written by `jobs analyse` / analyse_run
@@ -350,7 +394,7 @@ QPY file per basis.
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` (absent in older runs, which used `compact`) |
 | `calibration` | IBM calibration snapshot of the used qubits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status`, `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors) |
+| `jobs` | per basis: `job_ids`, `status`, `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors, the `readout_calibration` pubs and qubits) |
 | `notes` | free text |
 
 `rebuild_bundle(load_run(dir))` rebuilds the circuit bundle from `model`,
@@ -370,6 +414,10 @@ convention:
   `measurements.conditioned_energy_from_counts`.
 - The file also stores `shots`, `job_id`, `backend`, per-register marginals
   (`register_counts`) and `metadata`.
+- With same-job readout calibration, `metadata.readout_calibration` holds the
+  calibrated device `qubits` (bit `k` of the calibration keys reads
+  `qubits[k]`), the `preparations` `["0", "1"]` and the raw `counts` of both
+  circuits. `Run.load_readout_calibration(basis)` reads them.
 
 **`predictions.json`** (one-step circuits only):
 - `energy`: the direct energy.
@@ -394,3 +442,16 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
 - `class_energies.csv`: class-conditioned energies.
 - `planted_comparison.csv`: per-term correlators, fluxes and energy, with
   columns `expected`, `measured`, `stderr` and `z_score`.
+- With readout mitigation (IBM runs):
+  - `readout_mitigated_comparison.csv`: the same rows with `raw`,
+    `raw_stderr`, `mitigated`, `stderr` (total), `calibration_stderr` (the
+    part from a same-job calibration, else 0) and `z_score`;
+  - `readout_mitigated_classes.csv`: mitigated class probabilities (with
+    ancilla counts);
+  - `readout_calibration.csv`: same-job calibration per job and qubit, with
+    the snapshot's values and drift z-scores;
+  - `summary.json["readout_mitigation"]`: `source`, `direct_energy`,
+    `direct_energy_stderr`, `direct_energy_calibration_stderr`,
+    `raw_direct_energy`, `max_abs_z_score` and, with a same-job calibration,
+    `calibration` (jobs, qubits, mean errors, largest drift) and `snapshot`
+    (the same numbers mitigated with the snapshot).

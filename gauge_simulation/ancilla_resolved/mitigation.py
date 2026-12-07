@@ -341,6 +341,201 @@ def is_simulated_backend_name(name: str) -> bool:
     return any(marker in lowered for marker in _SIMULATED_MARKERS)
 
 
+#: Preparations of a readout calibration, in the order of its circuits (all |0>, all |1>).
+CALIBRATION_PREPARATIONS = ("0", "1")
+
+
+def _binomial_variance(failures: int, shots: int) -> float:
+    r"""Variance of :math:`\hat e=k/n` for :math:`k\sim\mathrm{Bin}(n,e)`.
+
+    Uses :math:`\tilde e=(k+\tfrac12)/(n+1)` in :math:`\tilde e(1-\tilde e)/n`:
+    the plug-in :math:`\hat e(1-\hat e)/n` would vanish for a qubit that read
+    no error in the calibration shots.
+    """
+
+    estimate = (failures + 0.5) / (shots + 1.0)
+    return estimate * (1.0 - estimate) / shots
+
+
+@dataclass(frozen=True)
+class ReadoutCalibration:
+    r"""Readout errors measured by calibration circuits, with their binomial uncertainty.
+
+    ``counts[q] = (n0, k0, n1, k1)``: of ``n0`` shots that prepared qubit
+    ``q`` in :math:`|0\rangle`, ``k0`` read 1; of ``n1`` shots that prepared
+    :math:`|1\rangle`, ``k1`` read 0. :attr:`errors` holds the unbiased
+    estimates :math:`\hat e^0_q=k_0/n_0` and :math:`\hat e^1_q=k_1/n_1`;
+    :attr:`variances` their binomial variances (see :func:`_binomial_variance`).
+    :class:`ReadoutMitigator` propagates these into the standard errors of the
+    mitigated estimates. The circuits measure preparation and readout
+    together, so errors of the :math:`|1\rangle` preparation (one X gate) and
+    residual excitation of :math:`|0\rangle` count as readout errors, as in
+    the published ``prob_meas*`` properties.
+    """
+
+    counts: Mapping[int, tuple[int, int, int, int]]
+    source: str = "readout calibration"
+    _errors: ReadoutErrors = field(init=False, repr=False, compare=False)
+    _variances: Mapping[int, tuple[float, float]] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        rows: dict[int, tuple[int, int, int, int]] = {}
+        for qubit, row in self.counts.items():
+            try:
+                values = tuple(int(value) for value in row)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Calibration counts of qubit {qubit} must be integers.") from exc
+            if len(values) != 4 or any(
+                float(value) != float(given) for value, given in zip(values, row)
+            ):
+                raise ValueError(
+                    f"Calibration counts of qubit {qubit} must be four integers "
+                    f"(n0, k0, n1, k1); received {tuple(row)!r}."
+                )
+            n0, k0, n1, k1 = values
+            if n0 <= 0 or n1 <= 0 or not 0 <= k0 <= n0 or not 0 <= k1 <= n1:
+                raise ValueError(
+                    f"Calibration counts of qubit {qubit} need n0, n1 > 0, 0 <= k0 <= n0 and "
+                    f"0 <= k1 <= n1; received {values!r}."
+                )
+            rows[int(qubit)] = values
+        if not rows:
+            raise ValueError("ReadoutCalibration needs at least one qubit.")
+        rows = dict(sorted(rows.items()))
+        source = str(self.source)
+        try:
+            errors = ReadoutErrors(
+                {q: k0 / n0 for q, (n0, k0, _, _) in rows.items()},
+                {q: k1 / n1 for q, (_, _, n1, k1) in rows.items()},
+                source=source,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"{source}: a qubit misread its prepared state in at least half of the "
+                f"shots, so its readout cannot be mitigated ({exc})"
+            ) from exc
+        object.__setattr__(self, "counts", MappingProxyType(rows))
+        object.__setattr__(self, "source", source)
+        object.__setattr__(self, "_errors", errors)
+        object.__setattr__(
+            self,
+            "_variances",
+            MappingProxyType(
+                {
+                    q: (_binomial_variance(k0, n0), _binomial_variance(k1, n1))
+                    for q, (n0, k0, n1, k1) in rows.items()
+                }
+            ),
+        )
+
+    def __copy__(self) -> ReadoutCalibration:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> ReadoutCalibration:
+        return self
+
+    def __reduce__(self):
+        return (ReadoutCalibration, (dict(self.counts), self.source))
+
+    @property
+    def qubits(self) -> tuple[int, ...]:
+        return tuple(self.counts)
+
+    @property
+    def errors(self) -> ReadoutErrors:
+        """Point estimates :math:`\\hat e^0_q`, :math:`\\hat e^1_q` as :class:`ReadoutErrors`."""
+
+        return self._errors
+
+    @property
+    def variances(self) -> Mapping[int, tuple[float, float]]:
+        """``{qubit: (Var ê0, Var ê1)}``."""
+
+        return self._variances
+
+    @classmethod
+    def from_counts(
+        cls,
+        zero_counts: Mapping[str, int],
+        one_counts: Mapping[str, int],
+        qubits: Sequence[int],
+        *,
+        source: str = "readout calibration",
+    ) -> ReadoutCalibration:
+        """Tally the counts of the all-|0> and all-|1> circuits.
+
+        Classical bit ``k`` of both circuits (Qiskit keys, most significant
+        bit first) is the readout of device qubit ``qubits[k]``.
+        """
+
+        qubits = tuple(int(q) for q in qubits)
+        if not qubits:
+            raise ValueError("qubits must name at least one device qubit.")
+        if len(set(qubits)) != len(qubits):
+            raise ValueError(f"qubits must be distinct; received {list(qubits)}.")
+
+        def tally(counts: Mapping[str, int], prepared: int, label: str) -> tuple[int, np.ndarray]:
+            keys = [key for key, value in counts.items() if float(value) > 0]
+            if not keys:
+                raise ValueError(f"The all-|{label}> calibration circuit has no counts.")
+            weights = np.array([float(counts[key]) for key in keys])
+            if np.any(weights != np.round(weights)):
+                raise ValueError("Calibration counts must be integers (shot counts).")
+            bits = _little_endian_bit_matrix(keys, len(qubits)).astype(np.int64)
+            total = int(weights.sum())
+            ones = np.rint(weights @ bits).astype(np.int64)
+            return total, (ones if prepared == 0 else total - ones)
+
+        n0, wrong0 = tally(zero_counts, 0, "0")
+        n1, wrong1 = tally(one_counts, 1, "1")
+        return cls(
+            {q: (n0, int(wrong0[k]), n1, int(wrong1[k])) for k, q in enumerate(qubits)},
+            source=source,
+        )
+
+    def table(self) -> pd.DataFrame:
+        """One row per qubit: counts, estimates and their standard errors."""
+
+        return pd.DataFrame(self.to_dict()["qubits"])
+
+    def to_dict(self) -> dict[str, Any]:
+        rows = []
+        for q, (n0, k0, n1, k1) in self.counts.items():
+            var0, var1 = self._variances[q]
+            rows.append(
+                {
+                    "qubit": q,
+                    "shots_prepared_0": n0,
+                    "read_1_prepared_0": k0,
+                    "shots_prepared_1": n1,
+                    "read_0_prepared_1": k1,
+                    "p1_given_0": self._errors.p1_given_0[q],
+                    "p1_given_0_stderr": sqrt(var0),
+                    "p0_given_1": self._errors.p0_given_1[q],
+                    "p0_given_1_stderr": sqrt(var1),
+                }
+            )
+        return {"source": self.source, "qubits": rows}
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ReadoutCalibration:
+        rows = data.get("qubits")
+        if not isinstance(rows, Sequence) or not rows:
+            raise ValueError("ReadoutCalibration data needs a non-empty 'qubits' list.")
+        return cls(
+            {
+                int(row["qubit"]): (
+                    row["shots_prepared_0"],
+                    row["read_1_prepared_0"],
+                    row["shots_prepared_1"],
+                    row["read_0_prepared_1"],
+                )
+                for row in rows
+            },
+            source=str(data.get("source", "readout calibration")),
+        )
+
+
 def measured_qubits(
     circuit: QuantumCircuit,
     physical_layout: Sequence[int] | None = None,
@@ -395,34 +590,112 @@ def _weighted_mean_and_stderr(values: np.ndarray, weights: np.ndarray) -> tuple[
     return mean, sqrt(max(variance, 0.0) / total)
 
 
+ReadoutSource = ReadoutErrors | ReadoutCalibration
+_BASES = ("ancilla", "z", "x")
+
+
+def _errors_of(source: ReadoutSource) -> ReadoutErrors:
+    return source.errors if isinstance(source, ReadoutCalibration) else source
+
+
 class ReadoutMitigator:
-    """Readout-mitigated estimators for the runs of one bundle.
+    r"""Readout-mitigated estimators for the runs of one bundle.
+
+    ``readout`` is one source of errors for every run, or a mapping
+    ``{basis: source}`` (e.g. the calibration measured inside each run's own
+    job). A :class:`ReadoutErrors` source is taken as exact. The binomial
+    uncertainty of a :class:`ReadoutCalibration` source is propagated to first
+    order (delta method) into every standard error: ``stderr`` is then the
+    total and ``calibration_stderr`` the calibration part (zero for exact
+    sources and for raw estimates). One calibration object shared by several
+    bases counts as one set of parameters; distinct objects as independent.
 
     ``circuits`` optionally maps a basis to the circuit that was executed
     (e.g. a transpiled circuit from a run directory, on device qubits). By
     default the bundle's measured circuit is used, mapped through
     ``bundle.physical_layout`` (heavy-hex bundles) or taken as is (logical
     qubit ``i`` = device qubit ``i``, e.g. Aer). The methods mirror the raw
-    estimators of :mod:`.planted` and return the same columns.
+    estimators of :mod:`.planted` and return the same columns, plus
+    ``calibration_stderr``.
     """
 
     def __init__(
         self,
         bundle: CircuitBundle,
-        readout: ReadoutErrors,
+        readout: ReadoutSource | Mapping[str, ReadoutSource],
         circuits: Mapping[str, QuantumCircuit] | None = None,
     ) -> None:
         self.bundle = bundle
         self.readout = readout
+        self._default: ReadoutSource | None
+        self._by_basis: dict[str, ReadoutSource] = {}
+        if isinstance(readout, (ReadoutErrors, ReadoutCalibration)):
+            self._default = readout
+        elif isinstance(readout, Mapping):
+            self._default = None
+            for basis, source in readout.items():
+                name = str(basis).lower()
+                if name not in _BASES:
+                    raise ValueError(f"Unknown basis {basis!r} in readout; use {list(_BASES)}.")
+                if not isinstance(source, (ReadoutErrors, ReadoutCalibration)):
+                    raise TypeError(
+                        f"readout[{basis!r}] must be a ReadoutErrors or a ReadoutCalibration."
+                    )
+                self._by_basis[name] = source
+            if not self._by_basis:
+                raise ValueError("readout must name the errors of at least one basis.")
+        else:
+            raise TypeError(
+                "readout must be a ReadoutErrors, a ReadoutCalibration or a mapping "
+                "{basis: ReadoutErrors | ReadoutCalibration}."
+            )
         self._circuits = dict(circuits or {})
         self._qubits: dict[str, tuple[int, ...]] = {}
-        small = {q: readout.scale(q) for q in readout.qubits if readout.scale(q) < 0.5}
+        sources = ([self._default] if self._default is not None else []) + list(
+            self._by_basis.values()
+        )
+        # Calibration parameters: e0 of (calibration, qubit) at an even index, e1 right after.
+        self._parameters: dict[tuple[int, int], int] = {}
+        variances: list[float] = []
+        for source in sources:
+            if not isinstance(source, ReadoutCalibration):
+                continue
+            for qubit, pair in source.variances.items():
+                if (id(source), qubit) not in self._parameters:
+                    self._parameters[(id(source), qubit)] = len(variances)
+                    variances.extend(pair)
+        self._parameter_variances = np.array(variances, dtype=float)
+        small = sorted(
+            {
+                q
+                for source in sources
+                for q in _errors_of(source).qubits
+                if _errors_of(source).scale(q) < 0.5
+            }
+        )
         if small:
             warnings.warn(
-                f"Readout scale factors below 0.5 on qubits {sorted(small)}: mitigation "
+                f"Readout scale factors below 0.5 on qubits {small}: mitigation "
                 "inflates the variance strongly.",
                 stacklevel=2,
             )
+
+    # ---------------------------------------------------------------- sources
+    def source(self, basis: str) -> ReadoutSource:
+        """The errors (or calibration) used for the ``basis`` run."""
+
+        name = str(basis).lower()
+        source = self._by_basis.get(name, self._default)
+        if source is None:
+            raise KeyError(
+                f"No readout errors for the {name!r} run; given for {sorted(self._by_basis)}."
+            )
+        return source
+
+    def errors(self, basis: str) -> ReadoutErrors:
+        """Point estimates of the errors used for the ``basis`` run."""
+
+        return _errors_of(self.source(basis))
 
     def bit_qubits(self, basis: str) -> tuple[int, ...]:
         """Device qubit read into each classical bit of the ``basis`` circuit."""
@@ -434,7 +707,7 @@ class ReadoutMitigator:
             else:
                 circuit = add_final_measurements(self.bundle, basis=basis)
                 qubits = measured_qubits(circuit, getattr(self.bundle, "physical_layout", None))
-            missing = sorted(set(qubits) - set(self.readout.qubits))
+            missing = sorted(set(qubits) - set(self.errors(basis).qubits))
             if missing:
                 raise ValueError(
                     f"No readout errors for device qubits {missing} read in the {basis!r} circuit."
@@ -460,10 +733,55 @@ class ReadoutMitigator:
         weights = np.array([float(counts[key]) for key in keys], dtype=float)
         signs = (1 - 2 * bits).astype(float)
         if mitigate:
-            scale = np.array([self.readout.scale(q) for q in qubits])
-            offset = np.array([self.readout.offset(q) for q in qubits])
+            errors = self.errors(basis)
+            scale = np.array([errors.scale(q) for q in qubits])
+            offset = np.array([errors.offset(q) for q in qubits])
             signs = (signs - offset[None, :]) / scale[None, :]
         return signs, weights
+
+    # ------------------------------------------------- calibration uncertainty
+    def _gradient(
+        self, signs: np.ndarray, weights: np.ndarray, columns: Sequence[int], basis: str
+    ) -> np.ndarray | None:
+        r"""Gradient of the mean of :math:`\prod_{i\in T}\hat y_i` in the calibration parameters.
+
+        With :math:`\partial\hat y/\partial e^0=(1+\hat y)/\lambda` and
+        :math:`\partial\hat y/\partial e^1=-(1-\hat y)/\lambda`,
+
+        .. math::
+
+           \frac{\partial m_T}{\partial e^{0}_q}=\sum_{i\in T:\,q(i)=q}
+           \frac{m_T+m_{T\setminus i}}{\lambda_q},\qquad
+           \frac{\partial m_T}{\partial e^{1}_q}=\sum_{i\in T:\,q(i)=q}
+           \frac{m_T-m_{T\setminus i}}{\lambda_q},
+
+        where :math:`m_S` is the weighted mean of :math:`\prod_{i\in S}\hat y_i`
+        (mitigated signs are never zero). ``None`` when the basis has no
+        calibration source.
+        """
+
+        source = self.source(basis)
+        if not isinstance(source, ReadoutCalibration) or len(columns) == 0:
+            return None
+        columns = [int(column) for column in columns]
+        qubits = self.bit_qubits(basis)
+        product = np.prod(signs[:, columns], axis=1)
+        total = float(weights.sum())
+        mean = float(np.sum(weights * product) / total)
+        gradient = np.zeros(len(self._parameter_variances))
+        for column in columns:
+            rest = float(np.sum(weights * product / signs[:, column]) / total)
+            qubit = qubits[column]
+            index = self._parameters[(id(source), qubit)]
+            scale = source.errors.scale(qubit)
+            gradient[index] += (mean + rest) / scale
+            gradient[index + 1] += (mean - rest) / scale
+        return gradient
+
+    def _calibration_stderr(self, gradient: np.ndarray | None) -> float:
+        if gradient is None:
+            return 0.0
+        return sqrt(float(np.sum(gradient**2 * self._parameter_variances)))
 
     # -------------------------------------------------------------- estimators
     def term_correlators(
@@ -479,13 +797,18 @@ class ReadoutMitigator:
             j = term.index
             if term.kind == "ZZ":
                 u, v = term.sites
-                values = z_signs[:, j] * z_signs[:, n_record + u] * z_signs[:, n_record + v]
-                weights, basis = z_weights, "z"
+                columns = [j, n_record + u, n_record + v]
+                signs, weights, basis = z_signs, z_weights, "z"
             else:
                 (v,) = term.sites
-                values = x_signs[:, j] * x_signs[:, n_record + v]
-                weights, basis = x_weights, "x"
-            mean, stderr = _weighted_mean_and_stderr(values, weights)
+                columns = [j, n_record + v]
+                signs, weights, basis = x_signs, x_weights, "x"
+            mean, stderr = _weighted_mean_and_stderr(np.prod(signs[:, columns], axis=1), weights)
+            calibration = (
+                self._calibration_stderr(self._gradient(signs, weights, columns, basis))
+                if mitigate
+                else 0.0
+            )
             rows.append(
                 {
                     "term": j,
@@ -494,15 +817,16 @@ class ReadoutMitigator:
                     "basis": basis,
                     "shots": float(weights.sum()),
                     "measured": mean,
-                    "stderr": stderr,
+                    "stderr": sqrt(stderr**2 + calibration**2),
+                    "calibration_stderr": calibration,
                 }
             )
         return pd.DataFrame(rows)
 
-    def direct_energy(
+    def direct_energy_report(
         self, z_counts: Mapping[str, float], x_counts: Mapping[str, float], *, mitigate: bool = True
-    ) -> tuple[float, float]:
-        """Direct energy :math:`E_Z+E_X` and its standard error."""
+    ) -> dict[str, float]:
+        """Direct energy :math:`E_Z+E_X` with its shot, calibration and total standard errors."""
 
         spec = self.bundle.spec
         n_record = self.bundle.layout.num_record_bits
@@ -511,29 +835,54 @@ class ReadoutMitigator:
         x_signs, x_weights = self.signs(x_counts, "x", mitigate=mitigate)
         z_values = np.zeros(len(z_weights))
         x_values = np.zeros(len(x_weights))
+        gradient = np.zeros(len(self._parameter_variances))
         compiled = spec.compiled_bond_signs
         for term in spec.terms:
             j = term.index
             if term.kind == "ZZ":
                 u, v = term.sites
                 coefficient = spec.gamma[j] * compiled[j]
-                z_values += (
-                    coefficient
-                    * z_signs[:, j]
-                    * z_signs[:, n_record + u]
-                    * z_signs[:, n_record + v]
-                )
+                columns = [j, n_record + u, n_record + v]
+                signs, weights, basis = z_signs, z_weights, "z"
+                z_values += coefficient * np.prod(signs[:, columns], axis=1)
             else:
                 (v,) = term.sites
-                x_values += spec.eta[j - n_bonds] * x_signs[:, j] * x_signs[:, n_record + v]
+                coefficient = spec.eta[j - n_bonds]
+                columns = [j, n_record + v]
+                signs, weights, basis = x_signs, x_weights, "x"
+                x_values += coefficient * np.prod(signs[:, columns], axis=1)
+            if mitigate:
+                term_gradient = self._gradient(signs, weights, columns, basis)
+                if term_gradient is not None:
+                    gradient += coefficient * term_gradient
         z_mean, z_err = _weighted_mean_and_stderr(z_values, z_weights)
         x_mean, x_err = _weighted_mean_and_stderr(x_values, x_weights)
-        return z_mean + x_mean, sqrt(z_err**2 + x_err**2)
+        shot = sqrt(z_err**2 + x_err**2)
+        calibration = self._calibration_stderr(gradient)
+        return {
+            "energy": z_mean + x_mean,
+            "stderr": sqrt(shot**2 + calibration**2),
+            "shot_stderr": shot,
+            "calibration_stderr": calibration,
+        }
+
+    def direct_energy(
+        self, z_counts: Mapping[str, float], x_counts: Mapping[str, float], *, mitigate: bool = True
+    ) -> tuple[float, float]:
+        """Direct energy :math:`E_Z+E_X` and its (total) standard error."""
+
+        report = self.direct_energy_report(z_counts, x_counts, mitigate=mitigate)
+        return report["energy"], report["stderr"]
 
     def _flux_monomials(
         self, counts: Mapping[str, float], basis: str, mitigate: bool
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Per-outcome mitigated products over every subset of basis cycles."""
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Per-outcome products over every subset of basis cycles.
+
+        Returns the monomials (column ``s``: subset ``s`` of basis cycles, of
+        the effective signs), the weights, the signs and, per subset, the
+        bonds in the product (symmetric difference of the cycles).
+        """
 
         spec = self.bundle.spec
         lattice = spec.lattice
@@ -551,7 +900,23 @@ class ReadoutMitigator:
             lowest = (subset & -subset).bit_length() - 1
             combined[subset] = combined[subset ^ (1 << lowest)] ^ incidence[lowest]
             monomials[:, subset] = np.prod(effective[:, combined[subset]], axis=1)
-        return monomials, weights
+        return monomials, weights, signs, combined
+
+    def _monomial_gradients(
+        self, signs: np.ndarray, weights: np.ndarray, combined: np.ndarray, basis: str
+    ) -> np.ndarray | None:
+        """Gradient of every flux monomial (rows) in the calibration parameters (columns)."""
+
+        if not isinstance(self.source(basis), ReadoutCalibration):
+            return None
+        compiled = np.asarray(self.bundle.spec.compiled_bond_signs)
+        gradients = np.zeros((len(combined), len(self._parameter_variances)))
+        for subset in range(1, len(combined)):
+            bonds = np.flatnonzero(combined[subset])
+            gradient = self._gradient(signs, weights, bonds, basis)
+            if gradient is not None:
+                gradients[subset] = np.prod(compiled[bonds]) * gradient
+        return gradients
 
     def cycle_fluxes(
         self, counts: Mapping[str, float], basis: str = "ancilla", *, mitigate: bool = True
@@ -559,17 +924,25 @@ class ReadoutMitigator:
         """Basis-cycle fluxes of the effective signs (columns as ``planted.cycle_fluxes_from_counts``)."""
 
         lattice = self.bundle.spec.lattice
-        monomials, weights = self._flux_monomials(counts, basis, mitigate)
+        monomials, weights, signs, combined = self._flux_monomials(counts, basis, mitigate)
+        compiled = np.asarray(self.bundle.spec.compiled_bond_signs)
         rows = []
         for k, label in enumerate(lattice.cycle_labels):
             mean, stderr = _weighted_mean_and_stderr(monomials[:, 1 << k], weights)
+            calibration = 0.0
+            if mitigate:
+                bonds = np.flatnonzero(combined[1 << k])
+                gradient = self._gradient(signs, weights, bonds, basis)
+                if gradient is not None:
+                    calibration = self._calibration_stderr(np.prod(compiled[bonds]) * gradient)
             rows.append(
                 {
                     "cycle": k,
                     "label": label,
                     "shots": float(weights.sum()),
                     "measured": mean,
-                    "stderr": stderr,
+                    "stderr": sqrt(stderr**2 + calibration**2),
+                    "calibration_stderr": calibration,
                 }
             )
         return pd.DataFrame(rows)
@@ -580,21 +953,27 @@ class ReadoutMitigator:
         """Gauge-class probabilities from mitigated flux moments (Walsh-Hadamard transform).
 
         Columns: ``class_id`` (bit ``k`` set: flux ``k`` is −1), ``cycle_fluxes``,
-        ``flux_label``, ``probability``, ``stderr``. Mitigated probabilities
-        are unbiased and may be slightly negative; they are not clipped.
+        ``flux_label``, ``probability``, ``stderr``, ``calibration_stderr``.
+        Mitigated probabilities are unbiased and may be slightly negative; they
+        are not clipped.
         """
 
         lattice = self.bundle.spec.lattice
         rank = lattice.cycle_rank
-        monomials, weights = self._flux_monomials(counts, basis, mitigate)
-        signs = np.array(
+        monomials, weights, signs, combined = self._flux_monomials(counts, basis, mitigate)
+        characters = np.array(
             [
                 [(-1) ** bin(subset & class_id).count("1") for subset in range(2**rank)]
                 for class_id in range(2**rank)
             ],
             dtype=float,
         )
-        per_shot = monomials @ signs.T / 2**rank
+        per_shot = monomials @ characters.T / 2**rank
+        calibration = np.zeros(2**rank)
+        gradients = self._monomial_gradients(signs, weights, combined, basis) if mitigate else None
+        if gradients is not None:
+            class_gradients = characters @ gradients / 2**rank
+            calibration = np.sqrt(class_gradients**2 @ self._parameter_variances)
         rows = []
         for class_id in range(2**rank):
             probability, stderr = _weighted_mean_and_stderr(per_shot[:, class_id], weights)
@@ -605,7 +984,8 @@ class ReadoutMitigator:
                     "cycle_fluxes": fluxes,
                     "flux_label": lattice.format_fluxes(fluxes),
                     "probability": probability,
-                    "stderr": stderr,
+                    "stderr": sqrt(stderr**2 + float(calibration[class_id]) ** 2),
+                    "calibration_stderr": float(calibration[class_id]),
                 }
             )
         return pd.DataFrame(rows)
@@ -620,8 +1000,9 @@ class ReadoutMitigator:
 
         Rows as :func:`planted.planted_comparison` (per-term correlators,
         basis-cycle fluxes, direct energy). Columns: ``quantity``,
-        ``expected``, ``raw``, ``raw_stderr``, ``mitigated``, ``stderr``,
-        ``z_score`` (mitigated − expected) / stderr.
+        ``expected``, ``raw``, ``raw_stderr``, ``mitigated``, ``stderr``
+        (total), ``calibration_stderr``, ``z_score`` (mitigated − expected) /
+        stderr.
         """
 
         from . import planted
@@ -667,19 +1048,21 @@ class ReadoutMitigator:
                 "raw_stderr": raw.stderr,
                 "mitigated": mitigated.measured,
                 "stderr": mitigated.stderr,
+                "calibration_stderr": mitigated.calibration_stderr,
             }
             for label, expected, raw, mitigated in rows
         ]
-        raw_energy, raw_err = self.direct_energy(z_counts, x_counts, mitigate=False)
-        energy, energy_err = self.direct_energy(z_counts, x_counts)
+        raw_energy = self.direct_energy_report(z_counts, x_counts, mitigate=False)
+        energy = self.direct_energy_report(z_counts, x_counts)
         table.append(
             {
                 "quantity": "direct energy",
                 "expected": planted.native_energy(spec, beta, mapping),
-                "raw": raw_energy,
-                "raw_stderr": raw_err,
-                "mitigated": energy,
-                "stderr": energy_err,
+                "raw": raw_energy["energy"],
+                "raw_stderr": raw_energy["stderr"],
+                "mitigated": energy["energy"],
+                "stderr": energy["stderr"],
+                "calibration_stderr": energy["calibration_stderr"],
             }
         )
         frame = pd.DataFrame(table)
@@ -689,7 +1072,9 @@ class ReadoutMitigator:
 
 
 __all__ = [
+    "CALIBRATION_PREPARATIONS",
     "SNAPSHOT_FIELDS",
+    "ReadoutCalibration",
     "ReadoutErrors",
     "ReadoutMitigator",
     "is_simulated_backend_name",

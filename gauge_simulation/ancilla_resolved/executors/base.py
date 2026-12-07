@@ -204,6 +204,10 @@ class CompiledPlan:
     layout image, moved layout); they are fatal only when an executor is
     asked for a SWAP-free compilation.  ``backend`` holds the backend object
     the plan was compiled for and is never serialised.
+    ``calibration_circuits`` are transpiled readout-calibration circuits that
+    run in the same job after the measured circuit (IBM
+    ``readout_calibration``); ``metadata["readout_calibration"]`` describes
+    them.
     """
 
     provider: str
@@ -223,6 +227,9 @@ class CompiledPlan:
     dynamic: bool
     problems: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+    calibration_circuits: tuple[QuantumCircuit, ...] = field(
+        default=(), repr=False, compare=False
+    )
     backend: Any = field(default=None, repr=False, compare=False)
 
     @property

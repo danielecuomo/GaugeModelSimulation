@@ -88,6 +88,7 @@ def test_create_run_writes_the_layout_and_round_trips_the_manifest(tmp_path) -> 
         "initial_layout": list(FEZ_NATIVE_LAYOUT),
         "require_swap_free": None,
         "seed_transpiler": 2026,
+        "readout_calibration": False,
     }
     assert manifest.sampler_options == {"simulator": {"seed_simulator": 7}}
     assert manifest.input_strategy == "basis" and manifest.protocol["basis_bits"] == [0, 1]
