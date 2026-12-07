@@ -125,8 +125,18 @@ theorem: the graph is bipartite with maximum degree 3). Every field acts after
 all CZs on its spin, because $X_v$ does not commute with $Z_uZ_v$; this
 reproduces the term order bonds → fields. A patch with $n$ spins and $|E|$
 bonds uses $2|E|+n$ two-qubit gates and $n+|E|+(\text{free field ancillas})$
-qubits: 18 and 18 for the 6-spin hexagon, 46 and 39 for the 14-spin patch on
-FakeFez.
+qubits: 18 and 18 for the 6-spin hexagon, 46 and 39 for the 14-spin patch, 80
+and 65 for the 24-spin patch on FakeFez.
+
+**Placement.** `embed_honeycomb` seeds a greedy growth from every face of the
+device's spin graph and from every edge-connected cluster of faces. A face is
+a chordless cycle of at most 10 spins: a hexagon, or the 10-cycle around two
+hexagons whose shared bond sits on a broken coupler (`docs/hardware.md`). It
+keeps the patch with the largest cycle rank $|E|-n+1$, then the lowest
+calibration cost. On FakeFez the 14-spin patch has three hexagons; the 24-spin
+patch has four hexagons and one 10-cycle, and its cycle rank, 5, is the
+largest an integer program finds over connected 24-spin patches without
+broken couplers (section 7).
 
 ## 4. Maximally mixed inputs
 
@@ -226,6 +236,34 @@ $0.984$ ($0.922$ to $0.988$ without idle relaxation). On this emulator the
 input dependence is the readout asymmetry; relaxation, idle or during gates,
 adds none that 20000 shots resolve, and the scratch layer of `measure_plus`
 has no visible cost (mitigated ratio $0.987$, static inputs $0.975$–$0.989$).
+
+The 14-spin patch behaves differently. It reuses five bond ancillas, so its
+circuit is dynamic for every input (mid-circuit measurements and resets;
+5.2 µs for `zero`, 6.7 µs for `measure_plus`). On the same emulator
+($\beta=1$, 10000 shots per basis, inputs `measure_plus`, `zero`, all ones
+and one random string; exact $E=-11.908$) the mitigated energies keep an
+input dependence: ratios $0.961$ (`zero`), $0.940$ (`measure_plus`), $0.932$
+(random, six 1s) and $0.923$ (all ones), $\chi^2=53.0$ on 3 degrees of
+freedom ($100.5$ raw). Without idle relaxation they agree: $0.975$–$0.984$,
+$\chi^2=2.6$ ($p=0.46$; raw $\chi^2=22.9$). The idle loss sits in the bond
+terms (field terms stay within 1 %) and has two sources:
+- amplitude damping of spins in $|1\rangle$ between their CZs and the final
+  readout, which orders the inputs by their number of 1s, with `zero` (the
+  $T_1$ fixed point) least biased;
+- dephasing of bond ancillas: the emulator schedules as late as possible, so
+  6 of the 16 bond ancillas stay coherent from their CZs to the final
+  measurement layer (3.6 µs, against 0.2–0.4 µs for the others). The
+  snapshot gives qubit 46 $T_2=11$ µs, and its bond keeps $0.39$–$0.50$ of
+  its exact value ($0.97$–$1.00$ without idle relaxation).
+
+A barrier after the bond measurements (all bond ancillas measured in the
+mid-circuit layer) brings that bond back to $0.79$–$0.95$, but the CZs then
+move earlier and the spins wait longer before readout. The mean mitigated
+ratio moves only from $0.939$ to $0.948$, `measure_plus` by
+$+0.005\pm0.006$, and the input dependence grows ($\chi^2=100.4$). The
+circuit therefore has no such barrier. Which loss dominates on the device
+depends on how its control system places idle time, which these runs do not
+settle.
 The comparison has to be repeated on the device:
 `experiments/pilot_heavy_hex_fez_static_control.json` is the static-input
 control for the `measure_plus` pilot.
@@ -280,6 +318,7 @@ within $4.5\sigma$ (`tests/test_mitigation.py`).
 | planted closed forms vs brute-force simulation, 5 graphs | max deviation $2.5\times10^{-12}$ |
 | deferred-measurement simulation, 6-spin heavy-hex bundle: record law, correlators, energy | $2\times10^{-18}$, $4\times10^{-15}$, $10^{-14}$ |
 | heavy-hex structure at 6, 14, 24 spins on FakeFez, FakeTorino, FakeSherbrooke | correct; the Fez layout is rejected on Torino |
+| placement at 6, 14, 24 spins on eight fake IBM devices | no broken coupler (error $\ge0.5$) or near-dead qubit used; at 14 and 24 spins the cycle rank equals an integer-program optimum on FakeFez, Torino, Sherbrooke, Kingston, Marrakesh |
 | MPS sampler on the dynamic circuit, 24 runs | mean $\chi^2$ 12.36 on 12 degrees of freedom |
 | zero vs maximally mixed input, gauge-invariant probabilities | $9\times10^{-14}$ |
 | static 6-spin bundle (zero and random basis input) vs planted | $<10^{-9}$ |
@@ -297,7 +336,7 @@ the truncation threshold makes no visible difference.
 
 **Sampling sweep.** Produced by `python scripts/validate_heavy_hex.py`
 (FakeFez embeddings, noiseless MPS sampler, ancilla/Z/X bases). Each row has 14,
-34 or 62 checked quantities (per-term correlators, fluxes, direct energy).
+34 or 58 checked quantities (per-term correlators, fluxes, direct energy).
 Columns:
 - "aer": circuit sampling; "planted": `PlantedExecutor` on the same bundle;
 - max $|z|$: the largest z-score over all checked quantities;
@@ -309,25 +348,27 @@ Columns:
 | 6 | 0.5 | 20000 | 2.18 | 1.33 | −3.276 | −3.303 ± 0.018 | 0.089 / 0.028 / 0.039 |
 | 6 | 1.0 | 20000 | 2.48 | 2.32 | −4.852 | −4.875 ± 0.017 | 0.013 / 0.60 / 0.15 |
 | 6 | 1.5 | 20000 | 1.32 | 2.73 | −5.129 | −5.113 ± 0.017 | 0.68 / 0.33 / 0.53 |
-| 14 | 0.5 | 10000 | 2.22 | 2.61 | −8.149 | −8.151 ± 0.041 | 0.14 / 0.39 / 0.029 |
-| 14 | 1.0 | 10000 | 2.68 | 2.77 | −11.91 | −11.87 ± 0.041 | 0.92 / 0.83 / 0.50 |
-| 14 | 1.5 | 10000 | 3.22 | 1.93 | −12.38 | −12.33 ± 0.040 | 0.33 / 0.58 / 0.80 |
-| 24 | 0.5 | 5000 | 2.12 | 2.88 | −14.62 | −14.73 ± 0.078 | 0.37 / 0.68 / 0.29 |
-| 24 | 1.0 | 5000 | 2.95 | 2.42 | −21.17 | −21.30 ± 0.078 | 0.058 / 0.36 / 0.26 |
-| 24 | 1.5 | 5000 | 3.73 | 1.97 | −21.75 | −21.46 ± 0.078 | 0.22 / 0.19 / 0.092 |
+| 14 | 0.5 | 10000 | 2.50 | 2.44 | −8.149 | −8.065 ± 0.041 | 0.23 / 0.57 / 0.89 |
+| 14 | 1.0 | 10000 | 2.29 | 2.20 | −11.91 | −11.96 ± 0.041 | 0.25 / 0.95 / 0.87 |
+| 14 | 1.5 | 10000 | 2.53 | 2.09 | −12.38 | −12.31 ± 0.040 | 0.72 / 0.82 / 0.71 |
+| 24 | 0.5 | 5000 | 2.06 | 2.52 | −14.11 | −14.14 ± 0.076 | 0.53 / 0.83 / 0.40 |
+| 24 | 1.0 | 5000 | 2.45 | 2.40 | −20.58 | −20.63 ± 0.076 | 0.29 / 0.97 / 0.53 |
+| 24 | 1.5 | 5000 | 3.11 | 2.21 | −21.34 | −21.39 ± 0.075 | 0.82 / 0.43 / 0.87 |
 
-The largest deviation is the 24-spin energy at $\beta=1.5$ ($3.7\sigma$). A
-rerun with 15000 shots per basis and a new seed gave $-21.683\pm0.045$
-($z=+1.5$, all per-term $|z|\le2.3$), so it was a fluctuation. On the 6-spin
-patch the generic logical circuit and the heavy-hex circuit agree on the direct
-energy, the class probabilities and the class-resolved energies (largest
-$|z|=1.85$).
+The 24-spin patch has 28 bonds and five cycles (four hexagons and one
+10-cycle, section 3). The largest deviation is one of its 58 quantities at
+$\beta=1.5$ ($|z|=3.11$); over the 318 aer quantities of the table about 0.6
+are expected beyond $3.11$ by chance. On the 6-spin patch the generic logical
+circuit and the heavy-hex circuit agree on the direct energy, the class
+probabilities and the class-resolved energies (largest $|z|=1.51$).
 
 **Noisy rehearsal.** `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb` runs
 the same patches with the FakeFez noise model (reference execution: 2000 shots
-per basis). The noise biases the energy towards zero: $-4.35\pm0.06$ against
-$-4.852$ for 6 spins at $\beta=1$, and $-10.86\pm0.09$ against $-11.908$ for
-14 spins. The per-term correlators of the 6-spin patch keep 74–100 % of their
-ideal values. The 14-spin mean flux drops from $0.0795$ to $0.029$. Readout
-mitigation (section 6) gives $-4.66\pm0.06$ and $-11.50\pm0.10$; the
-remaining 3–4 % is gate noise.
+per basis). The noise biases the energy towards zero. At $\beta=1$, 14 spins
+give $-10.79\pm0.09$ against $-11.908$, and $-11.78\pm0.10$ after readout
+mitigation (section 6); the three hexagon fluxes are $0.056$, $0.084$ and
+$0.058$ ($\pm0.022$ each) against $0.0795$. For 6 spins a 20000-shot run gives
+$-4.443\pm0.018$ against $-4.852$, and $-4.761\pm0.019$ after mitigation:
+readout error is about 80 % of the loss, and the remaining 2 % is gate noise
+($4.7\sigma$). The reference execution's 6-spin value, $-4.61\pm0.06$, is
+$2.9\sigma$ further from zero.

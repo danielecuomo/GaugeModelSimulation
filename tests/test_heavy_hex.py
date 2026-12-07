@@ -495,11 +495,16 @@ def test_heavy_hex_sweep_against_planted(num_spins, beta) -> None:
 
 
 @pytest.mark.slow
-def test_24_spin_flower_patch_against_planted() -> None:
-    """The 66-qubit patch on Aer MPS (the default simulator raises Aer's advertised 63-qubit cap)."""
+def test_24_spin_patch_with_a_ten_cycle_against_planted() -> None:
+    """The 65-qubit patch on Aer MPS (the default simulator raises Aer's advertised 63-qubit cap).
+
+    Broken couplers on the FakeFez snapshot cut one bond inside this patch, so
+    one basis cycle is a 10-cycle (flux tanh^10) next to four hexagons.
+    """
 
     embedding = _embedding("fake_fez", 24)
-    assert (embedding.num_qubits, embedding.cycle_rank, embedding.is_dynamic) == (66, 7, True)
+    assert (embedding.num_qubits, embedding.cycle_rank, embedding.is_dynamic) == (65, 5, True)
+    assert sorted(len(cycle) for cycle in embedding.cycles) == [6, 6, 6, 6, 10]
     spec = embedding.spec()
     bundle = build_heavy_hex_bundle(embedding, spec, 1.0)
     shots = 4000
