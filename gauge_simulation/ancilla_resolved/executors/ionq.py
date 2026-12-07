@@ -61,20 +61,23 @@ MIXED_INPUTS = ("random_basis", "purification")
 ERROR_MITIGATION_CHOICES = ("debiasing", "no_debiasing")
 
 #: Simulator noise-model names per IonQ device family.  qiskit-ionq 1.1.1
-#: does not validate names itself: its ``helpers.NATIVE_2Q_BY_FAMILY`` knows
-#: the families ``aria`` and ``forte``, and its README confirms ``"aria-1"``
-#: and ``"forte-1"`` (as examples).  ``"aria-2"`` and ``"forte-enterprise-1"``
-#: are UNVERIFIED (not confirmed by any source reachable offline): check them
-#: against IonQ's simulator documentation before use.  The README also
-#: notes that per-shot memory needs a QPU or a noisy simulator with
-#: ``memory=True``, and that mid-circuit measurement runs on the simulator
-#: only with a noise model.
+#: does not validate names itself (the IonQ API does): its
+#: ``helpers.NATIVE_2Q_BY_FAMILY`` knows the families ``aria`` and ``forte``.
+#: IonQ's simulator guide (docs.ionq.com, "Simulation with noise models",
+#: checked Dec 2026) lists ``"aria-1"``, ``"aria-2"``, ``"forte-1"`` and
+#: ``"forte-enterprise-1"``; ``"aria-2"`` is marked legacy (its QPU was
+#: retired in October 2025, the noise model is still offered).  The
+#: qiskit-ionq README notes that per-shot memory needs a QPU or a noisy
+#: simulator with ``memory=True``, and that mid-circuit measurement runs on
+#: the simulator only with a noise model.
 IONQ_NOISE_MODEL_VARIANTS: Mapping[str, tuple[str, ...]] = {
     "aria": ("aria-1", "aria-2"),
     "forte": ("forte-1", "forte-enterprise-1"),
 }
-#: Accepted names that no reachable source confirms (see above).
-UNVERIFIED_NOISE_MODELS = ("aria-2", "forte-enterprise-1")
+#: Names IonQ documents as legacy (device retired, noise model kept).
+LEGACY_NOISE_MODELS = ("aria-2",)
+#: Kept for compatibility: every listed name is now documented by IonQ.
+UNVERIFIED_NOISE_MODELS: tuple[str, ...] = ()
 
 #: Basis of the offline all-to-all dry run (two-qubit gate = CNOT).
 GENERIC_ALL_TO_ALL_BASIS = ("rz", "sx", "x", "cx")
@@ -84,9 +87,8 @@ _BACKEND_PATTERN = re.compile(r"^(simulator|qpu(\.[a-z0-9][a-z0-9._-]*)?)$")
 def supported_noise_models() -> tuple[str, ...]:
     """``"ideal"`` plus the noise models of the families qiskit-ionq knows.
 
-    ``"aria-2"`` and ``"forte-enterprise-1"`` are unverified
-    (:data:`UNVERIFIED_NOISE_MODELS`); ``"aria-1"`` and ``"forte-1"`` are
-    confirmed by the qiskit-ionq README.
+    All four named models are documented by IonQ; ``"aria-2"`` is legacy
+    (:data:`LEGACY_NOISE_MODELS`).
     """
 
     families: Sequence[str]
@@ -652,6 +654,7 @@ __all__ = [
     "IONQ_NOISE_MODEL_VARIANTS",
     "IonQExecutor",
     "IonQPlan",
+    "LEGACY_NOISE_MODELS",
     "MIXED_INPUTS",
     "execution_from_ionq_results",
     "expand_pauli_evolution",

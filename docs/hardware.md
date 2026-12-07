@@ -139,9 +139,13 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
 - **Backends.** `simulator` (cloud simulator) or `qpu.<device>`.
 - **Noise models** (cloud simulator only):
   - `ideal`;
-  - `aria-1` and `forte-1`, confirmed by the qiskit-ionq README;
-  - `aria-2` and `forte-enterprise-1`, accepted but **unverified**: check them
-    against IonQ's simulator documentation before use.
+  - `aria-1`, `forte-1` and `forte-enterprise-1`;
+  - `aria-2`, legacy: the Aria 2 QPU was retired in October 2025, but the
+    noise model is still offered.
+
+  These are the names in IonQ's guide "Simulation with noise models"
+  (docs.ionq.com, checked December 2026). qiskit-ionq does not validate
+  them; the IonQ API does.
 - **Error mitigation** (`error_mitigation=debiasing`): QPUs only. IonQ
   documents it for at least 500 shots.
 - **Random-basis inputs** (default `mixed_input=random_basis`):
