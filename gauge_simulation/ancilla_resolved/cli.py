@@ -333,17 +333,14 @@ def _print_json(value: object) -> None:
 def _qpu_seconds(plans) -> float | None:
     """Rough QPU time of all plans (experiments and same-job readout calibrations)."""
 
+    from .executors.ibm import plan_qpu_seconds
+
     total = 0.0
     for plan in plans:
-        estimate = plan.metadata.get("qpu_time_estimate")
-        if not estimate:
+        seconds = plan_qpu_seconds(plan.metadata)
+        if seconds is None:
             return None
-        total += float(estimate["seconds"])
-        calibration = plan.metadata.get("readout_calibration")
-        if calibration:
-            if calibration.get("qpu_time_estimate_seconds") is None:
-                return None
-            total += float(calibration["qpu_time_estimate_seconds"])
+        total += seconds
     return round(total, 3)
 
 

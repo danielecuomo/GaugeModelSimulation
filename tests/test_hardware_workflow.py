@@ -8,6 +8,7 @@ patched to fail (dry runs) or served by the planted model.
 from __future__ import annotations
 
 from dataclasses import replace
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -27,6 +28,7 @@ from gauge_simulation.ancilla_resolved import (
     load_run,
     rebuild_bundle,
     run_experiment_file,
+    run_preflight,
 )
 from gauge_simulation.ancilla_resolved import runs
 from gauge_simulation.ancilla_resolved.circuits import add_final_measurements
@@ -343,6 +345,9 @@ def test_experiment_runner_dry_run_and_planted_rehearsal(tmp_path) -> None:
     assert row["run_dir"].endswith("T-mini-hh6-beta1") and row["dynamic"] and not row["submitted"]
     run = load_run(row["run_dir"])
     assert run.manifest.compile_stats["z"]["swap_count"] == 0 and not run.manifest.jobs
+    estimate = run.manifest.compile_stats["z"]["metadata"]["qpu_time_estimate"]["seconds"]
+    assert (row["jobs"], row["swap_count"], row["problems"]) == (1, 0, {})
+    assert row["qpu_time_estimate_seconds"] == pytest.approx(estimate) and 0.2 < estimate < 0.3
     assert run.manifest.bundle["heavy_hex_gate_order"] == "pinned"
     assert row["predicted_energy"] == pytest.approx(_hexagon_energy(1.0))
 
@@ -352,10 +357,76 @@ def test_experiment_runner_dry_run_and_planted_rehearsal(tmp_path) -> None:
     assert [r["beta"] for r in rows] == [0.5, 1.5]
     for row in rows:
         assert row["submitted"] and row["status"] == {"ancilla": "DONE", "z": "DONE", "x": "DONE"}
+        assert (row["jobs"], row["swap_count"], row["qpu_time_estimate_seconds"]) == (3, None, None)
         assert row["measured_energy"] == pytest.approx(_hexagon_energy(row["beta"]), abs=0.2)
         summary = json.loads((Path(row["run_dir"]) / "analysis" / "summary.json").read_text())
         assert summary["planted_max_abs_z_score"] < 4.0
         assert summary["predictions"]["energy"] == pytest.approx(row["predicted_energy"])
+
+
+def test_run_preflight_sums_jobs_swaps_and_qpu_estimates() -> None:
+    metadata = {
+        "qpu_time_estimate": {"seconds": 1.0},
+        "readout_calibration": {"qpu_time_estimate_seconds": 2.0},
+    }
+    ibm = {"swap_count": 0, "problems": [], "metadata": metadata}
+    routed = {**ibm, "swap_count": 2, "problems": ["routing inserted 2 SWAP gate(s)"]}
+    assert run_preflight({"z": ibm, "x": routed}) == {
+        "jobs": 2,
+        "swap_count": 2,
+        "problems": {"x": ["routing inserted 2 SWAP gate(s)"]},
+        "qpu_time_estimate_seconds": 6.0,
+    }
+    no_estimate = {**ibm, "metadata": {**metadata, "readout_calibration": {"qubits": [0]}}}
+    assert run_preflight({"z": ibm, "x": no_estimate})["qpu_time_estimate_seconds"] is None
+    ionq = {"num_jobs": 4, "num_instances": 32, "problems": [], "metadata": {}}
+    assert run_preflight({"z": ionq}) == {
+        "jobs": 4,
+        "swap_count": None,
+        "problems": {},
+        "qpu_time_estimate_seconds": None,
+    }
+    assert run_preflight({})["jobs"] == 0 and run_preflight({})["qpu_time_estimate_seconds"] is None
+
+
+def test_run_experiment_script_prints_rows_and_a_preflight_line(tmp_path, capsys) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "run_experiment", ROOT / "scripts" / "run_experiment.py"
+    )
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    experiment = tmp_path / "mini.json"
+    experiment.write_text(
+        json.dumps(
+            {
+                "schema": "gauge-ite-experiment/1",
+                "name": "mini",
+                "provider": "ibm",
+                "backend": "fake_fez",
+                "shots": 1000,
+                "betas": [0.5, 1.0],
+                "bases": ["z", "x"],
+                "patches": [{"type": "heavy_hex", "spins": 6}],
+                "optimization_level": 1,
+                "provider_options": {"readout_calibration": True},
+            }
+        )
+    )
+    explode = AssertionError("dry run must not submit")
+    with mock.patch.object(IBMRuntimeExecutor, "submit_plan", side_effect=explode):
+        assert script.main([str(experiment), "--output-root", str(tmp_path / "runs")]) == 0
+    captured = capsys.readouterr()
+    rows = json.loads(captured.out)
+    assert [row["jobs"] for row in rows] == [2, 2] and all(row["problems"] == {} for row in rows)
+    total = sum(row["qpu_time_estimate_seconds"] for row in rows)
+    assert 2.8 < total < 3.3  # 4 jobs x (~0.25 s experiment + ~0.50 s calibration pair)
+    assert captured.err.strip() == (
+        f"preflight: 2 run(s), 4 job(s), 0 SWAP(s), QPU time ~{total:.1f} s plus per-job "
+        "overhead; runs with problems: none"
+    )
+    rows[1]["problems"] = {"z": ["routing inserted 1 SWAP gate(s)"]}
+    rows[1]["qpu_time_estimate_seconds"] = None
+    assert script.preflight_line(rows).endswith("QPU time unknown; runs with problems: hh6@1.0")
 
 
 @pytest.mark.slow
@@ -371,12 +442,18 @@ def test_shipped_experiment_files_dry_run_offline(tmp_path) -> None:
     for row in pilot:
         stats = load_run(row["run_dir"]).manifest.compile_stats
         assert all(s["swap_count"] == 0 and not s["problems"] for s in stats.values())
+        assert (row["jobs"], row["swap_count"], row["problems"]) == (3, 0, {})
+    # 18 jobs x (~1.0 s experiment + ~2.0 s same-job calibration) at 4000 shots on FakeFez
+    assert 50.0 < sum(row["qpu_time_estimate_seconds"] for row in pilot) < 60.0
     with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no IonQ provider")):
         (ionq,) = run_experiment_file(
             ROOT / "experiments" / "ionq_2x2_random_basis.json", output_root=tmp_path
         )
-    stats = load_run(ionq["run_dir"]).manifest.compile_stats["z"]
+    all_stats = load_run(ionq["run_dir"]).manifest.compile_stats
+    stats = all_stats["z"]
     assert (stats["num_qubits"], stats["num_instances"]) == (12, 32)
+    assert ionq["jobs"] == sum(s["num_jobs"] for s in all_stats.values())
+    assert ionq["qpu_time_estimate_seconds"] is None
 
 
 # ------------------------------------------------------------ planted, misc

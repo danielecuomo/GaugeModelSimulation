@@ -26,6 +26,7 @@ from .runs import (
     load_run,
     rebuild_bundle,
     run_experiment_file,
+    run_preflight,
     submit_run,
 )
 from .measurements import conditioned_energy_from_counts
@@ -91,6 +92,7 @@ __all__ = [
     "reconstruct_class_log_partitions",
     "run_aer_experiment",
     "run_experiment_file",
+    "run_preflight",
     "submit_run",
 ]
 

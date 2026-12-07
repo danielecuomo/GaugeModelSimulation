@@ -1450,6 +1450,43 @@ def _experiment_bundles(config: Mapping[str, Any], executor: Any):
             yield f"{patch['rows']}x{patch['cols']}", beta, bundle, predictions
 
 
+def run_preflight(compile_stats: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """What a run would send, from its manifest's ``compile_stats``.
+
+    ``jobs``: provider jobs (one per basis; IonQ plans may group instances
+    into several). ``swap_count``: SWAPs inserted over all bases (``None``
+    when no basis was transpiled). ``problems``: ``{basis: [...]}`` for the
+    bases that have any. ``qpu_time_estimate_seconds``: the rough IBM
+    estimate summed over bases, same-job readout calibration included
+    (:func:`executors.ibm.plan_qpu_seconds`); ``None`` when a basis has none
+    (other providers, missing durations). Per-job overhead is not included.
+    """
+
+    from .executors.ibm import plan_qpu_seconds
+
+    jobs = 0
+    swaps: list[int] = []
+    problems: dict[str, list[str]] = {}
+    seconds: float | None = 0.0
+    for basis, stats in compile_stats.items():
+        jobs += int(stats.get("num_jobs", 1))
+        if stats.get("swap_count") is not None:
+            swaps.append(int(stats["swap_count"]))
+        if stats.get("problems"):
+            problems[str(basis)] = [str(problem) for problem in stats["problems"]]
+        metadata = stats.get("metadata")
+        estimate = plan_qpu_seconds(metadata) if isinstance(metadata, Mapping) else None
+        seconds = None if seconds is None or estimate is None else seconds + estimate
+    return {
+        "jobs": jobs,
+        "swap_count": sum(swaps) if swaps else None,
+        "problems": problems,
+        "qpu_time_estimate_seconds": (
+            None if seconds is None or not compile_stats else round(seconds, 3)
+        ),
+    }
+
+
 def run_experiment_file(
     experiment: Mapping[str, Any] | str | Path,
     *,
@@ -1468,7 +1505,8 @@ def run_experiment_file(
     Runs on local backends (fake IBM devices, planted, Aer) are then fetched
     and analysed in this session.  Remote jobs are only recorded; fetch them
     later with ``gauge-ite jobs fetch <run_dir>``.  Returns one summary row
-    per run.
+    per run, with the :func:`run_preflight` fields (jobs, SWAPs, problems,
+    rough QPU time) to check before submitting.
     """
 
     from .config import load_experiment_file, validate_experiment_file
@@ -1502,6 +1540,7 @@ def run_experiment_file(
                 for stats in run.manifest.compile_stats.values()
             ),
             "predicted_energy": None if predictions is None else predictions["energy"],
+            **run_preflight(run.manifest.compile_stats),
         }
         if submit:
             jobs = submit_run(run, executor, bundle)
@@ -1539,6 +1578,7 @@ __all__ = [
     "redact_secrets",
     "refresh_status",
     "run_experiment_file",
+    "run_preflight",
     "spec_from_model",
     "submit_run",
     "write_counts",

@@ -1038,10 +1038,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             plan.metadata.get("readout_calibration") if plan.calibration_circuits else None
         )
         pubs = [plan.transpiled_circuit, *plan.calibration_circuits]
-        local = (plan.metadata.get("qpu_time_estimate") or {}).get("seconds")
-        if local is not None and calibration is not None:
-            extra = calibration.get("qpu_time_estimate_seconds")
-            local = None if extra is None else float(local) + float(extra)
+        local = plan_qpu_seconds(plan.metadata)
         report: dict[str, Any] = {
             "basis": plan.basis,
             "backend": name,
@@ -1050,7 +1047,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             "job_id": None,
             "status": None,
             "quantum_seconds_estimate": None,
-            "local_estimate_seconds": None if local is None else round(float(local), 3),
+            "local_estimate_seconds": None if local is None else round(local, 3),
             "decoded": False,
             "note": "dry run on the device's mock counterpart: no QPU time, random mock data",
         }
@@ -1167,6 +1164,26 @@ def qpu_time_estimate(
     }
 
 
+def plan_qpu_seconds(metadata: Mapping[str, Any]) -> float | None:
+    """Rough QPU seconds of one compiled IBM job, from a plan's ``metadata``.
+
+    The experiment circuit's :func:`qpu_time_estimate` plus, when the plan
+    carries same-job readout calibration, the estimate of its calibration
+    pubs. ``None`` when either is unknown. Accepts ``CompiledPlan.metadata``
+    and the ``metadata`` of a saved ``compile_stats`` entry alike.
+    """
+
+    estimate = metadata.get("qpu_time_estimate")
+    seconds = _json_number(estimate.get("seconds")) if isinstance(estimate, Mapping) else None
+    calibration = metadata.get("readout_calibration")
+    if seconds is None or not calibration:
+        return seconds
+    if not isinstance(calibration, Mapping):
+        return None
+    extra = _json_number(calibration.get("qpu_time_estimate_seconds"))
+    return None if extra is None else seconds + extra
+
+
 def is_local_backend(backend: Any) -> bool:
     """True for fake/simulator backends that never reach a real QPU."""
 
@@ -1221,6 +1238,7 @@ __all__ = [
     "is_local_backend",
     "measured_device_qubits",
     "parse_emulator_name",
+    "plan_qpu_seconds",
     "qpu_time_estimate",
     "readout_calibration_circuits",
     "readout_calibration_payload",

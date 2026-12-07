@@ -341,6 +341,19 @@ samples the exact planted model, needs no Aer and no device, and is seeded.
 With `--submit`, local runs are fetched and analysed at once, and remote runs
 are left for `gauge-ite jobs fetch`.
 
+Each printed row (one per run, JSON on stdout) carries the checks to make
+before submitting (`runs.run_preflight`, read from the manifest's
+`compile_stats`): `jobs` (provider jobs: one per basis, or IonQ's job
+groups), `swap_count` (SWAPs over all bases; null when nothing was
+transpiled), `problems` (per basis, only bases with any) and
+`qpu_time_estimate_seconds` (the rough IBM estimate, same-job calibration
+included; null when unknown). A one-line total goes to stderr; for the pilot
+on FakeFez:
+
+```text
+preflight: 6 run(s), 18 job(s), 0 SWAP(s), QPU time ~54.6 s plus per-job overhead; runs with problems: none
+```
+
 The format has schema `gauge-ite-experiment/1`. It is validated by
 `config.validate_experiment_file`, which rejects unknown and credential-like
 keys.
