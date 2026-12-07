@@ -52,6 +52,10 @@ the planted model, Aer) until you pass `--submit`.
    - `--bases ancilla,z,x`: bases to compile.
    - `--shots`, `--optimization-level` (default 1), `--seed` (transpiler seed).
    - `--input {measure_plus,zero,basis}` and `--basis-bits`: input state (see step 3).
+   - `--gate-order {pinned,compact}`: `pinned` (default) adds barriers that keep
+     prepared states from idling whether the device schedules early or late;
+     `compact` has the fewest CZ layers and no barriers. Same gates either way
+     (`docs/physics.md`, sections 3 and 5).
 
    **Broken couplers.** IBM calibrations report a coupler whose two-qubit gate
    failed calibration with error 1.0; the FakeFez snapshot has 7 of 176, e.g.
@@ -118,8 +122,12 @@ the planted model, Aer) until you pass `--submit`.
    (`gauge_simulation.ancilla_resolved.backends`). It keeps Aer's gate errors
    and adds the asymmetric readout errors the device publishes
    (`prob_meas1_prep0`, `prob_meas0_prep1`) and thermal relaxation of idle
-   qubits: each circuit is scheduled as late as possible with the device
-   durations and every idle gap gets the T1/T2 channel of its qubit. Its
+   qubits: each circuit is scheduled with the device durations, as late as
+   possible (default) or as soon as possible (`scheduling="asap"`), and every
+   idle gap gets the T1/T2 channel of its qubit. How the device places idle
+   time is not published, so run both. The heavy-hex circuits use the pinned
+   gate order by default (`docs/physics.md`, sections 3 and 5), which keeps
+   prepared states from waiting under either schedule. The emulator's
    readout errors go into the calibration snapshot, so step 7 mitigates with
    exactly the values applied. Circuits with control flow need
    `idle_noise=False`; the heavy-hex circuits have none. The emulator is an
@@ -273,6 +281,7 @@ keys.
 | `backend` | heavy-hex | device or fake backend that hosts the patches (`fake_fez`); IonQ: `simulator` |
 | `bases` | no | `["ancilla", "z", "x"]` for heavy-hex, else `["z", "x"]` |
 | `input` | no | heavy-hex input `measure_plus`, `zero` or `basis` (`measure_plus`) |
+| `gate_order` | no | heavy-hex gate order `pinned` or `compact` (`pinned`) |
 | `gamma`, `eta` | no | uniform couplings (pi/4) |
 | `calibration` | no | calibration-aware embedding (true); broken couplers are avoided either way |
 | `exclude` | no | device qubits never used ([]) |
@@ -337,7 +346,7 @@ QPY file per basis.
 | `input_strategy` | e.g. `measure_plus`, `random_basis`, `purification` |
 | `model` | lattice (description, label, edges), `gamma`, `eta`, compiled bond signs, `spec` |
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
-| `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit) |
+| `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` (absent in older runs, which used `compact`) |
 | `calibration` | IBM calibration snapshot of the used qubits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
 | `jobs` | per basis: `job_ids`, `status`, `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors) |

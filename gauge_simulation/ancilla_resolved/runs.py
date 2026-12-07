@@ -449,7 +449,10 @@ def _rebuild_generic(
 def _rebuild_heavy_hex(
     spec: TFIMSpec, protocol: ITEProtocol, bundle_info: Mapping[str, Any]
 ) -> CircuitBundle:
-    """Rebuild from the embedding JSON that ``build_heavy_hex_bundle`` stores."""
+    """Rebuild from the embedding JSON and gate order that ``build_heavy_hex_bundle`` stores.
+
+    Manifests without ``heavy_hex_gate_order`` predate the option and used ``"compact"``.
+    """
 
     from .heavy_hex import HoneycombEmbedding
     from .workflows import heavy_hex_bundle
@@ -461,13 +464,18 @@ def _rebuild_heavy_hex(
         )
     basis_bits = protocol.basis_bits if protocol.input_mode == "basis" else None
     return heavy_hex_bundle(
-        HoneycombEmbedding.from_dict(data), spec, protocol.beta, protocol.input_mode, basis_bits
+        HoneycombEmbedding.from_dict(data),
+        spec,
+        protocol.beta,
+        protocol.input_mode,
+        basis_bits,
+        gate_order=bundle_info.get("heavy_hex_gate_order", "compact"),
     )
 
 
 #: Bundle kind -> ``rebuilder(spec, protocol, bundle_info) -> CircuitBundle``.
 #: ``bundle_info`` is the manifest's ``bundle`` section (kind, physical
-#: layout, layout backend, heavy-hex embedding).  Register a rebuilder for
+#: layout, layout backend, heavy-hex embedding and gate order).  Register a rebuilder for
 #: new bundle kinds to analyse their runs without passing ``bundle=``.
 BUNDLE_REBUILDERS: dict[
     str, Callable[[TFIMSpec, ITEProtocol, Mapping[str, Any]], CircuitBundle]
@@ -644,9 +652,11 @@ def create_run(
         strategy = getattr(bundle, "input_strategy", None) or bundle.protocol.input_mode
     environment = environment_report(backend)
     bundle_info = bundle_description(bundle)
-    embedding = (bundle.circuit.metadata or {}).get("heavy_hex_embedding")
+    metadata = bundle.circuit.metadata or {}
+    embedding = metadata.get("heavy_hex_embedding")
     if embedding is not None:
         bundle_info["heavy_hex_embedding"] = embedding
+        bundle_info["heavy_hex_gate_order"] = metadata.get("gate_order", "compact")
     sampler_options = getattr(executor, "sampler_options", None)
     manifest = RunManifest(
         run_id=path.name,
@@ -1170,7 +1180,12 @@ def _experiment_bundles(config: Mapping[str, Any], executor: Any):
             )
             for beta in config["betas"]:
                 bundle = heavy_hex_bundle(
-                    embedding, spec, beta, config["input"], patch["basis_bits"]
+                    embedding,
+                    spec,
+                    beta,
+                    config["input"],
+                    patch["basis_bits"],
+                    gate_order=config["gate_order"],
                 )
                 yield f"hh{patch['spins']}", beta, bundle, planted_predictions(spec, beta)
             continue

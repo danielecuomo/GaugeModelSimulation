@@ -26,9 +26,26 @@ with θ_j = ``ite_angle(beta, 1, c_j, "exact_kraus")`` and ``c_j`` the signed
 coefficient of term ``j`` (package term order: bonds in ``lattice.edges``
 order, then fields). Bond Kraus factors commute and fields act on distinct
 spins, so the circuit equals the spec-ordered product as long as every field of
-spin ``v`` follows all bonds incident to ``v``; bonds are scheduled in parallel
-CZ layers (a proper colouring of the ancilla-spin CZ pairs: 3 layers when some
-spin has three bonds, otherwise 2, e.g. for a lone hexagon).
+spin ``v`` follows all bonds incident to ``v``. The CZs are ordered by a proper
+colouring of the ancilla-spin CZ pairs (3 colours when some spin has three
+bonds, otherwise 2, e.g. for a lone hexagon).
+
+Gate orders (``gate_order``; both give the same gates and the same instrument):
+
+* ``"pinned"`` (default): on every spin the CZs with ancillas that are reused
+  for fields come first, and barriers pin each preparation to the qubits it
+  acts on next (a bond ancilla's RY to its two spins; a field ancilla's RY and
+  CX to its spin). Prepared ancillas then wait at most a few gate times for
+  their first two-qubit gate and for their measurement, whether the device
+  runs operations as soon or as late as possible.
+* ``"compact"``: the CZs in the fewest parallel layers (one per colour), no
+  barriers. Scheduled as soon as possible, the RYs run at the start and wait
+  through the scratch measurement of ``"measure_plus"``, and the H that turns
+  a field's CX into a CZ leaves its spin in the X basis while a reused ancilla
+  is measured and reset. Scheduled as late as possible, CZs that precede a
+  reused ancilla's CZ on a spin are pulled early, and their bond ancillas wait,
+  entangled with the spins, for the final measurement layer.
+  (``docs/physics.md``, section 5, has the emulator numbers.)
 
 Inputs (``input_strategy``):
 
@@ -71,6 +88,8 @@ from .topology import GraphLattice, complete_cycle_basis, edge_cycle_from_walk
 
 EMBEDDING_FORMAT = "heavy_hex_embedding/v1"
 HEAVY_HEX_INPUT_STRATEGIES = ("measure_plus", "zero", "basis")
+#: Gate orders of :func:`build_heavy_hex_bundle` (module docstring).
+HEAVY_HEX_GATE_ORDERS = ("pinned", "compact")
 OBJECTIVES = ("cycles",)
 #: Two-qubit gate error at or above which a coupler counts as broken. IBM
 #: calibrations report broken couplers with error 1.0 (FakeFez: 7 of 176).
@@ -896,6 +915,8 @@ def build_heavy_hex_bundle(
     beta: float,
     input_strategy: str = "measure_plus",
     basis_bits: Sequence[int] | None = None,
+    *,
+    gate_order: str = "pinned",
 ) -> CircuitBundle:
     """Build the one-step SWAP-free heavy-hex circuit for ``spec`` on ``embedding``.
 
@@ -907,10 +928,13 @@ def build_heavy_hex_bundle(
     angle_mapping="exact_kraus", architecture="coherent_reuse",
     input_mode=input_strategy, basis_bits=basis_bits)``, so
     ``build_heavy_hex_bundle(embedding, spec, p.beta, input_strategy=p.input_mode,
-    basis_bits=p.basis_bits)`` rebuilds it from ``p = bundle.protocol``.
+    basis_bits=p.basis_bits, gate_order=m["gate_order"])`` rebuilds it from
+    ``p = bundle.protocol`` and ``m = bundle.circuit.metadata``.
     ``input_strategy`` is ``"measure_plus"``, ``"zero"`` or ``"basis"`` (module
     docstring); ``basis_bits`` (one 0/1 per spin) is required for ``"basis"``
-    and refused otherwise. The embedding is stored as JSON in
+    and refused otherwise. ``gate_order`` is ``"pinned"`` (default) or
+    ``"compact"`` (module docstring): it only reorders commuting gates and adds
+    barriers. The embedding is stored as JSON in
     ``circuit.metadata["heavy_hex_embedding"]`` (see :func:`embedding_from_bundle`).
     """
 
@@ -919,6 +943,11 @@ def build_heavy_hex_bundle(
             f"input_strategy must be one of {list(HEAVY_HEX_INPUT_STRATEGIES)}, "
             f"received {input_strategy!r}."
         )
+    if gate_order not in HEAVY_HEX_GATE_ORDERS:
+        raise ValueError(
+            f"gate_order must be one of {list(HEAVY_HEX_GATE_ORDERS)}, received {gate_order!r}."
+        )
+    pinned = gate_order == "pinned"
     bits: tuple[int, ...] | None = None
     if input_strategy == "basis":
         if basis_bits is None:
@@ -970,20 +999,27 @@ def build_heavy_hex_bundle(
             if bit:
                 circuit.x(spin)
 
-    for b in range(num_bonds):
+    for b, (u, v) in enumerate(embedding.edges):
+        if pinned:
+            circuit.barrier(bond_logical[b], u, v)
         circuit.ry(2 * angles[b], bond_logical[b])
-    for spin, bond in enumerate(embedding.field_reuse_bonds):
-        if bond is None:
-            circuit.ry(2 * angles[num_bonds + spin], field_logical[spin])
+    if not pinned:
+        for spin, bond in enumerate(embedding.field_reuse_bonds):
+            if bond is None:
+                circuit.ry(2 * angles[num_bonds + spin], field_logical[spin])
 
     half_edges = [
         (bond_logical[b], site) for b, (u, v) in enumerate(embedding.edges) for site in (u, v)
     ]
     colours = _bipartite_edge_colouring(half_edges)
-    for colour in sorted(set(colours)):
-        for (ancilla, site), value in zip(half_edges, colours):
-            if value == colour:
-                circuit.cz(ancilla, site)
+    reused = {bond_logical[b] for b in embedding.field_reuse_bonds if b is not None}
+    # CZs colour by colour; with "pinned", the CZs of reused ancillas come first.
+    order = sorted(
+        range(len(half_edges)),
+        key=lambda i: (pinned and half_edges[i][0] not in reused, colours[i]),
+    )
+    for i in order:
+        circuit.cz(*half_edges[i])
 
     for b in range(num_bonds):
         circuit.h(bond_logical[b])
@@ -994,6 +1030,9 @@ def build_heavy_hex_bundle(
         ancilla = field_logical[spin]
         if bond is not None:
             circuit.reset(ancilla)
+        if pinned:
+            circuit.barrier(ancilla, spin)
+        if bond is not None or pinned:
             circuit.ry(2 * angles[num_bonds + spin], ancilla)
         circuit.cx(ancilla, spin)
         circuit.h(ancilla)
@@ -1017,6 +1056,7 @@ def build_heavy_hex_bundle(
         "beta": protocol.beta,
         "input_mode": protocol.input_mode,
         "basis_bits": None if bits is None else list(bits),
+        "gate_order": gate_order,
         "system_qubits": list(layout.system_qubits),
         "record_qubits_by_step": [list(record_qubits)],
         "purification_qubits": [],
@@ -1160,6 +1200,7 @@ __all__ = [
     "EMBEDDING_FORMAT",
     "MAX_COUPLER_ERROR",
     "MAX_READOUT_ERROR",
+    "HEAVY_HEX_GATE_ORDERS",
     "HEAVY_HEX_INPUT_STRATEGIES",
     "HoneycombEmbedding",
     "build_heavy_hex_bundle",

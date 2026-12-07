@@ -505,12 +505,17 @@ def heavy_hex_bundle(
     beta: float,
     input_strategy: str = "measure_plus",
     basis_bits: Sequence[int] | None = None,
+    *,
+    gate_order: str = "pinned",
 ):
     """Call :func:`heavy_hex.build_heavy_hex_bundle`; ``basis_bits`` only for ``"basis"``.
 
     ``"measure_plus"`` (default) prepares the maximally mixed input with
     mid-circuit measurements; ``"zero"`` and ``"basis"`` give a static
-    circuit and, by gauge covariance, the same gauge-invariant observables.
+    circuit (unless an ancilla is reused) and, by gauge covariance, the same
+    gauge-invariant observables. ``gate_order`` is ``"pinned"`` (default) or
+    ``"compact"``: the same gates and instrument, with or without the order and
+    barriers that keep prepared ancillas from waiting under either schedule.
     """
 
     from .heavy_hex import build_heavy_hex_bundle
@@ -518,7 +523,9 @@ def heavy_hex_bundle(
     if input_strategy != "basis":
         if basis_bits is not None:
             raise ValueError("basis_bits is only used with input 'basis'.")
-        return build_heavy_hex_bundle(embedding, spec, beta, input_strategy=input_strategy)
+        return build_heavy_hex_bundle(
+            embedding, spec, beta, input_strategy=input_strategy, gate_order=gate_order
+        )
     if basis_bits is None or len(basis_bits) != embedding.num_spins:
         raise ValueError(f"input 'basis' needs basis_bits with {embedding.num_spins} bits.")
     return build_heavy_hex_bundle(
@@ -527,6 +534,7 @@ def heavy_hex_bundle(
         beta,
         input_strategy=input_strategy,
         basis_bits=tuple(int(bit) for bit in basis_bits),
+        gate_order=gate_order,
     )
 
 

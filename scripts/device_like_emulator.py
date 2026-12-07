@@ -6,11 +6,13 @@ Usage (from the repository root)::
     python scripts/device_like_emulator.py --quick            # 4000 shots, 4 inputs, ~1 min
     python scripts/device_like_emulator.py --no-idle-noise    # Aer gate errors + asymmetric readout only
     python scripts/device_like_emulator.py --scheduling asap  # idle time as soon as possible
+    python scripts/device_like_emulator.py --gate-order compact  # no barriers, fewest CZ layers
     python scripts/device_like_emulator.py --terms --output emulator.csv
 
 A honeycomb patch is placed on a fake IBM device (FakeFez by default) with the
-calibration-aware embedding of the pilot, and every input of the list below is
-run in the z and x bases on
+calibration-aware embedding of the pilot, and the pilot circuit (pinned gate
+order; ``--gate-order compact`` for the other) is run for every input of the
+list below in the z and x bases on
 :class:`~gauge_simulation.ancilla_resolved.backends.DeviceLikeEmulator`: Aer's
 ``NoiseModel.from_backend`` gate errors, the asymmetric readout errors the
 device publishes, and thermal relaxation of idle qubits in an ALAP schedule
@@ -79,6 +81,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="alap",
         help="placement of idle time: as late (default) or as soon as possible",
     )
+    parser.add_argument(
+        "--gate-order",
+        choices=("pinned", "compact"),
+        default="pinned",
+        help="heavy-hex gate order (default pinned; compact: fewest CZ layers, no barriers)",
+    )
     parser.add_argument("--quick", action="store_true", help="4000 shots, no random inputs")
     parser.add_argument("--terms", action="store_true", help="print per-term ratios")
     parser.add_argument("--output", help="write one CSV row per input and estimator")
@@ -133,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
     exact = native_energy(spec, args.beta)
     print(
         f"{emulator.name}: idle noise {emulator.idle_noise} ({emulator.scheduling.upper()}); "
-        f"{args.spins}-spin patch on "
+        f"{args.gate_order} gate order; {args.spins}-spin patch on "
         f"{embedding.spin_qubits}; beta {args.beta}; exact E {exact:+.4f}; "
         f"{args.shots} shots per basis"
     )
@@ -148,7 +156,8 @@ def main(argv: list[str] | None = None) -> int:
     results: list[InputResult] = []
     for index, (mode, bits) in enumerate(input_list(args.spins, args.random_inputs, args.input_seed)):
         bundle = build_heavy_hex_bundle(
-            embedding, spec, args.beta, input_strategy=mode, basis_bits=bits
+            embedding, spec, args.beta, input_strategy=mode, basis_bits=bits,
+            gate_order=args.gate_order,
         )
         counts: dict[str, dict[str, int]] = {}
         circuits = {}

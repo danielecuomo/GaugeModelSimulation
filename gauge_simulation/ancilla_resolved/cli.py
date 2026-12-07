@@ -357,7 +357,9 @@ def _command_heavy_hex(args) -> int:
         gamma=args.gamma,
         eta=args.eta,
     )
-    bundle = heavy_hex_bundle(embedding, spec, args.beta, args.input, args.basis_bits)
+    bundle = heavy_hex_bundle(
+        embedding, spec, args.beta, args.input, args.basis_bits, gate_order=args.gate_order
+    )
     predictions = planted_predictions(spec, args.beta)
     plans = {basis: executor.compile(bundle, basis) for basis in args.bases}
     report: dict[str, object] = {
@@ -370,6 +372,7 @@ def _command_heavy_hex(args) -> int:
         "beta": args.beta,
         "input": args.input,
         "basis_bits": None if args.basis_bits is None else list(args.basis_bits),
+        "gate_order": args.gate_order,
         "dynamic": any(plan.dynamic for plan in plans.values()),
         "embedding": {
             **embedding.summary(),
@@ -626,6 +629,15 @@ def build_parser() -> argparse.ArgumentParser:
     heavy.add_argument("--exclude", type=_qubit_values, default=(), metavar="Q1,Q2")
     heavy.add_argument("--input", choices=("measure_plus", "zero", "basis"), default="measure_plus")
     heavy.add_argument("--basis-bits", type=_bit_values, help="One bit per spin for --input basis.")
+    heavy.add_argument(
+        "--gate-order",
+        choices=("pinned", "compact"),
+        default="pinned",
+        help=(
+            "pinned (default): barriers keep prepared ancillas from waiting under an early or "
+            "late schedule; compact: fewest CZ layers, no barriers. Same gates either way."
+        ),
+    )
     heavy.add_argument("--bases", type=_basis_names, default=("ancilla", "z", "x"))
     heavy.add_argument("--shots", type=int, default=4000)
     heavy.add_argument("--seed", type=int, default=2026, help="Transpiler seed.")

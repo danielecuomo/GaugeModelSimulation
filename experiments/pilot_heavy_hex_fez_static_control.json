@@ -14,6 +14,7 @@
   "gamma": 0.7853981633974483,
   "eta": 0.7853981633974483,
   "input": "basis",
+  "gate_order": "pinned",
   "calibration": true,
   "optimization_level": 1,
   "notes": "basis_bits from numpy.random.default_rng(2026); on the FakeFez hexagon they give z'_u z'_v = -1 on two of the six bonds, so the raw record means E[s_b] = t_b z'_u z'_v carry both signs. Create it right after the pilot so both use the same calibration and patch. Submit only after the explicit go-ahead."

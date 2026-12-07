@@ -216,6 +216,8 @@ class ExperimentConfig:
 EXPERIMENT_SCHEMA = "gauge-ite-experiment/1"
 #: Input strategies of heavy-hex bundles (``build_heavy_hex_bundle``).
 HEAVY_HEX_INPUTS = ("measure_plus", "zero", "basis")
+#: Gate orders of heavy-hex bundles (``build_heavy_hex_bundle``).
+HEAVY_HEX_GATE_ORDERS = ("pinned", "compact")
 EXPERIMENT_PROVIDERS = ("aer", "ibm", "ionq", "planted")
 _BASES = ("ancilla", "z", "x")
 _NAME_CHARACTERS = frozenset(
@@ -236,6 +238,7 @@ _EXPERIMENT_FIELDS = frozenset(
         "gamma",
         "eta",
         "input",
+        "gate_order",
         "calibration",
         "exclude",
         "optimization_level",
@@ -327,7 +330,8 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
     and ``patches``.  Optional (default): ``description``, ``backend``,
     ``seed`` (2026), ``bases`` (``["ancilla", "z", "x"]`` with heavy-hex
     patches, else ``["z", "x"]``), ``gamma`` and ``eta`` (pi/4), ``input``
-    (heavy-hex input strategy, ``"measure_plus"``), ``calibration`` (true:
+    (heavy-hex input strategy, ``"measure_plus"``), ``gate_order`` (heavy-hex
+    gate order, ``"pinned"``, or ``"compact"``), ``calibration`` (true:
     calibration-aware embedding), ``exclude`` (qubits never used),
     ``optimization_level``, ``protocol`` (ITEProtocol fields for rectangular
     patches), ``provider_options``, ``profile`` and ``instance`` (IBM profile
@@ -363,6 +367,9 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
     input_strategy = data.get("input", "measure_plus")
     if input_strategy not in HEAVY_HEX_INPUTS:
         raise ValueError(f"input must be one of {list(HEAVY_HEX_INPUTS)}.")
+    gate_order = data.get("gate_order", "pinned")
+    if gate_order not in HEAVY_HEX_GATE_ORDERS:
+        raise ValueError(f"gate_order must be one of {list(HEAVY_HEX_GATE_ORDERS)}.")
     patches = data.get("patches")
     if not isinstance(patches, list) or not patches:
         raise ValueError("patches must be a non-empty list.")
@@ -411,6 +418,7 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
         "gamma": _number(data.get("gamma", math.pi / 4), "gamma"),
         "eta": _number(data.get("eta", math.pi / 4), "eta"),
         "input": input_strategy,
+        "gate_order": gate_order,
         "calibration": data.get("calibration", True),
         "exclude": _qubit_list(data.get("exclude", []), "exclude"),
         "optimization_level": level,

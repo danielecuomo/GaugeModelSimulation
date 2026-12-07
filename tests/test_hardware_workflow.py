@@ -67,6 +67,7 @@ def test_heavy_hex_dry_run_reports_embedding_plans_and_predictions(capsys) -> No
     assert (embedding["qubits"], embedding["bonds"], embedding["two_qubit_gates"]) == (18, 6, 18)
     assert len(embedding["physical_layout"]) == 18
     assert report["dynamic"] is True  # measure_plus input: mid-circuit measurements
+    assert report["gate_order"] == "pinned"
     assert set(report["plans"]) == {"ancilla", "z", "x"}
     for plan in report["plans"].values():
         assert (plan["swap_count"], plan["problems"], plan["two_qubit_gate_count"]) == (0, [], 18)
@@ -90,6 +91,12 @@ def test_heavy_hex_dry_run_reports_embedding_plans_and_predictions(capsys) -> No
     )
     assert 21 not in avoided["embedding"]["physical_layout"]
     assert not avoided["embedding"]["calibration_aware"] and set(avoided["plans"]) == {"z"}
+
+    compact = _cli_json(
+        ["heavy-hex", "--spins", "6", "--bases", "z", "--gate-order", "compact"], capsys
+    )
+    assert compact["gate_order"] == "compact"
+    assert compact["plans"]["z"]["two_qubit_gate_count"] == 18
 
 
 def test_heavy_hex_inputs_and_device_backends_are_checked(capsys) -> None:
@@ -115,12 +122,18 @@ def test_heavy_hex_save_rebuild_and_local_submission(tmp_path, capsys) -> None:
     run = load_run(report["run_dir"])
     assert run.manifest.bundle["kind"] == "heavy_hex" and not run.manifest.jobs
     assert run.manifest.bundle["heavy_hex_embedding"]["spin_qubits"] == FEZ_HEXAGON
+    assert run.manifest.bundle["heavy_hex_gate_order"] == "pinned"
     assert run.load_predictions()["energy"] == pytest.approx(_hexagon_energy(1.0))
     rebuilt = rebuild_bundle(load_run(run.path))
-    assert rebuilt.kind == "heavy_hex"
+    assert rebuilt.kind == "heavy_hex" and rebuilt.circuit.metadata["gate_order"] == "pinned"
     assert list(rebuilt.physical_layout) == run.manifest.bundle["physical_layout"]
     for basis in ("z", "x"):
         assert add_final_measurements(rebuilt, basis) == run.load_circuits(basis)[0]
+    # Manifests written before the gate order was recorded used the compact order.
+    legacy = {k: v for k, v in run.manifest.bundle.items() if k != "heavy_hex_gate_order"}
+    old = runs.BUNDLE_REBUILDERS["heavy_hex"](rebuilt.spec, rebuilt.protocol, legacy)
+    assert old.circuit.metadata["gate_order"] == "compact"
+    assert "barrier" not in old.circuit.count_ops()
     with pytest.raises(SystemExit):
         main(["jobs", "status", str(run.path)])
     assert "dry run" in capsys.readouterr().err
@@ -244,12 +257,15 @@ def test_experiment_files_are_validated_strictly() -> None:
         "patches": [{"type": "heavy_hex", "spins": 6}],
     }
     assert validate_experiment_file(base)["calibration"] is True
+    assert validate_experiment_file(base)["gate_order"] == "pinned"
+    assert validate_experiment_file({**base, "gate_order": "compact"})["gate_order"] == "compact"
     bad = [
         ({"shot": 5}, r"Unknown experiment key\(s\) \['shot'\]"),
         ({"profile_token": "x"}, "looks like a credential"),
         ({"provider_options": {"api_key": "x"}}, "looks like a credential"),
         ({"patches": [{"type": "heavy_hex", "spins": 6, "qubits": 3}]}, r"unknown key\(s\)"),
         ({"input": "basis"}, "basis_bits is required"),
+        ({"gate_order": "layered"}, "gate_order must be one of"),
         ({"provider": "ionq"}, "heavy_hex patches run with provider"),
         ({"backend": "auto"}, "need backend"),
         ({"schema": "v0"}, "schema must be"),
@@ -279,6 +295,7 @@ def test_experiment_runner_dry_run_and_planted_rehearsal(tmp_path) -> None:
     assert row["run_dir"].endswith("T-mini-hh6-beta1") and row["dynamic"] and not row["submitted"]
     run = load_run(row["run_dir"])
     assert run.manifest.compile_stats["z"]["swap_count"] == 0 and not run.manifest.jobs
+    assert run.manifest.bundle["heavy_hex_gate_order"] == "pinned"
     assert row["predicted_energy"] == pytest.approx(_hexagon_energy(1.0))
 
     rehearsal = {**experiment, "provider": "planted", "bases": ["ancilla", "z", "x"]}

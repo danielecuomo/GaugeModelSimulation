@@ -119,14 +119,25 @@ Measuring $r$ applies $K_s$ with $s=(-1)^r$, so bit 0 ↔ $s=+1$.
 **Field.** RY$(2\theta)$, CX$(a\to v)$, H, measure: the same algebra with $X_v$
 in place of $Z_uZ_v$.
 
-**Order and cost.** The CZs are diagonal and commute. They are scheduled by a
-proper colouring of the (ancilla, spin) pairs into at most 3 layers (König's
-theorem: the graph is bipartite with maximum degree 3). Every field acts after
+**Order and cost.** The CZs are diagonal and commute. Every field acts after
 all CZs on its spin, because $X_v$ does not commute with $Z_uZ_v$; this
-reproduces the term order bonds → fields. A patch with $n$ spins and $|E|$
-bonds uses $2|E|+n$ two-qubit gates and $n+|E|+(\text{free field ancillas})$
-qubits: 18 and 18 for the 6-spin hexagon, 46 and 39 for the 14-spin patch, 80
-and 65 for the 24-spin patch on FakeFez.
+reproduces the term order bonds → fields. Within that constraint the order is
+free, and it decides where the device leaves prepared states idle (section 5).
+`gate_order="compact"` runs the CZs in the fewest parallel layers, a proper
+colouring of the (ancilla, spin) pairs into at most 3 layers (König's theorem:
+the graph is bipartite with maximum degree 3), without barriers.
+`gate_order="pinned"` (the default) runs, on every spin, the CZs of the
+ancillas that are reused for fields first, and adds barriers that pin each
+preparation to the qubits it acts on next: $\mathrm{RY}_b$ to the two spins of
+bond $b$, and the RY and CX of a field to its spin. On the 14-spin FakeFez
+patch it needs 5 CZ layers instead of 3, and 6.77 µs instead of 6.72 µs with
+`measure_plus`. Both orders apply the same gates, and every qubit and
+classical bit sees the same sequence of operations up to the order of
+consecutive CZs, so they implement the same instrument
+(`tests/test_heavy_hex.py`). A patch with $n$ spins and $|E|$ bonds uses
+$2|E|+n$ two-qubit gates and $n+|E|+(\text{free field ancillas})$ qubits: 18
+and 18 for the 6-spin hexagon, 46 and 39 for the 14-spin patch, 80 and 65 for
+the 24-spin patch on FakeFez.
 
 **Placement.** `embed_honeycomb` seeds a greedy growth from every face of the
 device's spin graph and from every edge-connected cluster of faces. A face is
@@ -224,47 +235,59 @@ only to gate and measurement operands, never to idle qubits, and makes readout
 symmetric: on qubit 21 the snapshot lists $P(0|1)=1.3\%$ and $P(1|0)=0.05\%$,
 the model uses $0.68\%$ both ways. `backends.DeviceLikeEmulator` adds both:
 the published asymmetric readout errors, and thermal relaxation on every idle
-gap of an ALAP schedule with the device durations. On it
-(`scripts/device_like_emulator.py`; same patch and shots, inputs
-`measure_plus`, `zero` and basis 111111, 100100, 001011, 100001) the raw
-energies depend on the input: $-4.406$ to $-4.493$, $\chi^2=17.1$ on 5
-degrees of freedom ($p=0.004$; without idle relaxation $\chi^2=21.5$,
-$p=7\times10^{-4}$). Readout-error mitigation (section 6) removes the
-dependence: $-4.730$ to $-4.797$, $\chi^2=8.0$ ($p=0.16$; without idle
-relaxation $7.6$, $p=0.18$), and the mean energy ratio goes from $0.918$ to
-$0.984$ ($0.922$ to $0.988$ without idle relaxation). On this emulator the
-input dependence is the readout asymmetry; relaxation, idle or during gates,
-adds none that 20000 shots resolve, and the scratch layer of `measure_plus`
-has no visible cost (mitigated ratio $0.987$, static inputs $0.975$–$0.989$).
+gap of a schedule with the device durations, as late as possible (ALAP, the
+default) or as soon as possible (ASAP). How the device places idle time is
+not published; the two schedules bracket it.
 
-The 14-spin patch behaves differently. It reuses five bond ancillas, so its
-circuit is dynamic for every input (mid-circuit measurements and resets;
-5.2 µs for `zero`, 6.7 µs for `measure_plus`). On the same emulator
-($\beta=1$, 10000 shots per basis, inputs `measure_plus`, `zero`, all ones
-and one random string; exact $E=-11.908$) the mitigated energies keep an
-input dependence: ratios $0.961$ (`zero`), $0.940$ (`measure_plus`), $0.932$
-(random, six 1s) and $0.923$ (all ones), $\chi^2=53.0$ on 3 degrees of
-freedom ($100.5$ raw). Without idle relaxation they agree: $0.975$–$0.984$,
-$\chi^2=2.6$ ($p=0.46$; raw $\chi^2=22.9$). The idle loss sits in the bond
-terms (field terms stay within 1 %) and has two sources:
-- amplitude damping of spins in $|1\rangle$ between their CZs and the final
-  readout, which orders the inputs by their number of 1s, with `zero` (the
-  $T_1$ fixed point) least biased;
-- dephasing of bond ancillas: the emulator schedules as late as possible, so
-  6 of the 16 bond ancillas stay coherent from their CZs to the final
-  measurement layer (3.6 µs, against 0.2–0.4 µs for the others). The
-  snapshot gives qubit 46 $T_2=11$ µs, and its bond keeps $0.39$–$0.50$ of
-  its exact value ($0.97$–$1.00$ without idle relaxation).
+`scripts/device_like_emulator.py` runs the 6-spin patch with 20000 shots per
+basis and six inputs (`measure_plus`, `zero`, basis 111111, 100100, 001011,
+100001; exact $E=-4.852$), and the 14-spin patch with 10000 shots and four
+inputs (`measure_plus`, `zero`, all ones, 00101110000110; exact
+$E=-11.908$), at $\beta=1$. Each entry is the inverse-variance mean of the
+readout-mitigated energy (section 6) over the inputs, as a fraction of the
+exact energy, and the $\chi^2$ of the inputs about that mean:
 
-A barrier after the bond measurements (all bond ancillas measured in the
-mid-circuit layer) brings that bond back to $0.79$–$0.95$, but the CZs then
-move earlier and the spins wait longer before readout. The mean mitigated
-ratio moves only from $0.939$ to $0.948$, `measure_plus` by
-$+0.005\pm0.006$, and the input dependence grows ($\chi^2=100.4$). The
-circuit therefore has no such barrier. Which loss dominates on the device
-depends on how its control system places idle time, which these runs do not
-settle.
-The comparison has to be repeated on the device:
+| gate order, schedule | 6 spins (5 dof) | 14 spins (3 dof) |
+|---|---|---|
+| compact, no idle relaxation | 0.988, $\chi^2=7.6$ | 0.980, $\chi^2=2.6$ |
+| compact, ALAP | 0.984, $\chi^2=3.6$ | 0.960, $\chi^2=19.2$ |
+| compact, ASAP | 0.979, $\chi^2=32.5$ | 0.942, $\chi^2=27.3$ |
+| pinned, ALAP | 0.985, $\chi^2=3.8$ | 0.977, $\chi^2=10.2$ |
+| pinned, ASAP | 0.982, $\chi^2=3.1$ | 0.972, $\chi^2=12.9$ |
+
+The raw energies reach 0.913–0.922 (6 spins) and 0.863–0.897 (14 spins) of
+the exact value, with $\chi^2$ from 11.9 to 44.6: asymmetric readout makes the
+raw estimators input dependent, and mitigation removes that part. The
+per-term ratios show three losses from idle time:
+
+- *Compact, ASAP: early basis changes wait.* With `measure_plus` the RYs run
+  at the start and wait 1.7 µs for the scratch measurement of the spins; the
+  6-spin `measure_plus` ratio drops to 0.959, against 0.980–0.985 for the
+  static inputs. On 14 spins the H that turns a field's CX into a CZ runs
+  right after the spin's last CZ, and the five spins whose field reuses a bond
+  ancilla then wait 3.1–3.2 µs in the $X$ basis for its measurement and reset.
+  Spin 63 ($T_2=10.4$ µs) keeps $e^{-3.1/10.4}=0.74$ of its coherence and
+  spin 81 ($T_2=20$ µs) 0.86; the bonds that touch them keep 0.61–0.82 of
+  their exact value.
+- *Compact, ALAP: bond ancillas wait entangled with the spins.* The CZs that
+  precede a reused ancilla's CZ on a spin are pulled early, and 6 of the 16
+  bond ancillas wait 3.3–3.4 µs between preparation and measurement. Bond 7,
+  whose ancilla (qubit 46) has $T_2=11$ µs, keeps 0.64–0.72 of its exact value.
+- *Spins in $|1\rangle$ relax* under both orders and schedules while they
+  wait, mostly for the mid-circuit measurement and reset of reused ancillas.
+  This orders the inputs by their number of 1s, with `zero` (the $T_1$ fixed
+  point) least biased: pinned, 14 spins, `zero` 0.985 and 0.982 against all
+  ones 0.969 and 0.962 (ALAP, ASAP). It is the input dependence that remains.
+
+The pinned order removes the first two. Under either schedule a prepared
+ancilla idles at most 0.25 µs between preparation and measurement and a
+rotated spin 0.02 µs (`tests/test_heavy_hex.py`), and the mean ratio moves by
+at most 0.005 between schedules. Both halves of the change are needed: the
+reuse-first CZ order alone fixes ALAP (14 spins: 0.976, $\chi^2=13.2$) but not
+ASAP (0.942), and a single barrier after the bond measurements instead of the
+pins fixes bond 7 under ALAP but makes the spins wait longer (0.959,
+$\chi^2=38.7$). The pinned order is therefore the default. The comparison has
+to be repeated on the device:
 `experiments/pilot_heavy_hex_fez_static_control.json` is the static-input
 control for the `measure_plus` pilot.
 

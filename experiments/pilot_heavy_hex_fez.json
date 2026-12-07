@@ -15,6 +15,7 @@
   "gamma": 0.7853981633974483,
   "eta": 0.7853981633974483,
   "input": "measure_plus",
+  "gate_order": "pinned",
   "calibration": true,
   "optimization_level": 1,
   "notes": "Offline dry run on the FakeFez snapshot. For the device set backend to ibm_fez and profile to your saved profile name; submit only after the explicit go-ahead. measure_plus measures every spin first, so each shot starts from a fresh uniformly random basis state: the maximally mixed input for any noise. pilot_heavy_hex_fez_static_control.json is the static-input control for the 6-spin patch."

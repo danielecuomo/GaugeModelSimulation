@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 import json
 import time
@@ -11,7 +12,8 @@ import pytest
 from qiskit import transpile
 from qiskit.circuit.library import CZGate
 from qiskit.circuit import Measure
-from qiskit.transpiler import InstructionProperties, Target
+from qiskit.transpiler import InstructionProperties, PassManager, Target
+from qiskit.transpiler.passes import ALAPScheduleAnalysis, ASAPScheduleAnalysis, PadDelay
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez, FakeSherbrooke, FakeTorino
 
@@ -275,15 +277,20 @@ def _forced_reuse(embedding: HoneycombEmbedding) -> HoneycombEmbedding:
     return replace(embedding, field_ancillas=tuple(fields), field_reuse_bonds=tuple(reuse))
 
 
-@pytest.mark.parametrize("variant", ["fez-6", "fez-14", "fez-6-forced-reuse"])
-def test_heavy_hex_bundle_structure(variant) -> None:
-    embedding = {
+def _variant_embedding(variant: str) -> HoneycombEmbedding:
+    return {
         "fez-6": lambda: _embedding("fake_fez", 6),
         "fez-14": lambda: _embedding("fake_fez", 14),
         "fez-6-forced-reuse": lambda: _forced_reuse(_embedding("fake_fez", 6)),
     }[variant]()
+
+
+@pytest.mark.parametrize("gate_order", ["pinned", "compact"])
+@pytest.mark.parametrize("variant", ["fez-6", "fez-14", "fez-6-forced-reuse"])
+def test_heavy_hex_bundle_structure(variant, gate_order) -> None:
+    embedding = _variant_embedding(variant)
     spec = embedding.spec(compiled_bond_signs=[(-1) ** b for b in range(embedding.num_bonds)])
-    bundle = build_heavy_hex_bundle(embedding, spec, 1.25)
+    bundle = build_heavy_hex_bundle(embedding, spec, 1.25, gate_order=gate_order)
     circuit = bundle.circuit
     n, num_bonds = embedding.num_spins, embedding.num_bonds
     assert (bundle.kind, bundle.layout_backend) == ("heavy_hex", "fake_fez")
@@ -294,12 +301,46 @@ def test_heavy_hex_bundle_structure(variant) -> None:
     assert ops["cz"] == 2 * num_bonds and ops["cx"] == n
     assert len(logical_two_qubit_pairs(bundle)) == 2 * num_bonds + n
     assert ops.get("reset", 0) == sum(b is not None for b in embedding.field_reuse_bonds)
-    # Parallel CZ layers: a proper edge colouring needs max-degree layers (König).
     max_degree = max(2, *(sum(spin in edge for edge in embedding.edges) for spin in range(n)))
-    assert circuit.depth(filter_function=lambda instruction: instruction.operation.name == "cz") == (
-        max_degree
-    )
     assert max_degree == (3 if variant == "fez-14" else 2)
+    cz_depth = circuit.depth(filter_function=lambda instruction: instruction.operation.name == "cz")
+    names_on: dict[int, list[str]] = {qubit: [] for qubit in range(circuit.num_qubits)}
+    for instruction in circuit.data:
+        for qubit in instruction.qubits:
+            names_on[circuit.find_bit(qubit).index].append(instruction.operation.name)
+    if gate_order == "compact":
+        # Parallel CZ layers: a proper edge colouring needs max-degree layers (König).
+        assert cz_depth == max_degree and "barrier" not in ops
+    else:
+        # The CZs of reused ancillas come first: at most one colouring per group.
+        assert max_degree <= cz_depth <= 2 * max_degree
+        reused = {n + b for b in embedding.field_reuse_bonds if b is not None}
+        for spin in range(n):
+            partners = [
+                circuit.find_bit(instruction.qubits[0]).index
+                for instruction in circuit.data
+                if instruction.operation.name == "cz"
+                and circuit.find_bit(instruction.qubits[1]).index == spin
+            ]
+            flags = [partner in reused for partner in partners]
+            assert flags == sorted(flags, reverse=True), (spin, partners)
+        # One pin per bond (ancilla and both spins) and per field (ancilla and spin),
+        # each right before the ancilla's RY.
+        field_logical = embedding.logical_field_qubits()
+        pins = [
+            frozenset(circuit.find_bit(qubit).index for qubit in instruction.qubits)
+            for instruction in circuit.data
+            if instruction.operation.name == "barrier"
+        ]
+        assert sorted(pins, key=sorted) == sorted(
+            [frozenset((n + b, u, v)) for b, (u, v) in enumerate(embedding.edges)]
+            + [frozenset((field_logical[spin], spin)) for spin in range(n)],
+            key=sorted,
+        )
+        for qubit in range(n, circuit.num_qubits):
+            names = names_on[qubit]
+            assert all(names[i - 1] == "barrier" for i, name in enumerate(names) if name == "ry")
+    assert circuit.metadata["gate_order"] == gate_order
     assert bundle.protocol == ITEProtocol(
         beta=1.25, steps=1, angle_mapping="exact_kraus", architecture="coherent_reuse",
         input_mode="measure_plus",
@@ -329,12 +370,173 @@ def test_heavy_hex_bundle_structure(variant) -> None:
     # The final write of record bit j comes from the ancilla of term j.
     assert tuple(last_write[j] for j in range(spec.num_terms)) == layout.record_qubits
 
-    rebuilt = build_heavy_hex_bundle(embedding_from_bundle(bundle), bundle.spec, bundle.protocol.beta)
+    rebuilt = build_heavy_hex_bundle(
+        embedding_from_bundle(bundle),
+        bundle.spec,
+        bundle.protocol.beta,
+        gate_order=circuit.metadata["gate_order"],
+    )
     assert rebuilt.circuit == circuit and rebuilt.circuit.metadata == circuit.metadata
     assert json.loads(json.dumps(circuit.metadata))["heavy_hex_embedding"] == embedding.to_dict()
 
     assert [r.name for r in add_final_measurements(bundle, "z").cregs] == ["record", "system"]
     assert [r.name for r in add_final_measurements(bundle, "ancilla").cregs] == ["record"]
+
+
+def _wire_words(circuit) -> dict[tuple[str, int], list]:
+    """Operations on each qubit and classical bit, in order, without barriers.
+
+    Each run of consecutive CZs on a wire becomes one set. All CZs commute, so
+    two circuits with equal words differ only by swaps of adjacent commuting
+    gates (projection lemma of trace monoids) and are the same instrument.
+    """
+
+    words: dict[tuple[str, int], list] = {}
+    for instruction in circuit.data:
+        name = instruction.operation.name
+        if name == "barrier":
+            continue
+        qubits = tuple(circuit.find_bit(qubit).index for qubit in instruction.qubits)
+        clbits = tuple(circuit.find_bit(clbit).index for clbit in instruction.clbits)
+        item = (name, qubits, clbits, tuple(float(p) for p in instruction.operation.params))
+        for wire in [("q", q) for q in qubits] + [("c", c) for c in clbits]:
+            word = words.setdefault(wire, [])
+            if name == "cz" and word and isinstance(word[-1], frozenset):
+                word[-1] = word[-1] | {item}
+            else:
+                word.append(frozenset({item}) if name == "cz" else item)
+    return words
+
+
+@pytest.mark.parametrize("variant", ["fez-6", "fez-14", "fez-6-forced-reuse"])
+def test_gate_orders_implement_the_same_instrument(variant) -> None:
+    embedding = _variant_embedding(variant)
+    n = embedding.num_spins
+    spec = embedding.spec(compiled_bond_signs=[(-1) ** b for b in range(embedding.num_bonds)])
+    for mode, bits in [("measure_plus", None), ("zero", None), ("basis", (1, 0) * (n // 2))]:
+        pinned = build_heavy_hex_bundle(embedding, spec, 0.9, mode, bits)
+        compact = build_heavy_hex_bundle(embedding, spec, 0.9, mode, bits, gate_order="compact")
+        assert pinned.circuit.metadata == {**compact.circuit.metadata, "gate_order": "pinned"}
+        pinned_ops, compact_ops = dict(pinned.circuit.count_ops()), compact.circuit.count_ops()
+        assert pinned_ops.pop("barrier") == embedding.num_bonds + n
+        assert pinned_ops == compact_ops
+        assert _wire_words(pinned.circuit) == _wire_words(compact.circuit), (variant, mode)
+        assert pinned.layout == compact.layout and pinned.protocol == compact.protocol
+
+
+_DURATION_UNITS = {"s": 1.0, "ms": 1e-3, "us": 1e-6, "ns": 1e-9, "ps": 1e-12}
+_TWO_QUBIT = ("cz", "cx", "ecr")
+
+
+def _timelines(scheduled, target) -> dict[int, list[tuple[str, float, float]]]:
+    """(name, start, stop) in seconds of every operation on every qubit of a padded schedule."""
+
+    clock: dict[int, float] = {}
+    events: dict[int, list[tuple[str, float, float]]] = {}
+    for instruction in scheduled.data:
+        name = instruction.operation.name
+        qubits = [scheduled.find_bit(qubit).index for qubit in instruction.qubits]
+        start = max(clock.get(qubit, 0.0) for qubit in qubits)
+        if name == "barrier":
+            duration = 0.0
+        elif name == "delay":
+            unit = instruction.operation.unit
+            scale = target.dt if unit == "dt" else _DURATION_UNITS[unit]
+            duration = float(instruction.operation.duration) * scale
+        else:
+            duration = float(target[name][tuple(qubits)].duration or 0.0)
+        for qubit in qubits:
+            clock[qubit] = start + duration
+            events.setdefault(qubit, []).append((name, start, start + duration))
+    return events
+
+
+def _idle(events: list[tuple[str, float, float]], start: float, stop: float) -> float:
+    return sum(
+        stop_ - start_
+        for name, start_, stop_ in events
+        if name == "delay" and start_ >= start - 1e-12 and stop_ <= stop + 1e-12
+    )
+
+
+def _idle_waits(scheduled, target, spins: Sequence[int], ancillas: Sequence[int]) -> dict:
+    """Longest idle time (s) of a state that dephases while it waits.
+
+    ``"prepared"``: an ancilla between its preparation (last ``sx`` before its
+    first two-qubit gate) and its measurement, per use between resets.
+    ``"rotated"``: a spin between the basis change before its last two-qubit
+    gate (the field's CX) and that gate.
+    """
+
+    events = _timelines(scheduled, target)
+    prepared = 0.0
+    for ancilla in ancillas:
+        uses: list[list[tuple[str, float, float]]] = [[]]
+        for event in events[ancilla]:
+            if event[0] == "reset":
+                uses.append([])
+            else:
+                uses[-1].append(event)
+        for use in uses:
+            first = next((event for event in use if event[0] in _TWO_QUBIT), None)
+            if first is None:
+                continue
+            ready = [stop for name, _, stop in use if name == "sx" and stop <= first[1] + 1e-12]
+            measured = next(event for event in use if event[0] == "measure")
+            if ready:
+                prepared = max(prepared, _idle(use, max(ready), measured[1]))
+    rotated = 0.0
+    for spin in spins:
+        timeline = events[spin]
+        last = [event for event in timeline if event[0] in _TWO_QUBIT][-1]
+        ready = [stop for name, _, stop in timeline if name == "sx" and stop <= last[1] + 1e-12]
+        if ready:
+            rotated = max(rotated, _idle(timeline, max(ready), last[1]))
+    return {"prepared": prepared, "rotated": rotated}
+
+
+@pytest.mark.parametrize(
+    ("num_spins", "mode", "compact_long_waits"),
+    [
+        # As soon as possible, the RYs wait through the scratch measurement.
+        (6, "measure_plus", {("asap", "prepared")}),
+        # As late as possible, CZs ahead of a reused ancilla's are pulled early and
+        # their bond ancillas wait for the final measurement layer; as soon as
+        # possible, the H of a field's CX runs early and its spin waits, rotated,
+        # for the reused ancilla's measurement and reset.
+        (14, "zero", {("alap", "prepared"), ("asap", "rotated")}),
+        (14, "measure_plus", {("alap", "prepared"), ("asap", "prepared"), ("asap", "rotated")}),
+    ],
+)
+def test_pinned_gate_order_keeps_prepared_states_from_waiting(
+    num_spins, mode, compact_long_waits
+) -> None:
+    backend = _backend("fake_fez")
+    embedding = _embedding("fake_fez", num_spins)
+    layout = list(embedding.physical_qubits)
+    waits = {}
+    for gate_order in ("pinned", "compact"):
+        bundle = build_heavy_hex_bundle(
+            embedding, embedding.spec(), 1.0, mode, gate_order=gate_order
+        )
+        compiled = transpile(
+            add_final_measurements(bundle, "z"),
+            backend=backend,
+            initial_layout=layout,
+            optimization_level=1,
+            seed_transpiler=11,
+        )
+        for label, analysis in (("alap", ALAPScheduleAnalysis), ("asap", ASAPScheduleAnalysis)):
+            scheduled = PassManager(
+                [analysis(target=backend.target), PadDelay(target=backend.target)]
+            ).run(compiled)
+            found = _idle_waits(scheduled, backend.target, layout[:num_spins], layout[num_spins:])
+            for kind, seconds in found.items():
+                waits[gate_order, label, kind] = seconds
+    # Pinned: a few gate times at most, as late or as soon as possible.
+    assert max(v for k, v in waits.items() if k[0] == "pinned") < 0.5e-6, waits
+    for label, kind in compact_long_waits:
+        assert waits["compact", label, kind] > 1e-6, (label, kind, waits)
 
 
 def test_heavy_hex_bundle_rejects_mismatched_specs() -> None:
@@ -343,6 +545,8 @@ def test_heavy_hex_bundle_rejects_mismatched_specs() -> None:
         build_heavy_hex_bundle(embedding, _embedding("fake_fez", 14).spec(), 1.0)
     with pytest.raises(ValueError, match="input_strategy"):
         build_heavy_hex_bundle(embedding, embedding.spec(), 1.0, input_strategy="purification")
+    with pytest.raises(ValueError, match="gate_order"):
+        build_heavy_hex_bundle(embedding, embedding.spec(), 1.0, gate_order="layered")
     with pytest.raises(ValueError, match="heavy_hex_embedding"):
         embedding_from_bundle(build_tfim_circuit(embedding.spec(), ITEProtocol(beta=1.0)))
 
