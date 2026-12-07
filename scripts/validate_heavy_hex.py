@@ -11,7 +11,7 @@ For every (spins, beta) the script embeds a honeycomb patch on a fake IBM
 device (FakeFez by default), builds the native heavy-hex bundle and samples
 the ancilla, Z and X bases on Aer's matrix-product-state simulator
 (``backends.default_simulator``: noiseless, chop_threshold 1e-30, qubit cap
-raised for the 66-qubit 24-spin patches). It compares
+raised for the 24-spin patches of about 65 qubits). It compares
 
 * every per-term correlator, every cycle flux and the direct energy with
   ``planted.planted_comparison`` (z-scores);

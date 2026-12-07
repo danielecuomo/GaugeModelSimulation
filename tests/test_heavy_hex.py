@@ -29,13 +29,16 @@ from gauge_simulation.ancilla_resolved.circuits import (
 )
 from gauge_simulation.ancilla_resolved.execution import decode_counts
 from gauge_simulation.ancilla_resolved.executors.base import is_dynamic_circuit
+from gauge_simulation.ancilla_resolved.executors import IBMRuntimeExecutor
 from gauge_simulation.ancilla_resolved.heavy_hex import (
+    MAX_COUPLER_ERROR,
     HoneycombEmbedding,
     build_heavy_hex_bundle,
     check_layout_on_backend,
     coupling_edges_from_backend,
     embed_honeycomb,
     embedding_from_bundle,
+    faulty_components,
     logical_two_qubit_pairs,
     qubit_error_scores,
 )
@@ -114,16 +117,20 @@ def test_coupling_edges_and_error_scores() -> None:
     assert qubit_error_scores([(0, 1), (1, 2)]) == {0: 0.0, 1: 0.0, 2: 0.0}
 
 
+# (cycle rank, bonds). Broken couplers (error 1.0) remove bonds: on the FakeFez
+# snapshot they leave 7 of its 13 hexagons, so the 7-hexagon "flower" (rank 7)
+# is gone. Every rank below is the largest any connected patch of that size
+# reaches on the usable spin graph (checked with an integer program).
 EXPECTED_PATCHES = {
     ("fake_fez", 6): (1, 6),
     ("fake_fez", 14): (3, 16),
-    ("fake_fez", 24): (7, 30),  # the coronene "flower" exists on Fez
+    ("fake_fez", 24): (5, 28),  # one cycle is a 10-cycle around a broken bond
     ("fake_torino", 6): (1, 6),
     ("fake_torino", 14): (3, 16),
-    ("fake_torino", 24): (6, 29),
+    ("fake_torino", 24): (5, 28),
     ("fake_sherbrooke", 6): (1, 6),
     ("fake_sherbrooke", 14): (3, 16),
-    ("fake_sherbrooke", 24): (6, 29),
+    ("fake_sherbrooke", 24): (5, 28),
 }
 
 
@@ -137,34 +144,97 @@ def test_embedding_on_fake_devices(name, num_spins) -> None:
     assert (embedding.num_spins, embedding.cycle_rank, embedding.num_bonds) == (num_spins, rank, bonds)
     assert embedding.backend_name == name
 
+    faulty_qubits, broken = faulty_components(backend)
     adjacency: dict[int, set[int]] = {}
     for u, v in coupling_edges_from_backend(backend):
         adjacency.setdefault(u, set()).add(v)
         adjacency.setdefault(v, set()).add(u)
+
+    def working(a: int, b: int) -> bool:
+        return (min(a, b), max(a, b)) not in broken
+
     spins = embedding.spin_qubits
     assert list(spins) == sorted(spins)
     assert all(len(adjacency[q]) == 3 for q in spins)
     for (u, v), ancilla in zip(embedding.edges, embedding.bond_ancillas):
         assert adjacency[ancilla] == {spins[u], spins[v]}
-    # Induced subgraph: every bridge between two chosen spins is a bond.
+    # Induced subgraph: every working bridge between two chosen spins is a bond.
     chosen = set(spins)
     induced = {
-        frozenset(adjacency[a]) for a in adjacency if len(adjacency[a]) == 2 and adjacency[a] <= chosen
+        frozenset(adjacency[a])
+        for a in adjacency
+        if len(adjacency[a]) == 2
+        and adjacency[a] <= chosen
+        and a not in faulty_qubits
+        and all(working(a, q) for q in adjacency[a])
     }
     assert induced == {frozenset((spins[u], spins[v])) for u, v in embedding.edges}
     patch = set(spins) | set(embedding.bond_ancillas)
     for v, (field, bond) in enumerate(zip(embedding.field_ancillas, embedding.field_reuse_bonds)):
         if field is None:
             assert v in embedding.edges[bond]
-            # Reuse only when the spin has no free neighbour at all.
-            assert adjacency[spins[v]] <= patch | set(embedding.free_field_ancillas)
+            # Reuse only when the spin has no free neighbour behind a working coupler.
+            reachable = {
+                q for q in adjacency[spins[v]] if working(q, spins[v]) and q not in faulty_qubits
+            }
+            assert reachable <= patch | set(embedding.free_field_ancillas)
         else:
             assert field in adjacency[spins[v]] and field not in patch
     assert len(set(embedding.physical_qubits)) == embedding.num_qubits
     assert embedding.num_qubits == num_spins + bonds + len(embedding.free_field_ancillas)
     assert embedding.num_two_qubit_gates == 2 * bonds + num_spins
-    assert all(len(cycle) == 6 for cycle in embedding.cycles)
+    # Hexagons, or a 10-cycle where a broken bond merges two of them.
+    assert all(len(cycle) in (6, 10) for cycle in embedding.cycles)
+    assert not set(embedding.physical_qubits) & faulty_qubits
+    assert all(working(a, b) for a, b in embedding.interaction_edges())
     assert check_layout_on_backend(embedding, backend) == []
+
+
+def test_faulty_components_follow_the_calibration() -> None:
+    fez = _backend("fake_fez")
+    qubits, couplers = faulty_components(fez)
+    assert (106, 107) in couplers and qubits == frozenset()
+    cz = fez.target["cz"]
+    for u, v in coupling_edges_from_backend(fez):
+        error = min(cz[(u, v)].error, cz[(v, u)].error)
+        assert ((u, v) in couplers) == (error >= MAX_COUPLER_ERROR)
+    # The readout threshold is a parameter; plain edges carry no calibration.
+    assert len(faulty_components(fez, max_readout_error=0.0)[0]) == fez.num_qubits
+    assert faulty_components(coupling_edges_from_backend(fez)) == (frozenset(), frozenset())
+
+    # Explicit faulty couplers work with plain edges too.
+    edges = coupling_edges_from_backend(fez)
+    first = embed_honeycomb(edges, 6)
+    spin = first.spin_qubits[first.edges[0][0]]
+    cut = (min(spin, first.bond_ancillas[0]), max(spin, first.bond_ancillas[0]))
+    rerouted = embed_honeycomb(edges, 6, faulty_couplers=[cut])
+    assert cut in {(min(a, b), max(a, b)) for a, b in first.interaction_edges()}
+    assert cut not in {(min(a, b), max(a, b)) for a, b in rerouted.interaction_edges()}
+    assert rerouted.cycle_rank == 1
+
+
+def test_layout_on_a_coupler_that_broke_since_is_flagged_and_refused() -> None:
+    pilot = _embedding("fake_fez", 6)
+    spin = pilot.spin_qubits[pilot.edges[0][0]]
+    ancilla = pilot.bond_ancillas[0]
+    cut = (min(spin, ancilla), max(spin, ancilla))
+    broken = FakeFez()  # a fresh copy: the cached backend stays intact
+    for qargs in (cut, cut[::-1]):
+        duration = broken.target["cz"][qargs].duration
+        broken.target.update_instruction_properties(
+            "cz", qargs, InstructionProperties(error=1.0, duration=duration)
+        )
+    assert cut in faulty_components(broken)[1]
+
+    problems = check_layout_on_backend(pilot, broken)
+    assert len(problems) == 1 and "broken coupler" in problems[0]
+    moved = embed_honeycomb(broken, 6, qubit_error=qubit_error_scores(broken))
+    assert cut not in {(min(a, b), max(a, b)) for a, b in moved.interaction_edges()}
+    assert check_layout_on_backend(moved, broken) == []
+
+    bundle = build_heavy_hex_bundle(pilot, pilot.spec(), 1.0, input_strategy="zero")
+    with pytest.raises(ValueError, match="broken couplers"):
+        IBMRuntimeExecutor(backend=broken, optimization_level=1).compile(bundle, "z")
 
 
 def test_embedding_round_trip_lattice_and_validation() -> None:

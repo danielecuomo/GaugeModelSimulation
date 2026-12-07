@@ -72,6 +72,11 @@ from .topology import GraphLattice, complete_cycle_basis, edge_cycle_from_walk
 EMBEDDING_FORMAT = "heavy_hex_embedding/v1"
 HEAVY_HEX_INPUT_STRATEGIES = ("measure_plus", "zero", "basis")
 OBJECTIVES = ("cycles",)
+#: Two-qubit gate error at or above which a coupler counts as broken. IBM
+#: calibrations report broken couplers with error 1.0 (FakeFez: 7 of 176).
+MAX_COUPLER_ERROR = 0.5
+#: Readout error at or above which :func:`embed_honeycomb` avoids a qubit.
+MAX_READOUT_ERROR = 0.25
 
 PhysicalEdge = tuple[int, int]
 
@@ -140,7 +145,11 @@ def qubit_error_scores(backend: Any) -> dict[int, float]:
     directions and over the target's two-qubit operations). Missing or
     non-finite readout (two-qubit) errors are replaced by the median of the
     known readout (two-qubit) errors, or 0 when none is known, so the function
-    never fails on incomplete calibration data.
+    never fails on incomplete calibration data. A broken coupler (error 1.0 in
+    IBM calibrations) adds its full error to both end qubits, so patches avoid
+    its neighbourhood where they can: a failed two-qubit calibration often
+    points to a defect on one of the two qubits. :func:`embed_honeycomb` in
+    any case never places a gate on it (:func:`faulty_components`).
     """
 
     edges = coupling_edges_from_backend(backend)
@@ -182,6 +191,68 @@ def qubit_error_scores(backend: Any) -> dict[int, float]:
     return scores
 
 
+def faulty_components(
+    backend: Any,
+    *,
+    max_coupler_error: float = MAX_COUPLER_ERROR,
+    max_readout_error: float = MAX_READOUT_ERROR,
+) -> tuple[frozenset[int], frozenset[PhysicalEdge]]:
+    """Qubits and couplers of ``backend`` that a patch must not use.
+
+    A coupler is faulty when its smallest two-qubit error (over directions and
+    two-qubit operations) is at least ``max_coupler_error``, or when
+    ``backend.properties().faulty_gates()`` lists a two-qubit gate on it.
+    A qubit is faulty when its readout error is at least ``max_readout_error``
+    or ``backend.properties().faulty_qubits()`` lists it. Couplers are returned
+    as sorted pairs. Without calibration data nothing is faulty.
+    """
+
+    target = getattr(backend, "target", None)
+    qubits: set[int] = set()
+    two_qubit: dict[PhysicalEdge, float] = {}
+    if target is not None:
+        names = set(getattr(target, "operation_names", ()) or ())
+        if "measure" in names:
+            for qargs, properties in target["measure"].items():
+                error = _finite_error(properties)
+                if qargs and error is not None and error >= max_readout_error:
+                    qubits.add(int(qargs[0]))
+        for name in sorted(names):
+            try:
+                operation = target.operation_from_name(name)
+            except Exception:  # pragma: no cover - defensive against exotic targets
+                continue
+            if getattr(operation, "num_qubits", None) != 2:
+                continue
+            for qargs, properties in target[name].items():
+                error = _finite_error(properties)
+                if qargs is None or len(qargs) != 2 or error is None:
+                    continue
+                edge = (min(qargs), max(qargs))
+                two_qubit[edge] = min(two_qubit.get(edge, math.inf), error)
+    couplers = {edge for edge, error in two_qubit.items() if error >= max_coupler_error}
+    properties = None
+    method = getattr(backend, "properties", None)
+    if callable(method):
+        try:
+            properties = method()
+        except Exception:  # noqa: BLE001 - provider dependent
+            properties = None
+    if properties is not None:
+        try:
+            qubits.update(int(q) for q in properties.faulty_qubits())
+        except Exception:  # noqa: BLE001 - not every properties object has it
+            pass
+        try:
+            for gate in properties.faulty_gates():
+                pair = tuple(int(q) for q in getattr(gate, "qubits", ()))
+                if len(pair) == 2:
+                    couplers.add((min(pair), max(pair)))
+        except Exception:  # noqa: BLE001 - not every properties object has it
+            pass
+    return frozenset(qubits), frozenset(couplers)
+
+
 # --------------------------------------------------------------------------
 # Embedding
 
@@ -197,7 +268,7 @@ class HoneycombEmbedding:
     ``field_ancillas[v]`` is the free physical neighbour hosting the field term
     of spin ``v``, or ``None`` when the field reuses the ancilla of bond
     ``field_reuse_bonds[v]`` (incident to ``v``); ``cycles`` are edge-index
-    tuples (the patch hexagons, completed to a basis if necessary).
+    tuples (the patch faces, hexagons first, completed to a basis if necessary).
     """
 
     spin_qubits: tuple[int, ...]
@@ -391,8 +462,22 @@ class HoneycombEmbedding:
             raise ValueError(f"Embedding description is missing key {exc.args[0]!r}.") from exc
 
 
-def _hexagons(spin_adjacency: Mapping[int, set[int]]) -> list[tuple[int, ...]]:
-    """All 6-cycles of the spin graph, each in cyclic order, deterministically sorted."""
+#: Longest face used to seed the patch search: a hexagon (6) or two hexagons
+#: merged by one missing bond (10), e.g. a bridge with a broken coupler.
+MAX_FACE_LENGTH = 10
+
+
+def _faces(
+    spin_adjacency: Mapping[int, set[int]],
+    max_length: int = MAX_FACE_LENGTH,
+) -> list[tuple[int, ...]]:
+    """Chordless cycles of the spin graph with at most ``max_length`` spins.
+
+    Each cycle is in cyclic order, starting at its smallest spin; the list is
+    sorted by length, then by the sorted spins, so hexagons come first. On an
+    intact honeycomb these are exactly the hexagons (every longer cycle has a
+    chord); a missing bond merges its two hexagons into a chordless 10-cycle.
+    """
 
     found: dict[frozenset[int], tuple[int, ...]] = {}
     for start in sorted(spin_adjacency):
@@ -400,14 +485,26 @@ def _hexagons(spin_adjacency: Mapping[int, set[int]]) -> list[tuple[int, ...]]:
         while stack:
             path = stack.pop()
             last = path[-1]
-            if len(path) == 6:
-                if start in spin_adjacency[last]:
-                    found.setdefault(frozenset(path), path)
-                continue
+            inner = path[1:-1]
             for neighbour in sorted(spin_adjacency[last], reverse=True):
-                if neighbour > start and neighbour not in path:
+                if neighbour <= start or neighbour in path:
+                    continue
+                # A chord would join ``neighbour`` to a spin of the path other than its end.
+                if any(spin in spin_adjacency[neighbour] for spin in inner):
+                    continue
+                if len(path) >= 2 and start in spin_adjacency[neighbour]:
+                    found.setdefault(frozenset(path) | {neighbour}, (*path, neighbour))
+                elif len(path) + 1 < max_length:
                     stack.append((*path, neighbour))
-    return [found[key] for key in sorted(found, key=lambda key: tuple(sorted(key)))]
+    return [
+        found[key] for key in sorted(found, key=lambda key: (len(key), tuple(sorted(key))))
+    ]
+
+
+def _cycle_edges(cycle: Sequence[int]) -> frozenset[PhysicalEdge]:
+    return frozenset(
+        (min(a, b), max(a, b)) for a, b in zip(cycle, (*cycle[1:], cycle[0]))
+    )
 
 
 def _kuhn_matching(
@@ -441,6 +538,7 @@ class _HeavyHexGraph:
         coupling: Sequence[PhysicalEdge],
         excluded: set[int],
         cost: Mapping[int, float],
+        faulty: Iterable[PhysicalEdge] = (),
     ) -> None:
         self.adjacency: dict[int, set[int]] = {}
         for u, v in coupling:
@@ -448,6 +546,9 @@ class _HeavyHexGraph:
             self.adjacency.setdefault(v, set()).add(u)
         self.excluded = excluded
         self.cost = cost
+        # Broken couplers keep the heavy-hex topology (degrees) but are never used:
+        # a bridge with one is no bond, and no field term goes through one.
+        self.faulty = frozenset((min(u, v), max(u, v)) for u, v in faulty)
         degree = {q: len(neighbours) for q, neighbours in self.adjacency.items()}
         self.spins = {q for q, d in degree.items() if d == 3 and q not in excluded}
         self.spin_adjacency: dict[int, set[int]] = {q: set() for q in self.spins}
@@ -456,13 +557,18 @@ class _HeavyHexGraph:
             if degree[qubit] != 2 or qubit in excluded:
                 continue
             u, v = sorted(self.adjacency[qubit])
-            if u in self.spins and v in self.spins:
+            if u in self.spins and v in self.spins and self.usable(qubit, u) and self.usable(qubit, v):
                 edge = (u, v)
                 current = self.bridge.get(edge)
                 if current is None or (cost[qubit], qubit) < (cost[current], current):
                     self.bridge[edge] = qubit
                 self.spin_adjacency[u].add(v)
                 self.spin_adjacency[v].add(u)
+
+    def usable(self, a: int, b: int) -> bool:
+        """True unless the coupler ``a``-``b`` is faulty."""
+
+        return (min(a, b), max(a, b)) not in self.faulty
 
     def ancilla(self, u: int, v: int) -> int:
         return self.bridge[(min(u, v), max(u, v))]
@@ -505,7 +611,7 @@ def _assign_fields(
             (
                 q
                 for q in graph.adjacency.get(qubit, ())
-                if q not in used and q not in graph.excluded
+                if q not in used and q not in graph.excluded and graph.usable(q, qubit)
             ),
             key=lambda q: (cost[q], q),
         )
@@ -540,7 +646,7 @@ def _assign_fields(
 def _embedding_for_spins(
     graph: _HeavyHexGraph,
     chosen: Iterable[int],
-    hexagons: Sequence[tuple[int, ...]],
+    faces: Sequence[tuple[int, ...]],
     backend_name: str | None,
     objective: str,
     with_score: bool,
@@ -552,9 +658,9 @@ def _embedding_for_spins(
     bond_ancillas = [graph.ancilla(spins[u], spins[v]) for u, v in edges]
     chosen_set = set(spins)
     preferred = [
-        edge_cycle_from_walk(edges, [index[q] for q in hexagon])
-        for hexagon in hexagons
-        if chosen_set.issuperset(hexagon)
+        edge_cycle_from_walk(edges, [index[q] for q in face])
+        for face in faces
+        if chosen_set.issuperset(face)
     ]
     cycles = complete_cycle_basis(len(spins), edges, preferred)
     fields, reuse = _assign_fields(graph, spins, edges, bond_ancillas)
@@ -590,6 +696,7 @@ def embed_honeycomb(
     objective: str = "cycles",
     backend_name: str | None = None,
     max_clusters: int = 100_000,
+    faulty_couplers: Iterable[tuple[int, int]] | None = None,
 ) -> HoneycombEmbedding:
     """Place a ``num_spins``-spin honeycomb patch on a heavy-hex coupling graph.
 
@@ -606,20 +713,30 @@ def embed_honeycomb(
         missing from the mapping get the median cost.
     exclude:
         Qubits that may not be used at all.
+    faulty_couplers:
+        Couplers (qubit pairs) that may not carry a gate. ``None`` with a
+        backend: :func:`faulty_components` of the backend, whose faulty
+        qubits are excluded as well (broken couplers have error 1.0 in IBM
+        calibrations, and FakeFez has several); ``None`` with plain edges:
+        none. A bond whose bridge qubit has a faulty coupler is not
+        available, so patches route around it.
     objective:
         ``"cycles"``: maximise the cycle rank of the induced spin graph
-        (compact hexagon clusters); ties are broken by the total cost of the
+        (compact face clusters); ties are broken by the total cost of the
         spins, bond ancillas and field-term qubits (when ``qubit_error`` is
         given), then by the sorted tuple of spin qubits.
 
-    Search: all 6-cycles (hexagons) of the spin graph are enumerated; every
-    edge-connected cluster of hexagons with at most ``num_spins`` spins is
-    enumerated (at most ``max_clusters``; a warning is emitted when the bound
-    truncates the search) and grown greedily to ``num_spins`` spins by adding
-    neighbouring spins that close the most bonds. Single spins seed the search
-    when no hexagon fits. This is exhaustive over "hexagon cluster + pendant
-    spins" patches; faces around excluded qubits (cycles longer than six) are
-    not used as seeds.
+    Search: the faces of the usable spin graph are enumerated (chordless
+    cycles of at most :data:`MAX_FACE_LENGTH` spins: hexagons, and pairs of
+    hexagons merged by a missing bond); every edge-connected cluster of faces
+    with at most ``num_spins`` spins is enumerated (at most ``max_clusters``;
+    a warning is emitted when the bound truncates the search) and grown
+    greedily to ``num_spins`` spins by adding neighbouring spins that close the
+    most bonds. Single spins seed the search when no face fits. This is
+    exhaustive over "face cluster + pendant spins" patches; larger faces (around
+    excluded spins) are not used as seeds. On the fake IBM devices the result
+    has the largest cycle rank that any connected patch reaches (checked
+    against an integer program for 14 and 24 spins).
     """
 
     if objective not in OBJECTIVES:
@@ -632,6 +749,11 @@ def embed_honeycomb(
             backend_name = _backend_name(edges)
     coupling = coupling_edges_from_backend(edges)
     excluded = {int(q) for q in exclude}
+    if faulty_couplers is None:
+        faulty_couplers = ()
+        if _looks_like_backend(edges) and not isinstance(edges, (list, tuple)):
+            faulty_qubits, faulty_couplers = faulty_components(edges)
+            excluded |= set(faulty_qubits)
     qubits = {q for edge in coupling for q in edge}
     if qubit_error:
         known = [float(value) for value in qubit_error.values()]
@@ -640,28 +762,26 @@ def embed_honeycomb(
     else:
         cost = {q: 0.0 for q in qubits}
 
-    graph = _HeavyHexGraph(coupling, excluded, cost)
+    graph = _HeavyHexGraph(coupling, excluded, cost, faulty_couplers)
     if len(graph.spins) < num_spins:
         raise ValueError(
             f"Requested {num_spins} spins but the coupling graph has only "
             f"{len(graph.spins)} usable degree-3 qubits."
         )
-    hexagons = _hexagons(graph.spin_adjacency)
-    hexagon_sets = [frozenset(hexagon) for hexagon in hexagons]
-    neighbours: list[set[int]] = [set() for _ in hexagons]
-    for i in range(len(hexagons)):
-        for j in range(i + 1, len(hexagons)):
-            common = hexagon_sets[i] & hexagon_sets[j]
-            if len(common) == 2:
-                u, v = sorted(common)
-                if v in graph.spin_adjacency[u]:
-                    neighbours[i].add(j)
-                    neighbours[j].add(i)
+    faces = _faces(graph.spin_adjacency)
+    face_sets = [frozenset(face) for face in faces]
+    face_edges = [_cycle_edges(face) for face in faces]
+    neighbours: list[set[int]] = [set() for _ in faces]
+    for i in range(len(faces)):
+        for j in range(i + 1, len(faces)):
+            if face_edges[i] & face_edges[j]:
+                neighbours[i].add(j)
+                neighbours[j].add(i)
 
     seeds: set[frozenset[int]] = set()
     visited: set[frozenset[int]] = set()
     queue: deque[tuple[frozenset[int], frozenset[int]]] = deque()
-    for i, vertices in enumerate(hexagon_sets):
+    for i, vertices in enumerate(face_sets):
         if len(vertices) <= num_spins:
             key = frozenset((i,))
             visited.add(key)
@@ -681,12 +801,12 @@ def embed_honeycomb(
                     truncated = True
                     break
                 visited.add(grown)
-                union = vertices | hexagon_sets[j]
+                union = vertices | face_sets[j]
                 if len(union) <= num_spins:
                     queue.append((grown, union))
     if truncated:
         warnings.warn(
-            f"embed_honeycomb explored the maximum of {max_clusters} hexagon clusters; "
+            f"embed_honeycomb explored the maximum of {max_clusters} face clusters; "
             "the result is the best patch found, not necessarily the optimum.",
             RuntimeWarning,
             stacklevel=2,
@@ -713,7 +833,7 @@ def embed_honeycomb(
 
     with_score = bool(qubit_error)
     candidates = [
-        _embedding_for_spins(graph, chosen, hexagons, backend_name, objective, with_score)
+        _embedding_for_spins(graph, chosen, faces, backend_name, objective, with_score)
         for chosen in sorted(finalists, key=lambda spins: tuple(sorted(spins)))
     ]
     return min(
@@ -953,10 +1073,14 @@ def check_layout_on_backend(
 ) -> list[str]:
     """List the reasons a fixed layout cannot run SWAP-free on ``backend``.
 
-    An empty list means every two-qubit interaction maps to a coupling edge,
-    every used qubit exists and can be measured, and reset is available when
-    the circuit is dynamic. A layout built for one device is generally invalid
-    on another (e.g. FakeFez vs FakeTorino).
+    An empty list means every two-qubit interaction maps to a coupling edge
+    that is not broken (:func:`faulty_components`), every used qubit exists,
+    can be measured and is not flagged faulty by the backend properties, and
+    reset is available when the circuit is dynamic. A layout built for one
+    device is generally invalid on another (e.g. FakeFez vs FakeTorino), and
+    a saved layout can go stale on the same device when a coupler breaks.
+    Qubits with a high readout error are not reported (they run, with a
+    large readout correction); :func:`embed_honeycomb` avoids them.
     """
 
     coupling = set(coupling_edges_from_backend(backend))
@@ -990,14 +1114,26 @@ def check_layout_on_backend(
     for qubit in used:
         if not 0 <= qubit < int(num_qubits):
             problems.append(f"Qubit {qubit} does not exist on {name} ({num_qubits} qubits).")
+    flagged, broken = faulty_components(backend, max_readout_error=math.inf)
     reported: set[tuple[int, int]] = set()
     for label, p, q in pairs:
         edge = (min(p, q), max(p, q))
-        if edge not in coupling and edge not in reported:
+        if edge in reported:
+            continue
+        if edge not in coupling:
             reported.add(edge)
             problems.append(
                 f"Interaction {label} -> physical ({p}, {q}) is not a coupling edge of {name}."
             )
+        elif edge in broken:
+            reported.add(edge)
+            problems.append(
+                f"Interaction {label} -> physical ({p}, {q}) uses a broken coupler of {name} "
+                f"(two-qubit error >= {MAX_COUPLER_ERROR} or flagged faulty); re-embed the patch."
+            )
+    faulty_used = sorted(set(used) & set(flagged))
+    if faulty_used:
+        problems.append(f"Qubits {faulty_used} are flagged faulty on {name}; re-embed the patch.")
     if target is not None:
         names = set(getattr(target, "operation_names", ()) or ())
         if "measure" not in names:
@@ -1022,6 +1158,8 @@ def heavy_hex_resource_table(
 
 __all__ = [
     "EMBEDDING_FORMAT",
+    "MAX_COUPLER_ERROR",
+    "MAX_READOUT_ERROR",
     "HEAVY_HEX_INPUT_STRATEGIES",
     "HoneycombEmbedding",
     "build_heavy_hex_bundle",
@@ -1029,6 +1167,7 @@ __all__ = [
     "coupling_edges_from_backend",
     "embed_honeycomb",
     "embedding_from_bundle",
+    "faulty_components",
     "heavy_hex_resource_table",
     "logical_two_qubit_pairs",
     "qubit_error_scores",

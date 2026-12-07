@@ -27,6 +27,7 @@ from scipy.sparse import SparseEfficiencyWarning
 
 from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
+from ..heavy_hex import MAX_COUPLER_ERROR, faulty_components
 from .base import (
     BackendExecutor,
     CompiledPlan,
@@ -188,6 +189,44 @@ def check_native_layout(
         final = list(layout.final_index_layout(filter_ancillas=True))
         if final != expected:
             problems.append(f"final layout {final} differs from the initial layout {expected}")
+    return problems
+
+
+def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]:
+    """List uses of broken couplers and faulty qubits in a transpiled circuit.
+
+    Broken couplers and faulty qubits are those of
+    :func:`~gauge_simulation.ancilla_resolved.heavy_hex.faulty_components`
+    without its readout threshold: couplers whose calibrated two-qubit error
+    is at least ``MAX_COUPLER_ERROR`` (IBM reports a broken coupler with error
+    1.0) or that the backend properties flag, and qubits the properties flag.
+    A gate on a broken coupler wipes out its term, so a layout saved on an
+    earlier calibration must be checked again before it runs.
+    """
+
+    flagged, broken = faulty_components(backend, max_readout_error=math.inf)
+    problems: list[str] = []
+    if broken:
+        hits: Counter[tuple[str, tuple[int, int]]] = Counter()
+        for instruction in compiled.data:
+            if len(instruction.qubits) != 2 or instruction.operation.name == "barrier":
+                continue
+            p, q = sorted(compiled.find_bit(qubit).index for qubit in instruction.qubits)
+            if (p, q) in broken:
+                hits[(instruction.operation.name, (p, q))] += 1
+        if hits:
+            listed = ", ".join(
+                f"{name} on {pair} x{count}" for (name, pair), count in sorted(hits.items())[:5]
+            )
+            more = "" if len(hits) <= 5 else f" (+{len(hits) - 5} more pairs)"
+            problems.append(
+                f"two-qubit gates on broken couplers (error >= {MAX_COUPLER_ERROR} or flagged "
+                f"faulty): {listed}{more}"
+            )
+    if flagged:
+        on_faulty = sorted(set(active_qubits(compiled)) & set(flagged))
+        if on_faulty:
+            problems.append(f"active qubits flagged faulty by the backend: {on_faulty}")
     return problems
 
 
@@ -680,13 +719,16 @@ class IBMRuntimeExecutor(BackendExecutor):
                 coupling_edges(backend),
                 swap_count=swap_peak["count"],
             )
+            + check_faulty_components(compiled, backend)
         )
         name = backend_name(backend)
         if self.swap_free_required(bundle) and problems:
             raise ValueError(
-                f"Compilation for {name!r} is not SWAP-free on the requested layout: "
+                f"Compilation for {name!r} is not SWAP-free on working couplers of the "
+                "requested layout: "
                 + "; ".join(problems)
-                + ". Re-embed the patch for this backend or pass require_swap_free=False."
+                + ". Re-embed the patch for this backend (on its current calibration) "
+                "or pass require_swap_free=False."
             )
         self._make_sampler(backend)  # validates sampler_options during the dry run
         return CompiledPlan(
@@ -878,6 +920,7 @@ __all__ = [
     "FAKE_BACKENDS",
     "IBMRuntimeExecutor",
     "calibration_snapshot",
+    "check_faulty_components",
     "check_native_layout",
     "coupling_edges",
     "execution_from_sampler_result",

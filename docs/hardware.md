@@ -46,16 +46,32 @@ the planted model, Aer) until you pass `--submit`.
 
    Options:
    - `--gamma`, `--eta`: couplings.
-   - `--no-calibration`: rank patches by cycle rank only, ignoring calibration errors.
+   - `--no-calibration`: rank patches by cycle rank only, ignoring calibration
+     errors (broken couplers and faulty qubits are still avoided, see below).
    - `--exclude q1,q2`: device qubits the patch must not use.
    - `--bases ancilla,z,x`: bases to compile.
    - `--shots`, `--optimization-level` (default 1), `--seed` (transpiler seed).
    - `--input {measure_plus,zero,basis}` and `--basis-bits`: input state (see step 3).
 
+   **Broken couplers.** IBM calibrations report a coupler whose two-qubit gate
+   failed calibration with error 1.0; the FakeFez snapshot has 7 of 176, e.g.
+   CZ(106,107). The placement (`heavy_hex.faulty_components`) never puts a
+   gate on a coupler with error at least 0.5 or one the backend properties
+   flag, and never uses a qubit with readout error at least 0.25 or one the
+   properties flag. A bond whose bridge qubit sits on a broken coupler is not
+   available, so two hexagons merge into a 10-cycle there. Before this
+   check, the 14-spin FakeFez patch put its bond (105,107) on CZ(106,107);
+   on the device-like emulator that correlator came out at −0.04 to −0.12
+   times its exact value, i.e. the term was lost. Calibrations change daily,
+   so a layout saved on an earlier calibration can go stale: `compile` lists
+   gates on broken couplers and flagged qubits under `problems` and refuses
+   heavy-hex plans that have any. Re-embed on the day of the run.
+
 3. **Check the plan** (JSON on stdout):
    - `embedding`: spin qubits, bond ancillas, field qubits and `physical_layout`
-     (logical qubit `i` sits on device qubit `physical_layout[i]`), plus the
-     error score.
+     (logical qubit `i` sits on device qubit `physical_layout[i]`), the
+     error score, and `avoided_faulty` (the broken couplers and faulty qubits
+     of this calibration).
    - `plans.<basis>`: check these fields:
      - `swap_count` must be 0 and `problems` must be empty.
      - `two_qubit_gate_count` must equal `2|E| + n`.
@@ -258,7 +274,7 @@ keys.
 | `bases` | no | `["ancilla", "z", "x"]` for heavy-hex, else `["z", "x"]` |
 | `input` | no | heavy-hex input `measure_plus`, `zero` or `basis` (`measure_plus`) |
 | `gamma`, `eta` | no | uniform couplings (pi/4) |
-| `calibration` | no | calibration-aware embedding (true) |
+| `calibration` | no | calibration-aware embedding (true); broken couplers are avoided either way |
 | `exclude` | no | device qubits never used ([]) |
 | `optimization_level` | no | transpiler level (provider default) |
 | `protocol` | no | ITEProtocol fields for rectangular patches (`steps`, `angle_mapping`, ...) |

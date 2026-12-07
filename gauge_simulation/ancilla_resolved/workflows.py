@@ -485,8 +485,9 @@ def heavy_hex_patch(
 
     With ``calibration`` the embedding is ranked by the backend's readout and
     two-qubit errors (:func:`heavy_hex.qubit_error_scores`); ``exclude``
-    lists device qubits that may not be used.  The spec has uniform couplings
-    ``gamma``/``eta`` and compiled bond signs +1.
+    lists device qubits that may not be used.  Broken couplers and faulty
+    qubits (:func:`heavy_hex.faulty_components`) are avoided either way.  The
+    spec has uniform couplings ``gamma``/``eta`` and compiled bond signs +1.
     """
 
     from .heavy_hex import embed_honeycomb, qubit_error_scores

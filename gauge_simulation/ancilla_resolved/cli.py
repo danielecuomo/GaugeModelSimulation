@@ -334,6 +334,7 @@ def _command_heavy_hex(args) -> int:
     """Embed, build and compile a heavy-hex patch; save or submit only on request."""
 
     from .executors.ibm import IBMRuntimeExecutor
+    from .heavy_hex import faulty_components
     from .runs import analyse_run, create_run, fetch_results, submit_run
     from .workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
 
@@ -347,6 +348,7 @@ def _command_heavy_hex(args) -> int:
         seed_transpiler=args.seed,
     )
     backend = executor.resolve_backend()  # device names need the saved profile
+    faulty_qubits, faulty_couplers = faulty_components(backend)
     embedding, spec = heavy_hex_patch(
         backend,
         args.spins,
@@ -377,6 +379,10 @@ def _command_heavy_hex(args) -> int:
             "physical_layout": list(bundle.physical_layout),
             "calibration_aware": not args.no_calibration,
             "excluded": list(args.exclude),
+            "avoided_faulty": {
+                "qubits": sorted(faulty_qubits),
+                "couplers": [list(pair) for pair in sorted(faulty_couplers)],
+            },
         },
         "plans": {basis: plan.to_dict() for basis, plan in plans.items()},
         "predictions": predictions,
@@ -612,7 +618,10 @@ def build_parser() -> argparse.ArgumentParser:
     heavy.add_argument(
         "--no-calibration",
         action="store_true",
-        help="Ignore readout/two-qubit errors when choosing the patch.",
+        help=(
+            "Ignore readout/two-qubit errors when ranking patches (broken couplers "
+            "and faulty qubits are still avoided)."
+        ),
     )
     heavy.add_argument("--exclude", type=_qubit_values, default=(), metavar="Q1,Q2")
     heavy.add_argument("--input", choices=("measure_plus", "zero", "basis"), default="measure_plus")
