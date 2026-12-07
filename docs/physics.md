@@ -387,11 +387,11 @@ probabilities and the class-resolved energies (largest $|z|=1.51$).
 
 **Noisy rehearsal.** `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb` runs
 the same patches with the FakeFez noise model (reference execution: 2000 shots
-per basis). The noise biases the energy towards zero. At $\beta=1$, 14 spins
-give $-10.79\pm0.09$ against $-11.908$, and $-11.78\pm0.10$ after readout
-mitigation (section 6); the three hexagon fluxes are $0.056$, $0.084$ and
-$0.058$ ($\pm0.022$ each) against $0.0795$. For 6 spins a 20000-shot run gives
-$-4.443\pm0.018$ against $-4.852$, and $-4.761\pm0.019$ after mitigation:
-readout error is about 80 % of the loss, and the remaining 2 % is gate noise
-($4.7\sigma$). The reference execution's 6-spin value, $-4.61\pm0.06$, is
-$2.9\sigma$ further from zero.
+per basis, pinned gate order). The noise biases the energy towards zero. At
+$\beta=1$, 14 spins give $-10.60\pm0.09$ against $-11.908$, and
+$-11.57\pm0.10$ after readout mitigation (section 6); the three hexagon fluxes
+are $0.078$, $0.050$ and $0.020$ ($\pm0.022$ each) against $0.0795$. For 6
+spins a 20000-shot run gives $-4.434\pm0.018$ against $-4.852$, and
+$-4.752\pm0.019$ after mitigation: readout error is about three quarters of
+the loss, and the remaining 2.1 % is gate noise ($5.2\sigma$). The reference
+execution's 6-spin values, $-4.43\pm0.06$ and $-4.75\pm0.06$, agree.

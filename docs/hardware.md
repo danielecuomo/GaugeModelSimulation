@@ -180,9 +180,10 @@ the planted model, Aer) until you pass `--submit`.
    ```
 
    On `DeviceLikeEmulator(FakeFez())` (6-spin patch, beta = 1, six inputs,
-   20000 shots per basis) mitigation moves the mean energy ratio from 0.918
-   to 0.984 and removes the input dependence of the raw estimates
-   (`docs/physics.md`, section 5). Gate errors and relaxation make up the rest.
+   20000 shots per basis, pinned gate order) mitigation moves the mean energy
+   ratio from 0.919 to 0.985 and removes the input dependence of the raw
+   estimates (`docs/physics.md`, section 5). Gate errors and relaxation make up
+   the rest.
 
 The same steps are available in Python:
 
