@@ -77,6 +77,36 @@ def test_tutorial_holds_no_credentials(path: Path) -> None:
     assert match is None, f"credential-like literal: {match.group(0)[:40]!r}"
 
 
+#: Tutorials quick enough for the slow suite (about 1.5 minutes together). Notebooks 5 and 6
+#: (1 and 6.5 minutes) are re-executed with ``scripts/execute_notebooks.py``.
+QUICK = (
+    "01_one_step_instrument.ipynb",
+    "02_small_lattice_end_to_end.ipynb",
+    "03_planted_reference_model.ipynb",
+    "04_heavy_hex_plan_on_fake_fez.ipynb",
+    "07_experiment_files_and_preflight.ipynb",
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", QUICK)
+def test_quick_tutorial_still_runs(name: str, tmp_path: Path, monkeypatch) -> None:
+    # Runs in memory from the notebook's folder: the stored file is not touched, and the
+    # kernel's temporary run directories go to tmp_path. Catches API drift the static checks miss.
+    nbclient = pytest.importorskip("nbclient")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    notebook = nbformat.read(TUTORIALS / name, as_version=4)
+    client = nbclient.NotebookClient(
+        notebook,
+        timeout=600,
+        kernel_name="python3",
+        resources={"metadata": {"path": str(TUTORIALS)}},
+    )
+    client.execute()
+    code_cells = [cell for cell in notebook.cells if cell.cell_type == "code"]
+    assert [cell.execution_count for cell in code_cells] == list(range(1, len(code_cells) + 1))
+
+
 @pytest.mark.parametrize("path", NOTEBOOKS, ids=[path.stem for path in NOTEBOOKS])
 def test_tutorial_code_is_plain_python(path: Path) -> None:
     notebook = nbformat.read(path, as_version=4)
