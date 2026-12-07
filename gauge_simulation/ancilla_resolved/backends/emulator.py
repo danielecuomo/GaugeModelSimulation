@@ -32,7 +32,7 @@ from typing import Any, Literal
 from qiskit import QuantumCircuit
 from qiskit.circuit import ControlFlowOp, Delay
 from qiskit.transpiler import PassManager, TranspilerError
-from qiskit.transpiler.passes import ALAPScheduleAnalysis, PadDelay
+from qiskit.transpiler.passes import ALAPScheduleAnalysis, ASAPScheduleAnalysis, PadDelay
 from qiskit_aer import AerSimulator
 from qiskit_aer.backends.backendconfiguration import AerBackendConfiguration
 from qiskit_aer.backends.backendproperties import target_to_backend_properties
@@ -43,6 +43,8 @@ from .aer import MPS_CHOP_THRESHOLD
 
 ReadoutChoice = Literal["asymmetric", "symmetric", "none"]
 _READOUT_CHOICES = ("asymmetric", "symmetric", "none")
+SchedulingChoice = Literal["alap", "asap"]
+_SCHEDULING_CHOICES = ("alap", "asap")
 _UNTIMED = frozenset({"barrier", "delay"})
 _NOT_GATES = frozenset(
     {"barrier", "delay", "measure", "reset", "if_else", "for_loop", "while_loop", "switch_case", "box"}
@@ -67,13 +69,19 @@ class DeviceLikeEmulator(AerSimulator):
         perfect readout. A :class:`ReadoutErrors` is used as given; qubits it
         does not list read out perfectly.
     idle_noise:
-        Schedule every circuit as late as possible with the device durations
-        (``ALAPScheduleAnalysis`` + ``PadDelay``), keep the delays on qubits
-        the circuit uses, and give each delay the thermal-relaxation channel
-        of its qubit (``RelaxationNoisePass``; T2 is capped at 2 T1). Circuits
-        with control flow cannot be scheduled this way and raise ``ValueError``.
-        ALAP keeps qubits in ``|0>`` as long as possible; a device that runs
-        each gate as soon as possible exposes prepared states to more idling.
+        Schedule every circuit with the device durations (see ``scheduling``;
+        ``PadDelay`` fills the gaps), keep the delays on qubits the circuit
+        uses, and give each delay the thermal-relaxation channel of its qubit
+        (``RelaxationNoisePass``; T2 is capped at 2 T1). Circuits with control
+        flow cannot be scheduled this way and raise ``ValueError``.
+    scheduling:
+        Where the schedule puts idle time. ``"alap"`` (default): every
+        operation as late as possible, so a qubit waits before its first
+        operation (in ``|0>``) rather than after its last. ``"asap"``: every
+        operation as soon as possible, so single-qubit preparations and basis
+        changes run early and their states wait for the next two-qubit gate.
+        How a device places idle time is not published; running both
+        brackets it.
     gate_noise:
         Include Aer's ``NoiseModel.from_backend`` gate and measurement errors
         (depolarising + relaxation during each operation). ``False`` isolates
@@ -99,6 +107,7 @@ class DeviceLikeEmulator(AerSimulator):
         *,
         readout: ReadoutChoice | ReadoutErrors = "asymmetric",
         idle_noise: bool = True,
+        scheduling: SchedulingChoice = "alap",
         gate_noise: bool = True,
         method: str = "matrix_product_state",
         name: str | None = None,
@@ -106,6 +115,10 @@ class DeviceLikeEmulator(AerSimulator):
         target = getattr(device, "target", None)
         if target is None:
             raise ValueError("device must be a BackendV2 with a Target (e.g. FakeFez()).")
+        if scheduling not in _SCHEDULING_CHOICES:
+            raise ValueError(
+                f"scheduling must be one of {_SCHEDULING_CHOICES}; received {scheduling!r}."
+            )
         device_name = getattr(device, "name", "device")
         device_name = str(device_name() if callable(device_name) else device_name)
         backend_name = name or f"emulator_{device_name}"
@@ -124,7 +137,7 @@ class DeviceLikeEmulator(AerSimulator):
             description=(
                 f"Aer emulation of {device_name}: gate errors, "
                 f"{'asymmetric ' if _asymmetric(readout_errors) else ''}readout"
-                f"{', idle relaxation' if idle_noise else ''}"
+                f"{f', idle relaxation ({scheduling.upper()})' if idle_noise else ''}"
             ),
         )
         options: dict[str, Any] = {"method": str(method), "noise_model": noise_model}
@@ -142,13 +155,14 @@ class DeviceLikeEmulator(AerSimulator):
         self.device_name = device_name
         self.readout_errors = readout_errors
         self.idle_noise = bool(idle_noise)
+        self.scheduling: SchedulingChoice = scheduling
         self.gate_noise = bool(gate_noise)
         t1s, t2s = _coherence_times(target, range(target.num_qubits))
         self._t1s, self._t2s = t1s, t2s
 
     # ---------------------------------------------------------------- noise
     def schedule(self, circuit: QuantumCircuit) -> QuantumCircuit:
-        """ALAP schedule with the device durations; idle gaps of used qubits become delays.
+        """Schedule (ALAP or ASAP) with the device durations; idle gaps of used qubits become delays.
 
         Qubits the circuit never acts on get no delays: relaxation of a qubit
         left in ``|0>`` is the identity, and dropping them keeps the
@@ -166,9 +180,8 @@ class DeviceLikeEmulator(AerSimulator):
             if item.operation.name not in _UNTIMED
             for qubit in item.qubits
         }
-        scheduler = PassManager(
-            [ALAPScheduleAnalysis(target=self.target), PadDelay(target=self.target)]
-        )
+        analysis = ALAPScheduleAnalysis if self.scheduling == "alap" else ASAPScheduleAnalysis
+        scheduler = PassManager([analysis(target=self.target), PadDelay(target=self.target)])
         try:
             scheduled = scheduler.run(circuit)
         except TranspilerError as exc:
@@ -238,6 +251,7 @@ def _asymmetric(readout: ReadoutErrors) -> bool:
 def _noise_model(device: Any, readout: ReadoutErrors, *, gate_noise: bool) -> NoiseModel:
     if gate_noise:
         noise_model = NoiseModel.from_backend(device, readout_error=False)
+        _drop_delay_relaxation(noise_model)
     else:
         # The simulator's basis is the noise model's: keep every device gate.
         gates = [name for name in device.target.operation_names if name not in _NOT_GATES]
@@ -250,6 +264,20 @@ def _noise_model(device: Any, readout: ReadoutErrors, *, gate_noise: bool) -> No
         matrix = [[1.0 - p1_given_0, p1_given_0], [p0_given_1, 1.0 - p0_given_1]]
         noise_model.add_readout_error(ReadoutError(matrix), [qubit])
     return noise_model
+
+
+def _drop_delay_relaxation(noise_model: NoiseModel) -> None:
+    """Remove the run-time relaxation of ``Delay`` that ``NoiseModel.from_backend`` adds.
+
+    ``from_backend`` appends a ``RelaxationNoisePass`` for delays to the model's
+    custom noise passes, which Aer applies when it runs a circuit. The emulator
+    relaxes the delays of its own schedule in :meth:`DeviceLikeEmulator.prepare`,
+    so keeping both would apply idle relaxation twice (the decay factor squared).
+    """
+
+    passes = getattr(noise_model, "_custom_noise_passes", None)
+    if isinstance(passes, list):
+        passes[:] = [item for item in passes if not isinstance(item, RelaxationNoisePass)]
 
 
 def _device_properties(device: Any) -> Any:
@@ -284,7 +312,7 @@ def _positive(value: Any) -> float:
         number = float(value)
     except (TypeError, ValueError):
         return float("inf")
-    return number if number > 0 and number == number else float("inf")
+    return number if number > 0 else float("inf")  # NaN > 0 is False
 
 
 def _check_on_target(circuit: QuantumCircuit, target: Any) -> None:

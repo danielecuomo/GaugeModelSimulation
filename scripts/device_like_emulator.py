@@ -5,6 +5,7 @@ Usage (from the repository root)::
     python scripts/device_like_emulator.py                    # 20000 shots/basis, ~3 min
     python scripts/device_like_emulator.py --quick            # 4000 shots, 4 inputs, ~1 min
     python scripts/device_like_emulator.py --no-idle-noise    # Aer gate errors + asymmetric readout only
+    python scripts/device_like_emulator.py --scheduling asap  # idle time as soon as possible
     python scripts/device_like_emulator.py --terms --output emulator.csv
 
 A honeycomb patch is placed on a fake IBM device (FakeFez by default) with the
@@ -12,7 +13,8 @@ calibration-aware embedding of the pilot, and every input of the list below is
 run in the z and x bases on
 :class:`~gauge_simulation.ancilla_resolved.backends.DeviceLikeEmulator`: Aer's
 ``NoiseModel.from_backend`` gate errors, the asymmetric readout errors the
-device publishes, and thermal relaxation of idle qubits in an ALAP schedule.
+device publishes, and thermal relaxation of idle qubits in an ALAP schedule
+(ASAP with ``--scheduling asap``).
 Inputs: ``measure_plus`` (fresh random input per shot), ``zero``, basis input
 all ones, the control file's ``100100`` and ``--random-inputs`` random basis
 strings. For each input the direct energy is computed raw and readout-mitigated
@@ -71,6 +73,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=5000, help="simulator seed of the first input")
     parser.add_argument("--input-seed", type=int, default=11, help="seed of the random basis strings")
     parser.add_argument("--no-idle-noise", action="store_true", help="no idle relaxation")
+    parser.add_argument(
+        "--scheduling",
+        choices=("alap", "asap"),
+        default="alap",
+        help="placement of idle time: as late (default) or as soon as possible",
+    )
     parser.add_argument("--quick", action="store_true", help="4000 shots, no random inputs")
     parser.add_argument("--terms", action="store_true", help="print per-term ratios")
     parser.add_argument("--output", help="write one CSV row per input and estimator")
@@ -115,14 +123,17 @@ def main(argv: list[str] | None = None) -> int:
     device = fake_backend(args.backend)
     embedding = embed_honeycomb(device, args.spins, qubit_error=qubit_error_scores(device))
     spec = embedding.spec()
-    emulator = DeviceLikeEmulator(device, idle_noise=not args.no_idle_noise)
+    emulator = DeviceLikeEmulator(
+        device, idle_noise=not args.no_idle_noise, scheduling=args.scheduling
+    )
     readout = emulator.readout_errors.restricted(embedding.physical_qubits)
     compiler = IBMRuntimeExecutor(
         backend=device, shots=args.shots, optimization_level=1, seed_transpiler=2026
     )
     exact = native_energy(spec, args.beta)
     print(
-        f"{emulator.name}: idle noise {emulator.idle_noise}; {args.spins}-spin patch on "
+        f"{emulator.name}: idle noise {emulator.idle_noise} ({emulator.scheduling.upper()}); "
+        f"{args.spins}-spin patch on "
         f"{embedding.spin_qubits}; beta {args.beta}; exact E {exact:+.4f}; "
         f"{args.shots} shots per basis"
     )

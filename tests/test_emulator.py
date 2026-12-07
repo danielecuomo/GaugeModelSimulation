@@ -139,6 +139,53 @@ def test_emulator_idle_relaxation_matches_t1_and_t2_decay(device) -> None:
     assert quiet.run(circuit, shots=500).result().get_counts() == {"01": 500}
 
 
+def test_emulator_applies_idle_relaxation_once_with_gate_noise(device) -> None:
+    """Aer's ``from_backend`` model relaxes delays itself; the emulator must not add a second pass."""
+
+    circuit = QuantumCircuit(5, 1)
+    circuit.x(0)
+    circuit.barrier([0, 1])
+    for _ in range(300):
+        circuit.sx(1)
+    circuit.barrier([0, 1])
+    circuit.measure(0, 0)
+    wait = 300 * device.target["sx"][(1,)].duration
+    single = exp(-wait / device.target.qubit_properties[0].t1)
+    assert single - single**2 > 0.05  # a second pass would be far outside the tolerance
+
+    excited = {}
+    for idle_noise in (False, True):
+        emulator = DeviceLikeEmulator(device, readout="none", idle_noise=idle_noise)
+        counts = emulator.run(circuit, shots=SHOTS, seed_simulator=21).result().get_counts()
+        excited[idle_noise] = _marginal_one(counts, 0)
+    # Gate and measurement noise are the same in both runs and cancel in the ratio.
+    ratio = excited[True] / excited[False]
+    assert ratio == pytest.approx(single, abs=4.5 * sqrt(single * (1 - single) / SHOTS))
+
+
+def test_emulator_asap_schedule_lets_prepared_states_idle(device) -> None:
+    # q0 is excited, then waits for the 300 sx gates on q1 before it is measured.
+    circuit = QuantumCircuit(5, 1)
+    circuit.x(0)
+    for _ in range(300):
+        circuit.sx(1)
+    circuit.barrier([0, 1])
+    circuit.measure(0, 0)
+    wait = 300 * device.target["sx"][(1,)].duration
+    expected_one = {"alap": 1.0, "asap": exp(-wait / device.target.qubit_properties[0].t1)}
+    assert 1 - expected_one["asap"] > 0.01  # resolvable decay
+
+    for scheduling, probability in expected_one.items():
+        emulator = DeviceLikeEmulator(device, readout="none", gate_noise=False, scheduling=scheduling)
+        assert emulator.scheduling == scheduling
+        idle = _idle_seconds_after_first_gate(emulator.schedule(circuit), 0, device.dt)
+        assert idle == pytest.approx(wait if scheduling == "asap" else 0.0, rel=0.05, abs=1e-9)
+        counts = emulator.run(circuit, shots=SHOTS, seed_simulator=7).result().get_counts()
+        assert _within(_marginal_one(counts, 0), probability, SHOTS), scheduling
+    with pytest.raises(ValueError, match="scheduling must be one of"):
+        DeviceLikeEmulator(device, scheduling="late")
+
+
 def test_emulator_rejects_circuits_it_cannot_schedule(device) -> None:
     emulator = DeviceLikeEmulator(device, readout="none", gate_noise=False)
     logical = QuantumCircuit(2, 1)
