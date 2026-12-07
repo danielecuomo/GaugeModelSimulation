@@ -1,0 +1,225 @@
+"""DeviceLikeEmulator: published asymmetric readout, idle T1/T2 decay, and the IBM run path.
+
+Small checks on FakeManilaV2 (5 qubits) with exact expectations: readout-only
+and idle-only emulators against the published numbers. Then one local Runtime
+run on an emulated FakeGuadalupeV2 through ``IBMRuntimeExecutor`` and a run
+directory. Nothing is submitted anywhere.
+"""
+
+from __future__ import annotations
+
+from math import exp, sqrt
+
+import numpy as np
+import pytest
+from qiskit import QuantumCircuit
+from qiskit.circuit import Delay
+from qiskit_ibm_runtime.fake_provider import FakeGuadalupeV2, FakeManilaV2
+
+from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, planted
+from gauge_simulation.ancilla_resolved.backends import DeviceLikeEmulator
+from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
+from gauge_simulation.ancilla_resolved.executors import IBMRuntimeExecutor
+from gauge_simulation.ancilla_resolved.executors.ibm import calibration_snapshot
+from gauge_simulation.ancilla_resolved.mitigation import ReadoutErrors
+from gauge_simulation.ancilla_resolved.runs import (
+    analyse_run,
+    create_run,
+    fetch_results,
+    load_run,
+    submit_run,
+)
+
+SHOTS = 20000
+
+
+@pytest.fixture(scope="module")
+def device() -> FakeManilaV2:
+    return FakeManilaV2()
+
+
+def _marginal_one(counts: dict[str, int], clbit: int) -> float:
+    total = sum(counts.values())
+    return sum(value for key, value in counts.items() if key[::-1][clbit] == "1") / total
+
+
+def _within(estimate: float, expected: float, shots: int, sigmas: float = 4.5) -> bool:
+    spread = sqrt(max(expected * (1 - expected), 1 / shots) / shots)
+    return abs(estimate - expected) <= sigmas * spread
+
+
+def test_emulator_applies_the_published_asymmetric_readout(device) -> None:
+    emulator = DeviceLikeEmulator(device, gate_noise=False, idle_noise=False)
+    readout = emulator.readout_errors
+    properties = device.properties()
+    for qubit in range(device.num_qubits):
+        assert readout.p1_given_0[qubit] == pytest.approx(
+            properties.qubit_property(qubit, "prob_meas1_prep0")[0]
+        )
+        assert readout.p0_given_1[qubit] == pytest.approx(
+            properties.qubit_property(qubit, "prob_meas0_prep1")[0]
+        )
+    assert any(readout.offset(qubit) != 0 for qubit in readout.qubits)
+
+    circuit = QuantumCircuit(5, 5)
+    circuit.x([0, 1])
+    circuit.measure(range(5), range(5))
+    counts = emulator.run(circuit, shots=SHOTS, seed_simulator=11).result().get_counts()
+    for qubit in range(5):
+        prepared_one = qubit in (0, 1)
+        read_one = _marginal_one(counts, qubit)
+        if prepared_one:
+            assert _within(1 - read_one, readout.p0_given_1[qubit], SHOTS), qubit
+        else:
+            assert _within(read_one, readout.p1_given_0[qubit], SHOTS), qubit
+
+    perfect = DeviceLikeEmulator(device, readout="none", gate_noise=False, idle_noise=False)
+    assert perfect.run(circuit, shots=500).result().get_counts() == {"00011": 500}
+    symmetric = DeviceLikeEmulator(device, readout="symmetric", gate_noise=False, idle_noise=False)
+    assert all(symmetric.readout_errors.offset(q) == 0 for q in symmetric.readout_errors.qubits)
+
+
+def _idle_seconds_after_first_gate(circuit: QuantumCircuit, qubit: int, dt: float) -> float:
+    """Delay time on ``qubit`` after its first gate (earlier delays act on |0>)."""
+
+    started = False
+    total = 0.0
+    for item in circuit.data:
+        if circuit.find_bit(item.qubits[0]).index != qubit or len(item.qubits) != 1:
+            continue
+        if isinstance(item.operation, Delay):
+            if started:
+                assert item.operation.unit == "dt"
+                total += item.operation.duration * dt
+        elif item.operation.name not in ("barrier", "measure"):
+            started = True
+    return total
+
+
+def test_emulator_idle_relaxation_matches_t1_and_t2_decay(device) -> None:
+    emulator = DeviceLikeEmulator(device, readout="none", gate_noise=False)
+    # q0 excited and q2 on the equator wait while q1 runs 300 sx gates.
+    circuit = QuantumCircuit(5, 2)
+    circuit.x(0)
+    circuit.sx(2)
+    circuit.barrier([0, 1, 2])
+    for _ in range(300):
+        circuit.sx(1)
+    for _ in range(3):  # sx^3 = sx^dagger: back to |0> without decoherence
+        circuit.sx(2)
+    circuit.barrier([0, 1, 2])  # measurements only after the sx chain
+    circuit.measure(0, 0)
+    circuit.measure(2, 1)
+
+    scheduled = emulator.schedule(circuit)
+    idle_qubits = {
+        scheduled.find_bit(item.qubits[0]).index
+        for item in scheduled.data
+        if isinstance(item.operation, Delay)
+    }
+    assert idle_qubits <= {0, 1, 2}  # unused qubits 3 and 4 get no delays
+    wait_0 = _idle_seconds_after_first_gate(scheduled, 0, device.dt)
+    wait_2 = _idle_seconds_after_first_gate(scheduled, 2, device.dt)
+    sx_seconds = device.target["sx"][(1,)].duration
+    assert wait_0 == pytest.approx(300 * sx_seconds, rel=0.05)
+    assert wait_2 == pytest.approx(297 * sx_seconds, rel=0.05)
+
+    properties = device.target.qubit_properties
+    t1_0 = properties[0].t1
+    t2_2 = min(properties[2].t2, 2 * properties[2].t1)
+    expected_one_0 = exp(-wait_0 / t1_0)
+    expected_zero_2 = (1 + exp(-wait_2 / t2_2)) / 2
+    assert 1 - expected_one_0 > 0.01 and 1 - expected_zero_2 > 0.01  # resolvable decay
+
+    counts = emulator.run(circuit, shots=SHOTS, seed_simulator=5).result().get_counts()
+    assert _within(_marginal_one(counts, 0), expected_one_0, SHOTS)
+    assert _within(1 - _marginal_one(counts, 1), expected_zero_2, SHOTS)
+
+    quiet = DeviceLikeEmulator(device, readout="none", gate_noise=False, idle_noise=False)
+    assert quiet.run(circuit, shots=500).result().get_counts() == {"01": 500}
+
+
+def test_emulator_rejects_circuits_it_cannot_schedule(device) -> None:
+    emulator = DeviceLikeEmulator(device, readout="none", gate_noise=False)
+    logical = QuantumCircuit(2, 1)
+    logical.h(0)  # not a Manila basis gate: needs transpiling first
+    logical.measure(0, 0)
+    with pytest.raises(ValueError, match="Transpile it for the device first"):
+        emulator.run(logical)
+    branching = QuantumCircuit(2, 1)
+    branching.measure(0, 0)
+    with branching.if_test((branching.clbits[0], 1)):
+        branching.x(1)
+    with pytest.raises(ValueError, match="idle_noise=False"):
+        emulator.prepare(branching)
+    with pytest.raises(ValueError, match="readout must be one of"):
+        DeviceLikeEmulator(device, readout="custom")
+    too_wide = QuantumCircuit(6, 1)
+    with pytest.raises(ValueError, match="emulated device has 5"):
+        emulator.run(too_wide)
+
+
+def test_emulator_runs_through_the_ibm_path_and_mitigation_uses_its_readout(
+    tmp_path, monkeypatch
+) -> None:
+    device = FakeGuadalupeV2()  # 16 qubits: room for the 7-qubit 1x2 circuit
+    emulator = DeviceLikeEmulator(device)
+    assert emulator.properties() is not None and emulator.target is device.target
+    # Runtime's local mode replaces any backend that is not an AerSimulator by
+    # AerSimulator.from_backend (Aer's plain model): the emulator must really run.
+    prepared = []
+    original_prepare = DeviceLikeEmulator.prepare
+    monkeypatch.setattr(
+        DeviceLikeEmulator,
+        "prepare",
+        lambda self, circuit: prepared.append(circuit.name) or original_prepare(self, circuit),
+    )
+    beta = 0.8
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=beta))
+    executor = IBMRuntimeExecutor(
+        backend=emulator,
+        shots=400,
+        optimization_level=1,
+        submit=True,
+        sampler_options={"simulator": {"seed_simulator": 3}},
+    )
+    run = create_run(
+        bundle,
+        executor,
+        bases=("z", "x"),
+        root=tmp_path,
+        run_id="emulated",
+        predictions=planted.per_term_predictions(bundle.spec, beta),
+    )
+    snapshot = run.manifest.calibration
+    assert snapshot["backend"] == "emulator_fake_guadalupe"
+    assert snapshot["readout_model"] == "emulated"
+    stored = ReadoutErrors.from_calibration_snapshot(snapshot)
+    assert "emulated prob_meas" in stored.source
+    for qubit in stored.qubits:
+        assert stored.p1_given_0[qubit] == emulator.readout_errors.p1_given_0[qubit]
+        assert stored.p0_given_1[qubit] == emulator.readout_errors.p0_given_1[qubit]
+
+    fetch_results(run, jobs=submit_run(run, executor, bundle), bundle=bundle)
+    assert len(prepared) == 2  # z and x, each through DeviceLikeEmulator.run
+    result = analyse_run(load_run(run.path), bundle=bundle)
+    summary = result["summary"]["readout_mitigation"]
+    assert "emulated prob_meas" in summary["source"] and "error" not in summary
+    assert np.isfinite(summary["direct_energy"]) and summary["direct_energy_stderr"] > 0
+    assert all(record.shots == 400 for record in load_run(run.path).manifest.jobs)
+
+    # Without the emulator's own values, a fake-named backend would get symmetric errors.
+    plain = calibration_snapshot(device, stored.qubits)
+    assert "readout_model" not in plain
+    assert ": readout_error" in ReadoutErrors.from_calibration_snapshot(plain).source
+
+
+def test_ibm_executor_resolves_emulator_names() -> None:
+    executor = IBMRuntimeExecutor(backend="emulator:fake_manila")
+    backend = executor.resolve_backend()
+    assert isinstance(backend, DeviceLikeEmulator)
+    assert backend.name == "emulator_fake_manila" and backend.idle_noise
+    assert executor.resolve_backend() is backend  # built once per executor
+    for name in ("emulator:", "emulator:auto"):
+        with pytest.raises(ValueError, match="Name the emulated device"):
+            IBMRuntimeExecutor(backend=name).resolve_backend()

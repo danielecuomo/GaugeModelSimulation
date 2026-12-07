@@ -13,7 +13,10 @@ from .aer import (
     sampled_record_probabilities,
 )
 
+from .emulator import DeviceLikeEmulator
+
 __all__ = [
+    "DeviceLikeEmulator",
     "default_simulator",
     "exact_class_probabilities",
     "exact_conditioned_energies",

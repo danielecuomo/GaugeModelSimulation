@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import pickle
 import warnings
 
 import numpy as np
@@ -63,6 +65,8 @@ def test_readout_errors_validation_round_trip_and_symmetrisation() -> None:
     assert ReadoutErrors.from_dict(json.loads(json.dumps(errors.to_dict()))) == errors
     assert errors.symmetrized().p1_given_0[5] == pytest.approx(0.03)
     assert errors.restricted([5]).qubits == (5,)
+    assert copy.deepcopy(errors) is errors and copy.copy(errors) is errors  # immutable
+    assert pickle.loads(pickle.dumps(errors)) == errors
     with pytest.raises(KeyError, match="qubit 4"):
         errors.scale(4)
     with pytest.raises(ValueError, match="same qubits"):

@@ -62,6 +62,9 @@ _LOCK_MESSAGE = (
 )
 
 
+EMULATOR_PREFIX = "emulator:"
+
+
 def fake_backend(name: str):
     """Instantiate a ``qiskit_ibm_runtime`` fake backend from a snake-case name.
 
@@ -322,11 +325,17 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
     Where ``backend.properties()`` publishes them, each qubit row also has
     the asymmetric assignment errors ``prob_meas1_prep0`` = P(1|0) and
     ``prob_meas0_prep1`` = P(0|1), used by readout-error mitigation
-    (:mod:`gauge_simulation.ancilla_resolved.mitigation`).
+    (:mod:`gauge_simulation.ancilla_resolved.mitigation`). A backend that
+    simulates its own readout errors and exposes them as ``readout_errors``
+    (``backends.emulator.DeviceLikeEmulator``) has those values stored
+    instead, with ``readout_model = "emulated"``.
     """
 
     qubits = sorted({int(qubit) for qubit in physical_qubits})
     target = getattr(backend, "target", None)
+    emulated = getattr(backend, "readout_errors", None)
+    if not (hasattr(emulated, "p1_given_0") and hasattr(emulated, "p0_given_1")):
+        emulated = None
     device_properties = None
     properties_method = getattr(backend, "properties", None)
     if callable(properties_method):
@@ -363,8 +372,13 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
             value = _qubit_property(device_properties, qubit, name)
             if value is not None:
                 row[name] = value
+        if emulated is not None and qubit in emulated.p1_given_0:
+            row["prob_meas1_prep0"] = float(emulated.p1_given_0[qubit])
+            row["prob_meas0_prep1"] = float(emulated.p0_given_1[qubit])
         qubit_rows.append(row)
     snapshot["qubits"] = qubit_rows
+    if emulated is not None:
+        snapshot["readout_model"] = "emulated"
 
     gate_rows = []
     chosen = set(qubits)
@@ -516,13 +530,35 @@ class IBMRuntimeExecutor(BackendExecutor):
         Fake names (``"fake_fez"``) and backend objects resolve offline; a
         device name needs the saved profile (``QiskitRuntimeService(name=...)``),
         even for a dry run, because the target comes from IBM Quantum.
-        ``"auto"`` needs a circuit: use :meth:`select_backend`.
+        ``"emulator:<device>"`` wraps the device in a local
+        :class:`~gauge_simulation.ancilla_resolved.backends.DeviceLikeEmulator`
+        (``"emulator:fake_fez"`` offline; ``"emulator:ibm_fez"`` reads the
+        device's current target and calibration with the saved profile and
+        never submits to it). ``"auto"`` needs a circuit: use
+        :meth:`select_backend`.
         """
 
         selection = self.backend_selection
         if not isinstance(selection, str):
             return selection
         key = selection.strip().lower()
+        if key.startswith(EMULATOR_PREFIX):
+            if key not in self._fake_backends:
+                device_name = selection.strip()[len(EMULATOR_PREFIX) :].strip()
+                if not device_name or device_name.lower() == "auto":
+                    raise ValueError(
+                        "Name the emulated device: 'emulator:fake_fez' (offline) or "
+                        "'emulator:ibm_fez' (calibration read with the saved profile)."
+                    )
+                from ..backends.emulator import DeviceLikeEmulator
+
+                if device_name.lower().startswith("fake_"):
+                    device = fake_backend(device_name)
+                else:
+                    kwargs = {"instance": self.instance} if self.instance else {}
+                    device = self.service.backend(device_name, **kwargs)
+                self._fake_backends[key] = DeviceLikeEmulator(device)
+            return self._fake_backends[key]
         if key.startswith("fake_"):
             if key not in self._fake_backends:
                 self._fake_backends[key] = fake_backend(key)
@@ -838,6 +874,7 @@ def _plain_mapping(value: Any) -> Any:
 
 
 __all__ = [
+    "EMULATOR_PREFIX",
     "FAKE_BACKENDS",
     "IBMRuntimeExecutor",
     "calibration_snapshot",

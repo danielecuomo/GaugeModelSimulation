@@ -96,6 +96,20 @@ class ReadoutErrors:
         )
         object.__setattr__(self, "_offset", MappingProxyType({q: one[q] - zero[q] for q in zero}))
 
+    # Immutable value object: copies are the object itself, pickles go through the plain dicts
+    # (MappingProxyType can be neither deep-copied nor pickled).
+    def __copy__(self) -> ReadoutErrors:
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> ReadoutErrors:
+        return self
+
+    def __reduce__(self):
+        return (
+            ReadoutErrors,
+            (dict(self.p1_given_0), dict(self.p0_given_1), self.source),
+        )
+
     # ------------------------------------------------------------ accessors
     @property
     def qubits(self) -> tuple[int, ...]:
@@ -222,9 +236,11 @@ class ReadoutErrors:
         """Errors stored by ``executors.ibm.calibration_snapshot`` in a run manifest.
 
         ``asymmetric=None`` uses ``prob_meas1_prep0``/``prob_meas0_prep1``
-        when every qubit has them and the snapshot's backend is a device;
-        for fake or Aer backends it uses the symmetric ``readout_error``,
-        because their local noisy simulation makes readout symmetric.
+        when every qubit has them and the snapshot's backend is a device or
+        an emulator that applied exactly those values (``readout_model =
+        "emulated"``, ``backends.emulator.DeviceLikeEmulator``); for fake or
+        Aer backends it uses the symmetric ``readout_error``, because their
+        local noisy simulation makes readout symmetric.
         """
 
         rows = snapshot.get("qubits") if isinstance(snapshot, Mapping) else None
@@ -235,8 +251,9 @@ class ReadoutErrors:
             row.get("prob_meas1_prep0") is not None and row.get("prob_meas0_prep1") is not None
             for row in rows
         )
+        emulated = snapshot.get("readout_model") == "emulated"
         if asymmetric is None:
-            asymmetric = has_pairs and not is_simulated_backend_name(backend)
+            asymmetric = has_pairs and (emulated or not is_simulated_backend_name(backend))
         elif asymmetric and not has_pairs:
             raise ValueError(
                 "asymmetric=True needs prob_meas1_prep0 and prob_meas0_prep1 for every qubit."
@@ -253,7 +270,7 @@ class ReadoutErrors:
                 if error is None:
                     raise ValueError(f"Snapshot row of qubit {qubit} has no readout_error.")
                 zero[qubit] = one[qubit] = error
-        kind = "prob_meas" if asymmetric else "readout_error"
+        kind = ("emulated " if emulated else "") + ("prob_meas" if asymmetric else "readout_error")
         stamp = snapshot.get("properties_timestamp")
         suffix = f", properties {stamp}" if stamp else ""
         return cls(zero, one, source=f"calibration snapshot of {backend or 'backend'}: {kind}{suffix}")

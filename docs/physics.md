@@ -212,9 +212,23 @@ per basis) six runs (`measure_plus`, `zero`, and basis inputs 111111 twice,
 with $\chi^2=2.26$ on 5 degrees of freedom. That model applies $T_1$
 only to gate and measurement operands, never to idle qubits, and makes readout
 symmetric: on qubit 21 the snapshot lists $P(0|1)=1.3\%$ and $P(1|0)=0.05\%$,
-the model uses $0.68\%$ both ways. The comparison has to be repeated on the
-device: `experiments/pilot_heavy_hex_fez_static_control.json` is the
-static-input control for the `measure_plus` pilot.
+the model uses $0.68\%$ both ways. `backends.DeviceLikeEmulator` adds both:
+the published asymmetric readout errors, and thermal relaxation on every idle
+gap of an ALAP schedule with the device durations. On it
+(`scripts/device_like_emulator.py`; same patch and shots, inputs
+`measure_plus`, `zero` and basis 111111, 100100, 001011, 100001) the raw
+energies depend on the input: $-4.406$ to $-4.493$, $\chi^2=17.1$ on 5
+degrees of freedom ($p=0.004$; without idle relaxation $\chi^2=21.5$,
+$p=7\times10^{-4}$). Readout-error mitigation (section 6) removes the
+dependence: $-4.730$ to $-4.797$, $\chi^2=8.0$ ($p=0.16$; without idle
+relaxation $7.6$, $p=0.18$), and the mean energy ratio goes from $0.918$ to
+$0.984$ ($0.922$ to $0.988$ without idle relaxation). On this emulator the
+input dependence is the readout asymmetry; relaxation, idle or during gates,
+adds none that 20000 shots resolve, and the scratch layer of `measure_plus`
+has no visible cost (mitigated ratio $0.987$, static inputs $0.975$–$0.989$).
+The comparison has to be repeated on the device:
+`experiments/pilot_heavy_hex_fez_static_control.json` is the static-input
+control for the `measure_plus` pilot.
 
 ## 6. Readout-error mitigation
 
@@ -269,6 +283,7 @@ within $4.5\sigma$ (`tests/test_mitigation.py`).
 | MPS sampler on the dynamic circuit, 24 runs | mean $\chi^2$ 12.36 on 12 degrees of freedom |
 | zero vs maximally mixed input, gauge-invariant probabilities | $9\times10^{-14}$ |
 | static 6-spin bundle (zero and random basis input) vs planted | $<10^{-9}$ |
+| `DeviceLikeEmulator` on FakeManila: readout-only and idle-only channels vs the published $P(1\vert0)$, $P(0\vert1)$ and the $T_1$/$T_2$ decay of the scheduled idle time | within $4.5\sigma$ at 20000 shots (`tests/test_emulator.py`) |
 
 **Aer MPS precision.** With Aer's default MPS `chop_threshold` (1e-8), small
 amplitudes are discarded and exact probabilities are biased. The resulting

@@ -66,15 +66,17 @@ the planted model, Aer) until you pass `--submit`.
    - `predictions`: exact planted one-step values (energy, cycle fluxes and
      per-term correlators) to compare against.
 
-   **Input choice.** `measure_plus` (the default) prepares the maximally mixed
-   input with mid-circuit measurements, so the circuit is dynamic. For first
-   hardware runs, prefer the static inputs `--input zero` or `--input basis
-   --basis-bits 0101...`. They need no mid-circuit measurement, and patches
-   without reused ancillas then need no reset either. By gauge covariance they
-   reproduce every gauge-invariant observable exactly; the argument is in
-   `docs/physics.md`. These inputs need a version of
-   `heavy_hex.build_heavy_hex_bundle` that supports them; otherwise the
-   command says so.
+   **Input choice.** `measure_plus` (the default) draws a fresh random input
+   in every shot with a mid-circuit measurement layer, so the circuit is
+   dynamic; it is the maximally mixed input for any noise. The static inputs
+   `--input zero` and `--input basis --basis-bits 0101...` need no mid-circuit
+   measurement, and patches without reused ancillas then need no reset
+   either. By gauge covariance they reproduce every gauge-invariant
+   observable exactly for an ideal circuit and under Pauli noise, but not
+   under amplitude damping or asymmetric readout (`docs/physics.md`,
+   section 5). The pilot uses `measure_plus`;
+   `experiments/pilot_heavy_hex_fez_static_control.json` (basis input
+   100100) is its static control.
 
 4. **Save the run directory** (still nothing is submitted):
 
@@ -93,6 +95,35 @@ the planted model, Aer) until you pass `--submit`.
    `AerSimulator.from_backend(FakeFez(), method="matrix_product_state",
    chop_threshold=1e-30)` as the executor's `backend`: the same noise model at
    about 1 ms per shot plus 6 s per job.
+
+   That noise model makes readout symmetric and leaves idle qubits alone. For
+   a rehearsal closer to the device pass
+   `DeviceLikeEmulator(FakeFez())` instead
+   (`gauge_simulation.ancilla_resolved.backends`). It keeps Aer's gate errors
+   and adds the asymmetric readout errors the device publishes
+   (`prob_meas1_prep0`, `prob_meas0_prep1`) and thermal relaxation of idle
+   qubits: each circuit is scheduled as late as possible with the device
+   durations and every idle gap gets the T1/T2 channel of its qubit. Its
+   readout errors go into the calibration snapshot, so step 7 mitigates with
+   exactly the values applied. Circuits with control flow need
+   `idle_noise=False`; the heavy-hex circuits have none. The emulator is an
+   `AerSimulator` subclass on purpose: Runtime's local mode runs an
+   `AerSimulator` as given but replaces any other backend by
+   `AerSimulator.from_backend`, which would drop the added noise.
+
+   ```python
+   from qiskit_ibm_runtime.fake_provider import FakeFez
+   from gauge_simulation.ancilla_resolved.backends import DeviceLikeEmulator
+   emulator = DeviceLikeEmulator(FakeFez())   # readout="asymmetric", idle_noise=True
+   executor = IBMRuntimeExecutor(backend=emulator, shots=4000, optimization_level=1, submit=True)
+   ```
+
+   On the command line the backend name `emulator:fake_fez` does the same
+   (`gauge-ite heavy-hex --backend emulator:fake_fez --spins 6 --submit`).
+   `emulator:ibm_fez` reads the device's current target and calibration with
+   the saved profile and emulates it locally; nothing is submitted to the
+   device. `python scripts/device_like_emulator.py` compares the inputs of
+   the pilot and its control on the emulator, raw and readout-mitigated.
 
 6. **Fetch later, by job id**, from any session:
 
@@ -123,6 +154,11 @@ the planted model, Aer) until you pass `--submit`.
    readout = ReadoutErrors.from_backend(backend, qubits)   # or from_dict / from_noise_model
    analyse_run(run_dir, readout=readout)                    # readout=None turns it off
    ```
+
+   On `DeviceLikeEmulator(FakeFez())` (6-spin patch, beta = 1, six inputs,
+   20000 shots per basis) mitigation moves the mean energy ratio from 0.918
+   to 0.984 and removes the input dependence of the raw estimates
+   (`docs/physics.md`, section 5). Gate errors and relaxation make up the rest.
 
 The same steps are available in Python:
 
