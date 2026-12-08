@@ -148,23 +148,32 @@ def sampled_counts(
     bundle: CircuitBundle,
     basis: str = "ancilla",
     shots: int = 4096,
-    seed: int = 2026,
+    seed: int | None = 2026,
     backend=None,
 ) -> dict[str, int]:
-    """Run a finite-shot Aer experiment, including dynamic trajectories."""
+    """Run a finite-shot Aer experiment, including dynamic trajectories.
+
+    The simulator seed is ``basis_seed(seed, basis)``, as in
+    :class:`~gauge_simulation.ancilla_resolved.executors.AerExecutor`. Aer
+    seeds shot ``k`` of a dynamic circuit with ``seed_simulator + k``, so the
+    raw ``seed`` would give the ``z`` and ``x`` runs of one seed, or two runs
+    with neighbouring seeds, the same random numbers. ``None`` draws fresh
+    entropy.
+    """
+
+    # Imported here: the executors package must not load with the Aer helpers.
+    from ..executors.base import basis_seed
 
     if shots <= 0:
         raise ValueError("shots must be positive.")
+    seed_simulator = basis_seed(seed, basis)
+    options = {} if seed_simulator is None else {"seed_simulator": seed_simulator}
     backend = backend or default_simulator(bundle.circuit.num_qubits)
     measured = add_final_measurements(bundle, basis=basis)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
         compiled = transpile(measured, backend, optimization_level=0)
-        counts = backend.run(
-            compiled,
-            shots=shots,
-            seed_simulator=seed,
-        ).result().get_counts(0)
+        counts = backend.run(compiled, shots=shots, **options).result().get_counts(0)
     return {str(key): int(value) for key, value in counts.items()}
 
 

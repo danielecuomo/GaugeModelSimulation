@@ -6,8 +6,10 @@ import itertools
 
 import pytest
 from qiskit import QuantumCircuit
+from qiskit_aer import AerSimulator
 
 from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
+from gauge_simulation.ancilla_resolved.backends.aer import sampled_counts
 from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
 from gauge_simulation.ancilla_resolved.executors import AerExecutor, IBMRuntimeExecutor
 from gauge_simulation.ancilla_resolved.executors.base import (
@@ -80,6 +82,34 @@ def test_each_basis_runs_with_its_own_recorded_seed() -> None:
     assert len(set(seeds.values())) == len(BASES)
     again = AerExecutor(shots=64, seed=5).run(bundle, "z")
     assert again.counts == executor.run(bundle, "z").counts
+
+
+class _SeedRecorder(AerSimulator):
+    """Statevector AerSimulator that records the ``seed_simulator`` of every run call."""
+
+    def __init__(self) -> None:
+        super().__init__(method="statevector")
+        self.seeds: list[int | None] = []
+
+    def run(self, circuits, **options):  # type: ignore[override]
+        self.seeds.append(options.get("seed_simulator"))
+        return super().run(circuits, **options)
+
+
+def test_sampled_counts_hashes_its_seed_per_basis() -> None:
+    # sampled_counts used to pass ``seed`` to Aer unchanged (2026 for every basis
+    # by default), so the ancilla, z and x runs of one seed replayed the same
+    # per-shot random numbers.
+    bundle = build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2),
+        ITEProtocol(beta=0.8, steps=2, architecture="measure_reset_trajectory"),
+    )
+    backend = _SeedRecorder()
+    for basis in BASES:
+        assert sum(sampled_counts(bundle, basis, shots=32, seed=2026, backend=backend).values()) == 32
+    sampled_counts(bundle, "z", shots=32, seed=None, backend=backend)
+    assert backend.seeds == [basis_seed(2026, basis) for basis in BASES] + [None]
+    assert sampled_counts(bundle, "z", shots=32, seed=7) == sampled_counts(bundle, "z", shots=32, seed=7)
 
 
 def test_ibm_local_sampler_seed_is_derived_per_basis() -> None:

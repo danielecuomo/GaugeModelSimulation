@@ -355,7 +355,9 @@ def test_basis_inputs_record_means_and_gauge_invariant_law(mode, bits) -> None:
     signs = 1 - 2 * ((keys[:, None] >> np.arange(spec.num_terms)[None, :]) & 1)
     weights = np.fromiter(probabilities.values(), dtype=float)
     predictions = per_term_predictions(spec, 1.2, input_bits=bits or (0, 0, 0))
-    np.testing.assert_allclose(weights @ signs, predictions["record_mean"], atol=1e-12)
+    # 1e-10, not 1e-12: Aer builds round differently (a source build of 0.18.4 gives
+    # 5.5e-12 for a zero mean; the PyPI wheels give 1.9e-14).
+    np.testing.assert_allclose(weights @ signs, predictions["record_mean"], atol=1e-10)
     classes = exact_class_probabilities(bundle)["classes"].set_index("class_id")["probability"]
     expected = native_class_probabilities(spec, 1.2).set_index("class_id")["probability"]
     np.testing.assert_allclose(classes.reindex(expected.index).fillna(0.0), expected, atol=1e-12)

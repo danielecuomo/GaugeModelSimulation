@@ -397,10 +397,11 @@ def basis_seed(seed: int | None, basis: str) -> int | None:
     """Simulator seed of one measurement basis, derived from an executor seed.
 
     For a circuit with mid-circuit measurements or resets, Aer seeds shot
-    ``k`` with ``seed_simulator + k``. Two jobs whose seeds differ by less
-    than the shot count therefore reuse each other's random numbers, shifted
-    by a few shots; one seed for every basis would correlate the ancilla, z
-    and x jobs of a run. The executor seed is hashed with the basis instead:
+    ``k`` with ``seed_simulator + k`` (Qiskit/qiskit-aer#1916, open upstream
+    since 2023). Two jobs whose seeds differ by less than the shot count
+    therefore reuse each other's random numbers, shifted by a few shots; one
+    seed for every basis would correlate the ancilla, z and x jobs of a run.
+    The executor seed is hashed with the basis instead:
     ``numpy.random.SeedSequence(seed, spawn_key=(BASIS_SEED_STREAMS[basis],))``
     gives a 62-bit integer ``s`` (so ``s + shots`` stays below ``2**63``, the
     largest seed Aer accepts). The shot blocks ``[s, s + shots)`` of two bases,
@@ -408,13 +409,16 @@ def basis_seed(seed: int | None, basis: str) -> int | None:
     ``2 * shots / 2**62``. ``None`` stays ``None``: fresh entropy for every job.
 
     Within one ``run`` call Aer also seeds circuit ``i`` with
-    ``seed_simulator + 2113 * i`` (Aer 0.17, seeded or not), whatever the shot
-    count, so circuits of more than 2113 shots in one call share random
-    numbers too. The executors run one basis per call. The IBM local sampler
-    puts a job's readout-calibration pubs in the experiment's call; they are
-    different circuits and use the shared numbers differently (flips of the
-    two calibration pubs at 4000 shots: correlation |r| <= 0.02, none
-    detectable). To batch copies of one circuit, keep each below 2113 shots.
+    ``seed_simulator + 2113 * i`` (Aer 0.17 and 0.18, seeded or not), whatever
+    the shot count, so circuits of more than 2113 shots in one call share
+    random numbers too. The executors run one basis per call. The IBM local
+    sampler puts a job's two readout-calibration pubs in the experiment's
+    call, with seeds ``s + 2113`` and ``s + 4226``. Aer samples the all-|0>
+    pub from a single stream (the one the experiment's shot 2113 also uses)
+    and simulates the all-|1> pub shot by shot when its X gates are noisy, so
+    that pub shares ``max(0, shots - 4226)`` per-shot streams with the
+    experiment: none up to 4226 shots. To batch copies of one circuit, keep
+    each at or below 2113 shots.
     """
 
     seed = check_seed(seed)

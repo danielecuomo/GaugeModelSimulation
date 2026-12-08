@@ -459,22 +459,24 @@ Columns:
 
 | spins | $\beta$ | shots/basis | max $\lvert z\rvert$ aer | max $\lvert z\rvert$ planted | $E$ exact | $E$ aer | $p$ ancilla / Z / X (aer) |
 |---|---|---|---|---|---|---|---|
-| 6 | 0.5 | 20000 | 2.18 | 1.33 | −3.276 | −3.303 ± 0.018 | 0.089 / 0.028 / 0.039 |
-| 6 | 1.0 | 20000 | 2.48 | 2.32 | −4.852 | −4.875 ± 0.017 | 0.013 / 0.60 / 0.15 |
-| 6 | 1.5 | 20000 | 1.32 | 2.73 | −5.129 | −5.113 ± 0.017 | 0.68 / 0.33 / 0.53 |
-| 14 | 0.5 | 10000 | 2.50 | 2.44 | −8.149 | −8.065 ± 0.041 | 0.23 / 0.57 / 0.89 |
-| 14 | 1.0 | 10000 | 2.29 | 2.20 | −11.91 | −11.96 ± 0.041 | 0.25 / 0.95 / 0.87 |
-| 14 | 1.5 | 10000 | 2.53 | 2.09 | −12.38 | −12.31 ± 0.040 | 0.72 / 0.82 / 0.71 |
-| 24 | 0.5 | 5000 | 2.06 | 2.52 | −14.11 | −14.14 ± 0.076 | 0.53 / 0.83 / 0.40 |
-| 24 | 1.0 | 5000 | 2.45 | 2.40 | −20.58 | −20.63 ± 0.076 | 0.29 / 0.97 / 0.53 |
-| 24 | 1.5 | 5000 | 3.11 | 2.21 | −21.34 | −21.39 ± 0.075 | 0.82 / 0.43 / 0.87 |
+| 6 | 0.5 | 20000 | 1.49 | 1.33 | −3.276 | −3.254 ± 0.018 | 0.15 / 0.30 / 0.38 |
+| 6 | 1.0 | 20000 | 2.03 | 2.32 | −4.852 | −4.845 ± 0.017 | 0.30 / 0.014 / 0.060 |
+| 6 | 1.5 | 20000 | 1.86 | 2.73 | −5.129 | −5.133 ± 0.017 | 0.68 / 0.55 / 0.72 |
+| 14 | 0.5 | 10000 | 2.47 | 2.34 | −8.149 | −8.137 ± 0.041 | 0.80 / 0.25 / 0.45 |
+| 14 | 1.0 | 10000 | 1.82 | 2.77 | −11.91 | −11.93 ± 0.040 | 0.67 / 0.91 / 0.30 |
+| 14 | 1.5 | 10000 | 2.28 | 1.63 | −12.38 | −12.41 ± 0.040 | 0.054 / 0.30 / 0.40 |
+| 24 | 0.5 | 5000 | 2.33 | 2.53 | −14.11 | −14.12 ± 0.076 | 0.71 / 0.018 / 0.16 |
+| 24 | 1.0 | 5000 | 3.06 | 3.16 | −20.58 | −20.54 ± 0.076 | 0.27 / 0.58 / 0.36 |
+| 24 | 1.5 | 5000 | 2.99 | 2.01 | −21.34 | −21.27 ± 0.076 | 0.35 / 0.81 / 0.14 |
 
 The 24-spin patch has 28 bonds and five cycles (four hexagons and one
 10-cycle, section 3). The largest deviation is one of its 58 quantities at
-$\beta=1.5$ ($|z|=3.11$); over the 318 aer quantities of the table about 0.6
-are expected beyond $3.11$ by chance. On the 6-spin patch the generic logical
-circuit and the heavy-hex circuit agree on the direct energy, the class
-probabilities and the class-resolved energies (largest $|z|=1.51$).
+$\beta=1$ ($|z|=3.06$); over the 318 aer quantities of the table about 0.7
+are expected beyond $3.06$ by chance, and the planted sampler, which draws
+from the exact law, reaches $3.16$ on the same patch. On the 6-spin patch the
+generic logical circuit and the heavy-hex circuit agree on the direct energy,
+the class probabilities and the class-resolved energies (largest $|z|=2.61$
+among 15 quantities, a class-resolved energy at $\beta=0.5$).
 
 **Noisy rehearsal.** `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb` runs
 the same patches with the FakeFez noise model (reference execution: 2000 shots
