@@ -482,16 +482,8 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
 
     qubits = sorted({int(qubit) for qubit in physical_qubits})
     target = getattr(backend, "target", None)
-    emulated = getattr(backend, "readout_errors", None)
-    if not (hasattr(emulated, "p1_given_0") and hasattr(emulated, "p0_given_1")):
-        emulated = None
-    device_properties = None
-    properties_method = getattr(backend, "properties", None)
-    if callable(properties_method):
-        try:
-            device_properties = properties_method()
-        except Exception:  # noqa: BLE001 - optional, provider dependent
-            device_properties = None
+    emulated = _emulated_readout(backend)
+    device_properties = _device_properties(backend)
     snapshot: dict[str, object] = {
         "backend": backend_name(backend),
         "num_qubits": int(getattr(backend, "num_qubits", 0) or 0),
@@ -499,63 +491,110 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
         "physical_qubits": qubits,
         "supports_dynamic_circuits": supports_dynamic_circuits(backend),
     }
-    qubit_rows = []
-    for qubit in qubits:
-        row: dict[str, object] = {"qubit": qubit}
-        properties = None
-        if target is not None:
-            try:
-                properties = target.qubit_properties[qubit] if target.qubit_properties else None
-            except (IndexError, TypeError):
-                properties = None
-            measure = target.get("measure") if "measure" in target.operation_names else None
-            instruction = measure.get((qubit,)) if measure else None
-            if instruction is not None:
-                row["readout_error"] = _json_number(instruction.error)
-                row["readout_duration_s"] = _json_number(instruction.duration)
-        if properties is not None:
-            row["t1_s"] = _json_number(getattr(properties, "t1", None))
-            row["t2_s"] = _json_number(getattr(properties, "t2", None))
-            row["frequency_hz"] = _json_number(getattr(properties, "frequency", None))
-        for name in ("prob_meas1_prep0", "prob_meas0_prep1"):
-            value = _qubit_property(device_properties, qubit, name)
-            if value is not None:
-                row[name] = value
-        if emulated is not None and qubit in emulated.p1_given_0:
-            row["prob_meas1_prep0"] = float(emulated.p1_given_0[qubit])
-            row["prob_meas0_prep1"] = float(emulated.p0_given_1[qubit])
-        qubit_rows.append(row)
-    snapshot["qubits"] = qubit_rows
+    snapshot["qubits"] = [
+        _calibration_qubit_row(qubit, target, device_properties, emulated) for qubit in qubits
+    ]
     if emulated is not None:
         snapshot["readout_model"] = "emulated"
-
-    gate_rows = []
-    chosen = set(qubits)
-    if target is not None:
-        for name in sorted(target.operation_names):
-            properties_map = target.get(name) or {}
-            for qargs, instruction in sorted(
-                ((qargs, value) for qargs, value in properties_map.items() if qargs),
-                key=lambda item: item[0],
-            ):
-                if len(qargs) != 2 or not set(qargs) <= chosen:
-                    continue
-                gate_rows.append(
-                    {
-                        "gate": name,
-                        "qubits": [int(qargs[0]), int(qargs[1])],
-                        "error": _json_number(getattr(instruction, "error", None)),
-                        "duration_s": _json_number(getattr(instruction, "duration", None)),
-                    }
-                )
-    snapshot["two_qubit_gates"] = gate_rows
-
-    timestamp = None
-    stamp = getattr(device_properties, "last_update_date", None)
-    if stamp is not None:
-        timestamp = stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)
-    snapshot["properties_timestamp"] = timestamp
+    snapshot["two_qubit_gates"] = _two_qubit_gate_rows(target, set(qubits))
+    snapshot["properties_timestamp"] = _properties_timestamp(device_properties)
     return snapshot
+
+
+def _emulated_readout(backend: Any) -> Any:
+    """The backend's simulated readout errors (``DeviceLikeEmulator``), else None."""
+
+    emulated = getattr(backend, "readout_errors", None)
+    if hasattr(emulated, "p1_given_0") and hasattr(emulated, "p0_given_1"):
+        return emulated
+    return None
+
+
+def _device_properties(backend: Any) -> Any:
+    """``backend.properties()`` if the backend has it and it works, else None."""
+
+    properties_method = getattr(backend, "properties", None)
+    if not callable(properties_method):
+        return None
+    try:
+        return properties_method()
+    except Exception:  # noqa: BLE001 - optional, provider dependent
+        return None
+
+
+def _target_qubit_properties(target: Any, qubit: int) -> Any:
+    if target is None:
+        return None
+    try:
+        return target.qubit_properties[qubit] if target.qubit_properties else None
+    except (IndexError, TypeError):
+        return None
+
+
+def _target_readout(target: Any, qubit: int) -> dict[str, object]:
+    if target is None:
+        return {}
+    measure = target.get("measure") if "measure" in target.operation_names else None
+    instruction = measure.get((qubit,)) if measure else None
+    if instruction is None:
+        return {}
+    return {
+        "readout_error": _json_number(instruction.error),
+        "readout_duration_s": _json_number(instruction.duration),
+    }
+
+
+def _calibration_qubit_row(
+    qubit: int, target: Any, device_properties: Any, emulated: Any
+) -> dict[str, object]:
+    """One qubit's row of :func:`calibration_snapshot`."""
+
+    row: dict[str, object] = {"qubit": qubit, **_target_readout(target, qubit)}
+    properties = _target_qubit_properties(target, qubit)
+    if properties is not None:
+        row["t1_s"] = _json_number(getattr(properties, "t1", None))
+        row["t2_s"] = _json_number(getattr(properties, "t2", None))
+        row["frequency_hz"] = _json_number(getattr(properties, "frequency", None))
+    for name in ("prob_meas1_prep0", "prob_meas0_prep1"):
+        value = _qubit_property(device_properties, qubit, name)
+        if value is not None:
+            row[name] = value
+    if emulated is not None and qubit in emulated.p1_given_0:
+        row["prob_meas1_prep0"] = float(emulated.p1_given_0[qubit])
+        row["prob_meas0_prep1"] = float(emulated.p0_given_1[qubit])
+    return row
+
+
+def _two_qubit_gate_rows(target: Any, chosen: set[int]) -> list[dict[str, object]]:
+    """Error and duration of every two-qubit gate whose qubits are all in ``chosen``."""
+
+    rows: list[dict[str, object]] = []
+    if target is None:
+        return rows
+    for name in sorted(target.operation_names):
+        properties_map = target.get(name) or {}
+        for qargs, instruction in sorted(
+            ((qargs, value) for qargs, value in properties_map.items() if qargs),
+            key=lambda item: item[0],
+        ):
+            if len(qargs) != 2 or not set(qargs) <= chosen:
+                continue
+            rows.append(
+                {
+                    "gate": name,
+                    "qubits": [int(qargs[0]), int(qargs[1])],
+                    "error": _json_number(getattr(instruction, "error", None)),
+                    "duration_s": _json_number(getattr(instruction, "duration", None)),
+                }
+            )
+    return rows
+
+
+def _properties_timestamp(device_properties: Any) -> str | None:
+    stamp = getattr(device_properties, "last_update_date", None)
+    if stamp is None:
+        return None
+    return stamp.isoformat() if hasattr(stamp, "isoformat") else str(stamp)
 
 
 def _qubit_property(properties: Any, qubit: int, name: str) -> float | None:
