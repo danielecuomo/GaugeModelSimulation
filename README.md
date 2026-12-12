@@ -51,14 +51,18 @@ The bond parameters are currently set to π/4.
 
 ## Installation
 
-Install the required dependencies and the package itself:
+Python 3.11 to 3.14. Install the package in editable mode with its
+dependencies, so the example notebooks can import `gauge_simulation` directly:
 
 ```bash
-pip install -r requirements.txt
-pip install -e .
+pip install -e ".[ionq,test]"   # or `pip install -e .` without the IonQ provider and pytest
 ```
 
-The second command installs the package in editable mode, allowing the example notebooks to import `gauge_simulation` directly.
+`requirements.txt` pins the exact versions the original notebooks were tested
+with on Python 3.12. Some of them (NumPy 1.26.4, SciPy 1.13.1) have no prebuilt
+packages for Python 3.13 or later, so pip tries to compile SciPy and fails
+without a Fortran compiler. Use it on Python 3.12 only:
+`pip install -r requirements.txt && pip install -e .`
 
 
 ## Legacy notebooks
