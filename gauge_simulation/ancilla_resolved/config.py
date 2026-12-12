@@ -324,6 +324,75 @@ def _number(value: Any, name: str) -> float:
     return float(value)
 
 
+def _check_experiment_keys(data: Any) -> None:
+    if not isinstance(data, Mapping):
+        raise ValueError("An experiment file must contain a JSON object.")
+    _reject_secrets(data, "experiment")
+    unknown = sorted(set(data) - _EXPERIMENT_FIELDS)
+    if unknown:
+        raise ValueError(
+            f"Unknown experiment key(s) {unknown}; allowed: {sorted(_EXPERIMENT_FIELDS)}."
+        )
+    if data.get("schema") != EXPERIMENT_SCHEMA:
+        raise ValueError(f"schema must be {EXPERIMENT_SCHEMA!r}, got {data.get('schema')!r}.")
+
+
+def _experiment_name(name: Any) -> str:
+    if not isinstance(name, str) or not name or set(name) - _NAME_CHARACTERS:
+        raise ValueError("name must be a non-empty string of letters, digits, '.', '_' or '-'.")
+    return name
+
+
+def _one_of(value: Any, allowed: tuple[str, ...], key: str) -> str:
+    if value not in allowed:
+        raise ValueError(f"{key} must be one of {list(allowed)}.")
+    return value
+
+
+def _positive_numbers(values: Any, key: str) -> list[float]:
+    if not isinstance(values, list) or not values:
+        raise ValueError(f"{key} must be a non-empty list of positive numbers.")
+    numbers = [_number(value, f"{key}[]") for value in values]
+    if min(numbers) <= 0:
+        raise ValueError(f"{key} must be positive.")
+    return numbers
+
+
+def _experiment_patches(patches: Any, input_strategy: str) -> list[dict[str, Any]]:
+    if not isinstance(patches, list) or not patches:
+        raise ValueError("patches must be a non-empty list.")
+    return [_validated_patch(patch, i, input_strategy) for i, patch in enumerate(patches)]
+
+
+def _experiment_backend(backend: Any, provider: str, heavy: bool) -> str | None:
+    if backend is not None and not isinstance(backend, str):
+        raise ValueError("backend must be a string.")
+    if heavy and provider not in ("ibm", "planted"):
+        raise ValueError("heavy_hex patches run with provider 'ibm' or 'planted'.")
+    if heavy and (backend is None or backend.lower() == "auto"):
+        raise ValueError("heavy_hex patches need backend: a device or fake backend name.")
+    return backend
+
+
+def _experiment_bases(bases: Any) -> list[str]:
+    if not isinstance(bases, list) or not bases or set(bases) - set(_BASES):
+        raise ValueError(f"bases must be a non-empty list drawn from {list(_BASES)}.")
+    return list(dict.fromkeys(bases))
+
+
+def _protocol_fields(protocol: Any) -> dict[str, Any]:
+    if not isinstance(protocol, Mapping) or set(protocol) - _PROTOCOL_FIELDS:
+        raise ValueError(f"protocol may only set {sorted(_PROTOCOL_FIELDS)}.")
+    return dict(protocol)
+
+
+def _experiment_provider_options(provider: str, options: Any) -> dict[str, Any]:
+    if not isinstance(options, Mapping):
+        raise ValueError("provider_options must be an object.")
+    validate_provider_options(provider, options)
+    return dict(options)
+
+
 def validate_experiment_file(data: Any) -> dict[str, Any]:
     """Validate a declarative experiment description; return it with defaults filled.
 
@@ -344,53 +413,17 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
     keys and credential-like keys raise ``ValueError``.
     """
 
-    if not isinstance(data, Mapping):
-        raise ValueError("An experiment file must contain a JSON object.")
-    _reject_secrets(data, "experiment")
-    unknown = sorted(set(data) - _EXPERIMENT_FIELDS)
-    if unknown:
-        raise ValueError(
-            f"Unknown experiment key(s) {unknown}; allowed: {sorted(_EXPERIMENT_FIELDS)}."
-        )
-    if data.get("schema") != EXPERIMENT_SCHEMA:
-        raise ValueError(f"schema must be {EXPERIMENT_SCHEMA!r}, got {data.get('schema')!r}.")
-    name = data.get("name")
-    if not isinstance(name, str) or not name or set(name) - _NAME_CHARACTERS:
-        raise ValueError("name must be a non-empty string of letters, digits, '.', '_' or '-'.")
-    provider = data.get("provider")
-    if provider not in EXPERIMENT_PROVIDERS:
-        raise ValueError(f"provider must be one of {list(EXPERIMENT_PROVIDERS)}.")
-    betas = data.get("betas")
-    if not isinstance(betas, list) or not betas:
-        raise ValueError("betas must be a non-empty list of positive numbers.")
-    betas = [_number(beta, "betas[]") for beta in betas]
-    if min(betas) <= 0:
-        raise ValueError("betas must be positive.")
-    input_strategy = data.get("input", "measure_plus")
-    if input_strategy not in HEAVY_HEX_INPUTS:
-        raise ValueError(f"input must be one of {list(HEAVY_HEX_INPUTS)}.")
-    gate_order = data.get("gate_order", "pinned")
-    if gate_order not in HEAVY_HEX_GATE_ORDERS:
-        raise ValueError(f"gate_order must be one of {list(HEAVY_HEX_GATE_ORDERS)}.")
-    patches = data.get("patches")
-    if not isinstance(patches, list) or not patches:
-        raise ValueError("patches must be a non-empty list.")
-    patches = [_validated_patch(patch, i, input_strategy) for i, patch in enumerate(patches)]
+    _check_experiment_keys(data)
+    name = _experiment_name(data.get("name"))
+    provider = _one_of(data.get("provider"), EXPERIMENT_PROVIDERS, "provider")
+    betas = _positive_numbers(data.get("betas"), "betas")
+    input_strategy = _one_of(data.get("input", "measure_plus"), HEAVY_HEX_INPUTS, "input")
+    gate_order = _one_of(data.get("gate_order", "pinned"), HEAVY_HEX_GATE_ORDERS, "gate_order")
+    patches = _experiment_patches(data.get("patches"), input_strategy)
     heavy = any(patch["type"] == "heavy_hex" for patch in patches)
-    backend = data.get("backend")
-    if backend is not None and not isinstance(backend, str):
-        raise ValueError("backend must be a string.")
-    if heavy:
-        if provider not in ("ibm", "planted"):
-            raise ValueError("heavy_hex patches run with provider 'ibm' or 'planted'.")
-        if backend is None or backend.lower() == "auto":
-            raise ValueError("heavy_hex patches need backend: a device or fake backend name.")
-    bases = data.get("bases", list(_BASES) if heavy else ["z", "x"])
-    if not isinstance(bases, list) or not bases or set(bases) - set(_BASES):
-        raise ValueError(f"bases must be a non-empty list drawn from {list(_BASES)}.")
-    protocol = data.get("protocol", {})
-    if not isinstance(protocol, Mapping) or set(protocol) - _PROTOCOL_FIELDS:
-        raise ValueError(f"protocol may only set {sorted(_PROTOCOL_FIELDS)}.")
+    backend = _experiment_backend(data.get("backend"), provider, heavy)
+    bases = _experiment_bases(data.get("bases", list(_BASES) if heavy else ["z", "x"]))
+    protocol = _protocol_fields(data.get("protocol", {}))
     level = data.get("optimization_level")
     if level is not None and level not in range(4):
         raise ValueError("optimization_level must be 0, 1, 2, or 3.")
@@ -402,10 +435,7 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
     seed = data.get("seed", 2026)
     if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
         raise ValueError("seed must be an integer or null.")
-    options = data.get("provider_options") or {}
-    if not isinstance(options, Mapping):
-        raise ValueError("provider_options must be an object.")
-    validate_provider_options(provider, options)
+    options = _experiment_provider_options(provider, data.get("provider_options") or {})
     return {
         "schema": EXPERIMENT_SCHEMA,
         "name": name,
@@ -415,7 +445,7 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
         "shots": _positive_int(data.get("shots"), "shots"),
         "seed": seed,
         "betas": betas,
-        "bases": list(dict.fromkeys(bases)),
+        "bases": bases,
         "patches": patches,
         "gamma": _number(data.get("gamma", math.pi / 4), "gamma"),
         "eta": _number(data.get("eta", math.pi / 4), "eta"),
@@ -424,8 +454,8 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
         "calibration": data.get("calibration", True),
         "exclude": _qubit_list(data.get("exclude", []), "exclude"),
         "optimization_level": level,
-        "protocol": dict(protocol),
-        "provider_options": dict(options),
+        "protocol": protocol,
+        "provider_options": options,
         "profile": data.get("profile"),
         "instance": data.get("instance"),
         "notes": data.get("notes"),
