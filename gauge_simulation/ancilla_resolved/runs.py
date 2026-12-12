@@ -666,6 +666,80 @@ def _default_run_id(provider: str, backend: str, bundle: CircuitBundle) -> str:
 
 
 # --------------------------------------------------------------- public API
+def _compile_plans(
+    bundle: CircuitBundle,
+    executor: Any,
+    bases: tuple[str, ...],
+    plans: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Given plans, plus ``executor.compile`` for the other bases when it exists."""
+
+    compiled: dict[str, Any] = dict(plans or {})
+    compile_plan = getattr(executor, "compile", None)
+    for basis in bases:
+        if basis not in compiled and callable(compile_plan):
+            compiled[basis] = compile_plan(bundle, basis)
+    return compiled
+
+
+def _run_backend(executor: Any, compiled: Mapping[str, Any], bases: tuple[str, ...]) -> str:
+    """Backend of the first compiled plan, else the executor's backend."""
+
+    first_plan = next((compiled[basis] for basis in bases if basis in compiled), None)
+    if first_plan is not None:
+        return str(first_plan.backend_name)
+    from .executors.base import backend_name
+
+    return backend_name(getattr(executor, "backend", executor))
+
+
+def _new_run_directory(root: str | Path, run_id: str) -> Path:
+    path = Path(root) / _safe_name(run_id)
+    if path.exists():
+        raise FileExistsError(f"Run directory {path} already exists; choose another run_id.")
+    path.mkdir(parents=True)
+    return path
+
+
+def _save_basis_circuits(
+    path: Path, bundle: CircuitBundle, basis: str, plan: Any
+) -> dict[str, Any]:
+    """Write one basis's circuits under ``path/circuits``; return its compile statistics."""
+
+    if plan is not None:
+        measured, transpiled = _plan_circuits(plan)
+        stats = plan.to_dict()
+    else:
+        measured, transpiled = [add_final_measurements(bundle, basis)], []
+        stats = circuit_resources(measured[0], "measured")
+    _save_circuits(path / "circuits" / f"{basis}_measured.qpy", measured)
+    if transpiled:
+        _save_circuits(path / "circuits" / f"{basis}_transpiled.qpy", transpiled)
+    calibration_circuits = getattr(plan, "calibration_circuits", ())
+    if calibration_circuits:
+        _save_circuits(path / "circuits" / f"{basis}_readout_calibration.qpy", calibration_circuits)
+    return stats
+
+
+def _input_strategy(executor: Any, bundle: CircuitBundle) -> Any:
+    input_strategy = getattr(executor, "input_strategy", None)
+    if callable(input_strategy):
+        return input_strategy(bundle)
+    return getattr(bundle, "input_strategy", None) or bundle.protocol.input_mode
+
+
+def _bundle_info(bundle: CircuitBundle) -> dict[str, Any]:
+    """:func:`bundle_description`, plus the heavy-hex embedding and gate order if any."""
+
+    info = bundle_description(bundle)
+    metadata = bundle.circuit.metadata or {}
+    embedding = metadata.get("heavy_hex_embedding")
+    if embedding is not None:
+        info["heavy_hex_embedding"] = embedding
+        info["heavy_hex_gate_order"] = metadata.get("gate_order", "compact")
+    return info
+
+
 def create_run(
     bundle: CircuitBundle,
     executor: Any,
@@ -690,59 +764,20 @@ def create_run(
     unique_bases = tuple(dict.fromkeys(check_basis(basis) for basis in bases))
     if not unique_bases:
         raise ValueError("bases must name at least one measurement basis.")
-    compiled: dict[str, Any] = dict(plans or {})
-    compile_plan = getattr(executor, "compile", None)
-    for basis in unique_bases:
-        if basis not in compiled and callable(compile_plan):
-            compiled[basis] = compile_plan(bundle, basis)
-
+    compiled = _compile_plans(bundle, executor, unique_bases, plans)
     provider = str(getattr(executor, "provider", "unknown"))
-    first_plan = next((compiled[basis] for basis in unique_bases if basis in compiled), None)
-    if first_plan is not None:
-        backend = str(first_plan.backend_name)
-    else:
-        from .executors.base import backend_name
-
-        backend = backend_name(getattr(executor, "backend", executor))
-    run_id = run_id or _default_run_id(provider, backend, bundle)
-    path = Path(root) / _safe_name(run_id)
-    if path.exists():
-        raise FileExistsError(f"Run directory {path} already exists; choose another run_id.")
-    path.mkdir(parents=True)
-
-    compile_stats: dict[str, Any] = {}
-    for basis in unique_bases:
-        plan = compiled.get(basis)
-        if plan is not None:
-            measured, transpiled = _plan_circuits(plan)
-            compile_stats[basis] = plan.to_dict()
-        else:
-            measured, transpiled = [add_final_measurements(bundle, basis)], []
-            compile_stats[basis] = circuit_resources(measured[0], "measured")
-        _save_circuits(path / "circuits" / f"{basis}_measured.qpy", measured)
-        if transpiled:
-            _save_circuits(path / "circuits" / f"{basis}_transpiled.qpy", transpiled)
-        calibration_circuits = getattr(plan, "calibration_circuits", ()) if plan is not None else ()
-        if calibration_circuits:
-            _save_circuits(
-                path / "circuits" / f"{basis}_readout_calibration.qpy", calibration_circuits
-            )
-
+    backend = _run_backend(executor, compiled, unique_bases)
+    path = _new_run_directory(root, run_id or _default_run_id(provider, backend, bundle))
+    compile_stats = {
+        basis: _save_basis_circuits(path, bundle, basis, compiled.get(basis))
+        for basis in unique_bases
+    }
     if predictions is not None:
         _write_json(path / "predictions.json", _clean(predictions))
 
-    input_strategy = getattr(executor, "input_strategy", None)
-    if callable(input_strategy):
-        strategy = input_strategy(bundle)
-    else:
-        strategy = getattr(bundle, "input_strategy", None) or bundle.protocol.input_mode
+    strategy = _input_strategy(executor, bundle)
     environment = environment_report(backend)
-    bundle_info = bundle_description(bundle)
-    metadata = bundle.circuit.metadata or {}
-    embedding = metadata.get("heavy_hex_embedding")
-    if embedding is not None:
-        bundle_info["heavy_hex_embedding"] = embedding
-        bundle_info["heavy_hex_gate_order"] = metadata.get("gate_order", "compact")
+    bundle_info = _bundle_info(bundle)
     sampler_options = getattr(executor, "sampler_options", None)
     manifest = RunManifest(
         run_id=path.name,
@@ -965,6 +1000,68 @@ def _fetch_ionq(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundl
     return status, execution, None
 
 
+def _with_error(metadata: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
+    return {**metadata, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _without_error(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in metadata.items() if key != "error"}
+
+
+def _pending_records(
+    run: Run, jobs: Mapping[str, ExecutionJob], refetch: bool
+) -> list[JobRecord]:
+    """Records still to fetch; a local run must have their jobs in ``jobs``."""
+
+    pending = [
+        record
+        for record in run.manifest.jobs
+        if refetch or record.status != DONE or not run.counts_path(record.basis).exists()
+    ]
+    missing_local = [record.basis for record in pending if record.basis not in jobs]
+    if run.manifest.local_backend and missing_local:
+        raise ValueError(
+            f"Run {run.run_id!r} used a local backend; its results exist only in the "
+            f"submitting session. Pass jobs= (from submit_run) for bases {missing_local}."
+        )
+    return pending
+
+
+def _in_memory_result(run: Run, handle: ExecutionJob):
+    """(status, execution or None, usage seconds) of a job from this session."""
+
+    status = _job_status(handle)
+    if status != DONE and not run.manifest.local_backend:
+        return status, None, None
+    execution = handle.result()
+    return DONE, execution, execution.metadata.get("usage_seconds")
+
+
+def _retrieved_result(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle):
+    """(status, execution or None, usage seconds), retrieved from the provider by job id."""
+
+    if run.manifest.provider == "ibm":
+        return _fetch_ibm(run, record, executor, bundle)
+    if run.manifest.provider == "ionq":
+        return _fetch_ionq(run, record, executor, bundle)
+    raise ValueError(f"Provider {run.manifest.provider!r} has no job retrieval.")
+
+
+def _stored_record(
+    run: Run, record: JobRecord, execution: CircuitExecution, usage: Any
+) -> JobRecord:
+    """Write the counts of a finished job; return its ``DONE`` record."""
+
+    path = write_counts(run, execution)
+    return replace(
+        record,
+        status=DONE,
+        usage_seconds=None if usage is None else float(usage),
+        counts_path=str(path.relative_to(run.path)),
+        metadata=_without_error(record.metadata),
+    )
+
+
 def fetch_results(
     run: Run | str | Path,
     *,
@@ -987,61 +1084,28 @@ def fetch_results(
 
     run = _as_run(run)
     jobs = dict(jobs or {})
-    pending = [
-        record
-        for record in run.manifest.jobs
-        if refetch or record.status != DONE or not run.counts_path(record.basis).exists()
-    ]
+    pending = _pending_records(run, jobs, refetch)
     if not pending:
         return {}
-    missing_local = [record.basis for record in pending if record.basis not in jobs]
-    if run.manifest.local_backend and missing_local:
-        raise ValueError(
-            f"Run {run.run_id!r} used a local backend; its results exist only in the "
-            f"submitting session. Pass jobs= (from submit_run) for bases {missing_local}."
-        )
     bundle = bundle or rebuild_bundle(run)
     fetched: dict[str, CircuitExecution] = {}
     updated = {record.basis: record for record in run.manifest.jobs}
     for record in pending:
-        usage = None
         try:
             if record.basis in jobs:
-                handle = jobs[record.basis]
-                status = _job_status(handle)
-                if status != DONE and not run.manifest.local_backend:
-                    execution = None
-                else:
-                    execution = handle.result()
-                    status = DONE
-                    usage = execution.metadata.get("usage_seconds")
+                status, execution, usage = _in_memory_result(run, jobs[record.basis])
             else:
                 executor = executor or executor_for_run(run.manifest)
-                if run.manifest.provider == "ibm":
-                    status, execution, usage = _fetch_ibm(run, record, executor, bundle)
-                elif run.manifest.provider == "ionq":
-                    status, execution, usage = _fetch_ionq(run, record, executor, bundle)
-                else:
-                    raise ValueError(f"Provider {run.manifest.provider!r} has no job retrieval.")
+                status, execution, usage = _retrieved_result(run, record, executor, bundle)
         except Exception as exc:  # noqa: BLE001 - keep other bases fetchable
             updated[record.basis] = replace(
-                record,
-                status=RETRIEVE_FAILED,
-                metadata={**record.metadata, "error": f"{type(exc).__name__}: {exc}"},
+                record, status=RETRIEVE_FAILED, metadata=_with_error(record.metadata, exc)
             )
             continue
         if execution is None:
             updated[record.basis] = replace(record, status=status)
             continue
-        path = write_counts(run, execution)
-        metadata = {key: value for key, value in record.metadata.items() if key != "error"}
-        updated[record.basis] = replace(
-            record,
-            status=DONE,
-            usage_seconds=None if usage is None else float(usage),
-            counts_path=str(path.relative_to(run.path)),
-            metadata=metadata,
-        )
+        updated[record.basis] = _stored_record(run, record, execution, usage)
         fetched[record.basis] = execution
     run.manifest = replace(
         run.manifest, jobs=tuple(updated[record.basis] for record in run.manifest.jobs)
@@ -1073,11 +1137,9 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
                 raw_jobs=raw_jobs,
                 loader=lambda raw: raw,
             ).status()
-            metadata = {key: value for key, value in record.metadata.items() if key != "error"}
-            updated.append(replace(record, status=status, metadata=metadata))
+            updated.append(replace(record, status=status, metadata=_without_error(record.metadata)))
         except Exception as exc:  # noqa: BLE001 - report, keep the other bases
-            error = f"{type(exc).__name__}: {exc}"
-            updated.append(replace(record, metadata={**record.metadata, "error": error}))
+            updated.append(replace(record, metadata=_with_error(record.metadata, exc)))
     run.manifest = replace(run.manifest, jobs=tuple(updated))
     run.save()
     return {record.basis: record.status for record in run.manifest.jobs}
