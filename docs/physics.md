@@ -484,8 +484,10 @@ basis, seeded, pinned gate order). The noise biases the energy towards zero. At
 $\beta=1$, 14 spins give $-10.73\pm0.09$ against $-11.908$, and
 $-11.72\pm0.10$ after readout mitigation (section 6). With 20000 shots per
 basis (energy $-10.71\pm0.03$) the three hexagon fluxes are $0.067$, $0.065$
-and $0.064$ ($\pm0.007$ each) against $0.0795$; the stored execution scatters
-around them ($0.140$, $0.112$ and $0.022$, $\pm0.022$ each). For 6 spins a
+and $0.064$ ($\pm0.007$ each) against $0.0795$. The stored execution's $0.140$,
+$0.112$ and $0.022$ ($\pm0.022$ each) are a rare draw ($\chi^2=17$ on 3 degrees
+of freedom, $p\approx7\times10^{-4}$): 16 repeats with other seeds scatter by
+$0.018$–$0.025$ per flux, as their error bars state. For 6 spins a
 20000-shot run gives $-4.434\pm0.018$ against $-4.852$, and $-4.752\pm0.019$
 after mitigation: readout error is about three quarters of the loss, and the
 remaining 2.1 % is gate noise ($5.2\sigma$). The stored execution's 6-spin
