@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
 import unittest
 
 import numpy as np
@@ -52,23 +50,6 @@ class IntegrationTests(unittest.TestCase):
         legacy_operator = Operator(legacy_circuit).data
         extension_operator = Operator(extension_circuit).data
         self.assertTrue(np.allclose(legacy_operator, extension_operator))
-
-    def test_ancilla_resolved_notebooks_are_valid_and_compilable(self) -> None:
-        notebook_dir = Path("notebooks/ancilla_resolved")
-        notebooks = sorted(notebook_dir.glob("*.ipynb"))
-        self.assertEqual(len(notebooks), 8)
-        for path in notebooks:
-            notebook = json.loads(path.read_text(encoding="utf-8"))
-            def source_text(cell: dict[str, object]) -> str:
-                source = cell["source"]
-                return "".join(source) if isinstance(source, list) else str(source)
-
-            code = "\n".join(
-                source_text(cell)
-                for cell in notebook["cells"]
-                if cell["cell_type"] == "code"
-            )
-            compile(code, str(path), "exec")
 
 
 if __name__ == "__main__":  # pragma: no cover

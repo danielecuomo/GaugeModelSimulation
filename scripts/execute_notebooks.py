@@ -4,11 +4,11 @@ Every notebook is cleared, run in a fresh kernel from its first cell to its
 last (working directory: the notebook's folder), and written back only if no
 cell failed. The stored execution counts are then 1, 2, 3, ... in cell order,
 so a reader sees exactly one uninterrupted run. Nothing here submits to a
-device: the tutorials run offline (Aer, fake backends, the planted model).
+device: the notebooks run offline (Aer, fake backends, the planted model).
 
 Examples::
 
-    python scripts/execute_notebooks.py                                  # notebooks/tutorials
+    python scripts/execute_notebooks.py           # notebooks/ancilla_resolved, notebooks/tutorials
     python scripts/execute_notebooks.py notebooks/tutorials/03_planted_reference_model.ipynb
     python scripts/execute_notebooks.py --timeout 1800 notebooks/tutorials
 
@@ -24,7 +24,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TARGET = ROOT / "notebooks" / "tutorials"
+DEFAULT_TARGETS = (ROOT / "notebooks" / "ancilla_resolved", ROOT / "notebooks" / "tutorials")
 
 
 def notebook_paths(targets: Iterable[Path]) -> list[Path]:
@@ -85,8 +85,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "targets",
         nargs="*",
         type=Path,
-        default=[DEFAULT_TARGET],
-        help="Notebooks or folders (default: notebooks/tutorials).",
+        default=list(DEFAULT_TARGETS),
+        help="Notebooks or folders (default: notebooks/ancilla_resolved and notebooks/tutorials).",
     )
     parser.add_argument("--timeout", type=int, default=1200, help="Seconds per cell (1200).")
     parser.add_argument("--kernel", default="python3", help="Jupyter kernel name (python3).")

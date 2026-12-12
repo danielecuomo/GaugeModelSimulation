@@ -478,13 +478,15 @@ generic logical circuit and the heavy-hex circuit agree on the direct energy,
 the class probabilities and the class-resolved energies (largest $|z|=2.61$
 among 15 quantities, a class-resolved energy at $\beta=0.5$).
 
-**Noisy rehearsal.** `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb` runs
-the same patches with the FakeFez noise model (reference execution: 2000 shots
-per basis, pinned gate order). The noise biases the energy towards zero. At
-$\beta=1$, 14 spins give $-10.60\pm0.09$ against $-11.908$, and
-$-11.57\pm0.10$ after readout mitigation (section 6); the three hexagon fluxes
-are $0.078$, $0.050$ and $0.020$ ($\pm0.022$ each) against $0.0795$. For 6
-spins a 20000-shot run gives $-4.434\pm0.018$ against $-4.852$, and
-$-4.752\pm0.019$ after mitigation: readout error is about three quarters of
-the loss, and the remaining 2.1 % is gate noise ($5.2\sigma$). The reference
-execution's 6-spin values, $-4.43\pm0.06$ and $-4.75\pm0.06$, agree.
+**Noisy rehearsal.** `notebooks/tutorials/08_pilot_rehearsal.ipynb` runs the
+same patches with the FakeFez noise model (stored execution: 2000 shots per
+basis, seeded, pinned gate order). The noise biases the energy towards zero. At
+$\beta=1$, 14 spins give $-10.73\pm0.09$ against $-11.908$, and
+$-11.72\pm0.10$ after readout mitigation (section 6). With 20000 shots per
+basis (energy $-10.71\pm0.03$) the three hexagon fluxes are $0.067$, $0.065$
+and $0.064$ ($\pm0.007$ each) against $0.0795$; the stored execution scatters
+around them ($0.140$, $0.112$ and $0.022$, $\pm0.022$ each). For 6 spins a
+20000-shot run gives $-4.434\pm0.018$ against $-4.852$, and $-4.752\pm0.019$
+after mitigation: readout error is about three quarters of the loss, and the
+remaining 2.1 % is gate noise ($5.2\sigma$). The stored execution's 6-spin
+values, $-4.41\pm0.06$ and $-4.73\pm0.06$, agree.

@@ -52,7 +52,7 @@ The bond parameters are currently set to π/4.
 ## Installation
 
 Python 3.11 to 3.14. Install the package in editable mode with its
-dependencies, so the example notebooks can import `gauge_simulation` directly:
+dependencies, so the notebooks can import `gauge_simulation` directly:
 
 ```bash
 pip install -e ".[ionq,test]"   # or `pip install -e .` without the IonQ provider and pytest
@@ -64,6 +64,21 @@ packages for Python 3.13 or later, so pip tries to compile SciPy and fails
 without a Fortran compiler. Use it on Python 3.12 only:
 `pip install -r requirements.txt && pip install -e .`
 
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `gauge_simulation/` | The package: the legacy TFIM/XY API and the `ancilla_resolved` extension |
+| `notebooks/*.ipynb` | The original TFIM/XY notebooks |
+| `notebooks/ancilla_resolved/` | Short notebooks, one per feature of the extension |
+| `notebooks/tutorials/` | Eight notebooks, from the one-step instrument to a rehearsal of the hardware pilot |
+| `docs/` | Extension guide, conventions, physics derivations, hardware guide |
+| `scripts/` | Notebook execution, the experiment runner, and the validation runs and studies quoted in `docs/` |
+| `experiments/` | Experiment files for `scripts/run_experiment.py` |
+| `tests/` | The test suite: `python -m pytest` |
+
+The notebooks in `ancilla_resolved/` and `tutorials/` are stored with their outputs, so they
+can be read on GitHub without running anything.
 
 ## Legacy notebooks
 
@@ -110,13 +125,12 @@ print(result.classes)
 ```
 
 The ancilla-resolved notebooks are in
-[`notebooks/ancilla_resolved/`](notebooks/ancilla_resolved).  They begin with
+[`notebooks/ancilla_resolved/`](notebooks/ancilla_resolved), one per feature.  They begin with
 [`00_from_legacy_to_ancilla_resolved.ipynb`](notebooks/ancilla_resolved/00_from_legacy_to_ancilla_resolved.ipynb),
 which compares the two APIs, then cover energy estimation, circuit
 architectures, record classification, class thermodynamics, quenched
 reconstruction, and backend selection.
 
-The corresponding executable scripts remain in [`examples/`](examples).
 The command-line entry point is also available after installation:
 
 ```bash
@@ -128,17 +142,17 @@ see [the extension guide](docs/ancilla_resolved.md).
 
 ## Tutorials
 
-[`notebooks/tutorials/`](notebooks/tutorials) holds seven notebooks stored **with their
+[`notebooks/tutorials/`](notebooks/tutorials) holds eight notebooks stored **with their
 outputs**, each run top to bottom in one fresh kernel: the one-step instrument, a 2×2 lattice
 end to end, the planted reference model, the heavy-hex plan on FakeFez, the run lifecycle on a
-local noise simulator, the device-like emulator study, and experiment files with preflight.
-Nothing in them contacts a QPU. Re-execute them with `python scripts/execute_notebooks.py`
-(needs the `notebook` extra).
+local noise simulator, the device-like emulator study, experiment files with preflight, and a
+rehearsal of the hardware pilot on a local noise model. Nothing in them contacts a QPU.
+`python scripts/execute_notebooks.py` re-executes them and the notebooks in
+`notebooks/ancilla_resolved/` (needs the `notebook` extra).
 
 ## Hardware runs
 
 - Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation with same-job calibration), [hardware](docs/hardware.md) (providers, run directories, submission).
-- Examples: [`07_planted_reference.py`](examples/07_planted_reference.py) (closed-form reference) and [`08_heavy_hex_plan.py`](examples/08_heavy_hex_plan.py) (SWAP-free heavy-hex plan; broken couplers are avoided).
-- [`07_pilot_heavy_hex.ipynb`](notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb) rehearses the pilot end to end on a local FakeFez noise model.
+- Notebooks: [`03_planted_reference_model.ipynb`](notebooks/tutorials/03_planted_reference_model.ipynb) (closed-form reference), [`04_heavy_hex_plan_on_fake_fez.ipynb`](notebooks/tutorials/04_heavy_hex_plan_on_fake_fez.ipynb) (SWAP-free heavy-hex plan; broken couplers are avoided) and [`08_pilot_rehearsal.ipynb`](notebooks/tutorials/08_pilot_rehearsal.ipynb) (the pilot end to end on a local FakeFez noise model).
 - [`scripts/device_like_emulator.py`](scripts/device_like_emulator.py) runs a patch on `DeviceLikeEmulator` (asymmetric readout, idle relaxation scheduled as late or as soon as possible) and compares inputs, raw and readout-mitigated, for either heavy-hex gate order.
 - Executors submit nothing unless created with `submit=True`; credentials stay out of code (IBM: a saved Runtime profile; IonQ: `IONQ_API_KEY`).

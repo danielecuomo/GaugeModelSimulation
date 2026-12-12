@@ -178,9 +178,10 @@ gauge-ite run --provider ibm --profile default --backend auto \
 The `--submit` flag is required before a real hardware job is sent. API tokens
 are stored by Qiskit Runtime and are never placed in the source code.
 
-## Examples
+## Notebooks
 
-The `examples/` directory contains short scripts for the main workflows:
+The notebooks in `notebooks/ancilla_resolved/`, stored with their outputs, cover
+the main workflows:
 
 - basic energy and ground-state information;
 - circuit inspection;
@@ -188,3 +189,6 @@ The `examples/` directory contains short scripts for the main workflows:
 - exact class thermodynamics;
 - quenched free-energy reconstruction; and
 - simulator or hardware backend selection.
+
+`notebooks/tutorials/` builds up the hardware workflow step by step, from the
+one-step instrument to a rehearsal of the hardware pilot.

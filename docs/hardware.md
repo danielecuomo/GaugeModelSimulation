@@ -141,7 +141,7 @@ the planted model, Aer) until you pass `--submit`.
    manifest. On a fake backend `--submit` runs a local noisy simulation. That
    is slow beyond a few qubits (minutes for 18 qubits), and its results are
    fetched and analysed immediately. A faster rehearsal, used by
-   `notebooks/ancilla_resolved/07_pilot_heavy_hex.ipynb`, passes
+   `notebooks/tutorials/08_pilot_rehearsal.ipynb`, passes
    `AerSimulator.from_backend(FakeFez(), method="matrix_product_state",
    chop_threshold=1e-30)` as the executor's `backend`: the same noise model at
    about 1 ms per shot plus 6 s per job.
@@ -305,6 +305,10 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
     seeded uniform basis states, and the shots are split evenly among them.
   - This uses fewer qubits than purification (2x3: 19 instead of 25) and gives
     the same gauge-invariant statistics.
+  - `scripts/validate_ionq_random_basis.py` checks this offline, with Aer
+    standing in for IonQ. With its defaults (2x3, β = 0.9, 20000 shots per
+    basis, 32 instances) it gives −4.995 ± 0.019 against the exact −4.975
+    (December 2026).
   - Static instances share jobs. Dynamic circuits need one job per instance.
   - With a seed, the ideal cloud simulator also runs one job per instance.
     qiskit-ionq (1.1.1 and main, December 2026) draws the counts of every

@@ -1,4 +1,4 @@
-"""High-level workflows used by the command line and examples."""
+"""High-level workflows used by the command line and the notebooks."""
 
 from __future__ import annotations
 
