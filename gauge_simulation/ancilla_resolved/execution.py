@@ -22,7 +22,15 @@ from .circuits import CircuitBundle
 
 @dataclass(frozen=True)
 class CircuitExecution:
-    """Complete provenance for one finite-shot circuit execution."""
+    """Complete provenance for one finite-shot circuit execution.
+
+    ``counts`` is kept in sorted key order, the order in which
+    :func:`~gauge_simulation.ancilla_resolved.runs.write_counts` saves it.
+    The estimators add floating-point terms in key order, and providers list
+    keys in no fixed order (Aer's order depends on its thread count), so the
+    same counts in two orders can differ in the last bit.  Sorting here makes
+    an analysis of this object and of the reloaded run directory identical.
+    """
 
     bundle: CircuitBundle
     basis: str
@@ -36,6 +44,10 @@ class CircuitExecution:
     job_id: str | None = None
     register_counts: dict[str, dict[str, int]] = field(default_factory=dict)
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        ordered = dict(sorted(self.counts.items(), key=lambda item: str(item[0])))
+        object.__setattr__(self, "counts", ordered)
 
     @property
     def logical_circuit(self) -> QuantumCircuit:

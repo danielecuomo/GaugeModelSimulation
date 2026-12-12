@@ -186,6 +186,26 @@ def test_aer_round_trip_reproduces_the_in_memory_numbers(tmp_path) -> None:
     assert fetch_results(reloaded) == {}  # nothing left to fetch
 
 
+def test_counts_keep_the_saved_key_order_so_estimates_ignore_the_provider_order() -> None:
+    # Aer lists count keys in an order that depends on its thread count, and the
+    # estimators add floating-point terms in key order. CircuitExecution sorts the
+    # keys as run directories save them, so any listing order gives the same bits.
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(2, 2), ITEProtocol(beta=0.75))
+    executor = AerExecutor(shots=2000, seed=5)
+    z, x = executor.run(bundle, "z"), executor.run(bundle, "x")
+    assert list(z.counts) == sorted(z.counts) and list(x.counts) == sorted(x.counts)
+    reference = conditioned_energy_from_counts(bundle, z.counts, x.counts)
+    rng = np.random.default_rng(3)
+    for _ in range(10):
+        z_any, x_any = (
+            replace(execution, counts=dict(sorted(execution.counts.items(), key=lambda _: rng.random())))
+            for execution in (z, x)
+        )
+        estimate = conditioned_energy_from_counts(bundle, z_any.counts, x_any.counts)
+        assert estimate["direct_unconditioned_energy"] == reference["direct_unconditioned_energy"]
+        assert estimate["class_reconstructed_energy"] == reference["class_reconstructed_energy"]
+
+
 class _RuntimeJob:
     """Synthetic qiskit-ibm-runtime job: status, SamplerV2 result, usage metrics."""
 
