@@ -35,8 +35,6 @@ from .operational import operational_class_energy_sweep
 from .protocols import ITEProtocol
 from .simulation import clean_ground_energy, clean_spectrum, clean_thermodynamics
 from .studies import (
-    ArchitectureComparisonStudy,
-    BetaSweepStudy,
     QuenchedFreeEnergyStudy,
 )
 from .thermodynamics import (
@@ -50,8 +48,6 @@ from .topology import GraphLattice, RectangularLattice
 
 __all__ = [
     "BranchRecord",
-    "ArchitectureComparisonStudy",
-    "BetaSweepStudy",
     "CircuitExecution",
     "ExecutionConfig",
     "ExecutionJob",
