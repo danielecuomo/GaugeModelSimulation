@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import unittest
+import warnings
 
 import numpy as np
 from qiskit.quantum_info import Operator
+from scipy.sparse import SparseEfficiencyWarning
 
 from gauge_simulation import models
 from gauge_simulation.ancilla_resolved import (
@@ -47,8 +49,14 @@ class IntegrationTests(unittest.TestCase):
             ),
         ).circuit
 
-        legacy_operator = Operator(legacy_circuit).data
-        extension_operator = Operator(extension_circuit).data
+        # Operator() builds each PauliEvolutionGate's matrix with
+        # scipy.sparse.linalg.expm on a CSR matrix; SciPy converts it to CSC and
+        # warns twice (Qiskit 2.5.2, unchanged on main). The matrix is the same,
+        # so the warning is silenced here only, as in the executors.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+            legacy_operator = Operator(legacy_circuit).data
+            extension_operator = Operator(extension_circuit).data
         self.assertTrue(np.allclose(legacy_operator, extension_operator))
 
 
