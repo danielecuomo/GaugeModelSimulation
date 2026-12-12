@@ -41,6 +41,7 @@ from scipy.sparse import SparseEfficiencyWarning
 from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
 from .base import (
+    BASIS_SEED_STREAMS,
     BackendExecutor,
     CompiledPlan,
     ExecutionJob,
@@ -228,15 +229,18 @@ class IonQPlan:
         }
 
 
-def job_groups_for(instance_shots: Sequence[int], dynamic: bool) -> tuple[tuple[int, ...], ...]:
+def job_groups_for(
+    instance_shots: Sequence[int], one_per_instance: bool
+) -> tuple[tuple[int, ...], ...]:
     """Group instance indices into provider jobs.
 
-    Dynamic circuits: one job per instance.  Static circuits: one
-    multi-circuit job per distinct shot count, because a multi-circuit job
-    applies one ``shots`` value to every circuit.
+    ``one_per_instance``: one job per instance (dynamic circuits, and the
+    seeded ideal cloud simulator, see :meth:`IonQExecutor.one_job_per_instance`).
+    Otherwise one multi-circuit job per distinct shot count, because a
+    multi-circuit job applies one ``shots`` value to every circuit.
     """
 
-    if dynamic:
+    if one_per_instance:
         return tuple((index,) for index in range(len(instance_shots)))
     groups: dict[int, list[int]] = {}
     for index, shots in enumerate(instance_shots):
@@ -325,7 +329,8 @@ class IonQExecutor(BackendExecutor):
     ``error_mitigation`` (``"debiasing"``/``"no_debiasing"`` or a
     ``qiskit_ionq.ErrorMitigation`` member) applies to QPUs only.  ``seed``
     fixes the random-basis instances, the transpiler and the per-job
-    simulator seeds (:meth:`job_seed`).
+    simulator seeds (:meth:`job_seed`); with a seed, the ideal cloud
+    simulator runs one job per instance (:meth:`one_job_per_instance`).
     """
 
     provider = "ionq"
@@ -443,6 +448,29 @@ class IonQExecutor(BackendExecutor):
             return random_basis_instances(bundle, self.input_instances, self.shots, self.seed)
         return [(bundle, self.shots)]
 
+    def one_job_per_instance(self, dynamic: bool) -> bool:
+        """Whether every instance gets its own provider job.
+
+        Dynamic circuits always do.  So does the ideal IonQ cloud simulator
+        when a seed is set: qiskit-ionq (1.1.1 and main, December 2026) draws
+        the counts of every circuit of a job client-side from
+        ``numpy.random.RandomState(sampler_seed)``, so the circuits of one
+        seeded job reuse the same random numbers.  For 32 random-basis
+        instances in one job this made the spread of the energy about 3.4
+        times its reported standard error.  One job per instance gives every
+        circuit its own ``sampler_seed``; ``seed=None`` keeps multi-circuit
+        jobs with fresh randomness for each circuit.
+        """
+
+        if dynamic:
+            return True
+        return (
+            self.remote
+            and self.is_simulator
+            and self.effective_noise_model == "ideal"
+            and self.seed is not None
+        )
+
     def _check_dynamic_support(self, dynamic: bool) -> None:
         if dynamic and self.remote and self.is_simulator and self.effective_noise_model == "ideal":
             raise ValueError(
@@ -503,7 +531,7 @@ class IonQExecutor(BackendExecutor):
             instances=tuple(plans),
             instance_shots=instance_shots,
             instance_basis_bits=tuple(variant.protocol.basis_bits for variant, _ in variants),
-            job_groups=job_groups_for(instance_shots, dynamic),
+            job_groups=job_groups_for(instance_shots, self.one_job_per_instance(dynamic)),
             dynamic=dynamic,
             metadata={"remote": self.remote, "submit_enabled": self.hardware_submission_enabled},
         )
@@ -535,26 +563,32 @@ class IonQExecutor(BackendExecutor):
             seed_transpiler=self.seed,
         )
 
-    def job_seed(self, job_index: int) -> int | None:
+    def job_seed(self, job_index: int, basis: str | None = None) -> int | None:
         """Simulator seed of provider job ``job_index`` (``None`` without a seed).
 
         Aer seeds shot ``i`` of a per-shot (dynamic-circuit) simulation with
         ``seed + i``, so consecutive seeds replay almost the same random
         stream: one-job-per-instance runs seeded ``seed + job_index`` gave
         strongly correlated instances and a far too small error bar.  Job
-        seeds therefore start from a hash of ``seed`` (runs with nearby seeds
-        are unrelated) and are spaced by the total shot count (the jobs of one
-        run never share a stream).  The result fits IonQ's 32-bit
-        ``sampler_seed``.
+        seeds therefore start from a hash of ``seed`` and of ``basis`` (runs
+        with nearby seeds, and the bases of one run, are unrelated) and are
+        spaced by the total shot count (the jobs of one basis never share a
+        stream).  The result fits IonQ's 32-bit ``sampler_seed``.
+        :meth:`submit` passes the basis; ``basis=None`` hashes the seed alone.
         """
 
         if self.seed is None:
             return None
-        base = int(np.random.SeedSequence(int(self.seed)).generate_state(1)[0])
+        if basis is None:
+            sequence = np.random.SeedSequence(int(self.seed))
+        else:
+            stream = BASIS_SEED_STREAMS[check_basis(basis)]
+            sequence = np.random.SeedSequence(int(self.seed), spawn_key=(stream,))
+        base = int(sequence.generate_state(1)[0])
         return (base + int(job_index) * self.shots) % 2**32
 
-    def _run_options(self, job_index: int) -> dict[str, Any]:
-        seed = self.job_seed(job_index)
+    def _run_options(self, job_index: int, basis: str | None = None) -> dict[str, Any]:
+        seed = self.job_seed(job_index, basis)
         if not self.remote:
             return {} if seed is None else {"seed_simulator": seed}
         options: dict[str, Any] = {}
@@ -583,14 +617,16 @@ class IonQExecutor(BackendExecutor):
         transpiled = self._transpile(measured, backend)
         instance_shots = tuple(shots for _, shots in variants)
         bits = tuple(variant.protocol.basis_bits for variant, _ in variants)
-        groups = job_groups_for(instance_shots, dynamic)
+        groups = job_groups_for(instance_shots, self.one_job_per_instance(dynamic))
         raw_jobs = []
         for job_index, group in enumerate(groups):
             circuits = [transpiled[index] for index in group]
             run_input = circuits[0] if len(circuits) == 1 else circuits
             raw_jobs.append(
                 backend.run(
-                    run_input, shots=instance_shots[group[0]], **self._run_options(job_index)
+                    run_input,
+                    shots=instance_shots[group[0]],
+                    **self._run_options(job_index, basis),
                 )
             )
         label = (

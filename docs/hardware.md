@@ -306,6 +306,12 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
   - This uses fewer qubits than purification (2x3: 19 instead of 25) and gives
     the same gauge-invariant statistics.
   - Static instances share jobs. Dynamic circuits need one job per instance.
+  - With a seed, the ideal cloud simulator also runs one job per instance.
+    qiskit-ionq (1.1.1 and main, December 2026) draws the counts of every
+    circuit in a job from the same seeded random numbers. In one shared job,
+    32 instances gave an energy spread 3.4 times the reported error.
+    `seed=None` keeps shared jobs with fresh randomness.
+  - Job seeds depend on the basis, so the z and x runs are independent.
   - Mid-circuit measurement runs on the simulator only with a noise model.
   - Per-shot memory needs a QPU or a noisy simulator with `memory=True`.
   - `mixed_input=purification` keeps the purification qubits.

@@ -138,7 +138,9 @@ def test_offline_compile_reproduces_all_to_all_resource_estimates() -> None:
     assert set(two_by_two.two_qubit_gates_per_instance) == {24}
     assert len(two_by_two.instances) == 32 and sum(two_by_two.instance_shots) == 1024
     assert all(len(bits) == 4 for bits in two_by_two.instance_basis_bits)
-    assert two_by_two.num_jobs == 1 and two_by_two.noise_model == "ideal"
+    # Seeded (default seed) ideal simulator: one job per instance, see
+    # test_seeded_ideal_simulator_gives_every_instance_its_own_job_and_seed.
+    assert two_by_two.num_jobs == 32 and two_by_two.noise_model == "ideal"
     assert one_by_six.num_qubits == 17 and set(one_by_six.two_qubit_gates_per_instance) == {32}
     assert one_by_six.noise_model is None and one_by_six.backend_name == "qpu.forte-1"
     assert purification.input_strategy == "bundle" and len(purification.instances) == 1
@@ -156,12 +158,19 @@ def test_offline_compile_reproduces_all_to_all_resource_estimates() -> None:
 def test_job_grouping_for_static_and_dynamic_circuits() -> None:
     shots = split_shots(1000, 32)
     assert shots[:8] == (32,) * 8 and shots[8:] == (31,) * 24 and sum(shots) == 1000
-    assert job_groups_for(shots, dynamic=False) == (tuple(range(8)), tuple(range(8, 32)))
-    assert job_groups_for(shots, dynamic=True) == tuple((index,) for index in range(32))
+    assert job_groups_for(shots, one_per_instance=False) == (
+        tuple(range(8)),
+        tuple(range(8, 32)),
+    )
+    assert job_groups_for(shots, one_per_instance=True) == tuple((index,) for index in range(32))
     assert split_shots(5, 32) == (1, 1, 1, 1, 1)
 
-    static = IonQExecutor("simulator", shots=1000).compile(_bundle(1, 2), "x")
+    # Static instances share one job per shot count (QPU, noisy or unseeded simulator) ...
+    static = IonQExecutor("simulator", shots=1000, seed=None).compile(_bundle(1, 2), "x")
     assert static.num_jobs == 2 and not static.dynamic
+    assert IonQExecutor("qpu.aria-1", shots=1000).compile(_bundle(1, 2), "x").num_jobs == 2
+    # ... except on the seeded ideal simulator, where they would share random numbers.
+    assert IonQExecutor("simulator", shots=1000).compile(_bundle(1, 2), "x").num_jobs == 32
 
     dynamic_bundle = _bundle(1, 2, architecture="measure_reset_trajectory", steps=2)
     with pytest.raises(ValueError, match="noise model"):
@@ -528,8 +537,8 @@ def test_remote_simulator_submission_with_injected_provider() -> None:
     # 100 shots over 8 instances: four of 13 and four of 12 -> two multi-circuit jobs.
     assert [len(call["circuits"]) for call in calls] == [4, 4]
     assert [call["options"] for call in calls] == [
-        {"shots": 13, "noise_model": "aria-1", "sampler_seed": executor.job_seed(0)},
-        {"shots": 12, "noise_model": "aria-1", "sampler_seed": executor.job_seed(1)},
+        {"shots": 13, "noise_model": "aria-1", "sampler_seed": executor.job_seed(0, "z")},
+        {"shots": 12, "noise_model": "aria-1", "sampler_seed": executor.job_seed(1, "z")},
     ]
     for call in calls:
         for circuit in call["circuits"]:
@@ -547,6 +556,44 @@ def test_remote_simulator_submission_with_injected_provider() -> None:
         12
     ] * 4
     assert executor.retrieve_job("abc") == "retrieved:abc"
+
+
+def test_seeded_ideal_simulator_gives_every_instance_its_own_job_and_seed() -> None:
+    """qiskit-ionq draws the counts of every circuit of an ideal-simulator job
+    from ``RandomState(sampler_seed)``: a seeded run therefore uses one job per
+    instance, and the job seeds of the z and x runs differ.  Without a seed the
+    instances share multi-circuit jobs and no ``sampler_seed`` is sent."""
+
+    bundle = _bundle(1, 2)
+    provider = RecordingProvider()
+    seeded = IonQExecutor(
+        "simulator", shots=100, input_instances=8, submit=True, seed=40, provider=provider
+    )
+    assert seeded.one_job_per_instance(dynamic=False)
+    assert seeded.compile(bundle, "z").job_groups == tuple((index,) for index in range(8))
+    with _no_provider():
+        z_job = seeded.submit(bundle, "z")
+        x_job = seeded.submit(bundle, "x")
+    calls = provider.backend.calls
+    assert [len(call["circuits"]) for call in calls] == [1] * 16
+    assert [call["options"]["noise_model"] for call in calls] == ["ideal"] * 16
+    sent = [call["options"]["sampler_seed"] for call in calls]
+    assert sent == [seeded.job_seed(index, "z") for index in range(8)] + [
+        seeded.job_seed(index, "x") for index in range(8)
+    ]
+    assert len(set(sent)) == 16
+    assert z_job.metadata["job_groups"] == [[index] for index in range(8)]
+    assert z_job.result().shots == 100 and x_job.result().shots == 100
+
+    provider = RecordingProvider()
+    unseeded = IonQExecutor(
+        "simulator", shots=100, input_instances=8, submit=True, seed=None, provider=provider
+    )
+    assert not unseeded.one_job_per_instance(dynamic=False)
+    with _no_provider():
+        unseeded.submit(bundle, "z")
+    assert [len(call["circuits"]) for call in provider.backend.calls] == [4, 4]
+    assert all("sampler_seed" not in call["options"] for call in provider.backend.calls)
 
 
 def test_remote_qpu_submission_passes_error_mitigation_only() -> None:
@@ -624,7 +671,13 @@ def test_job_seeds_never_share_aer_random_streams() -> None:
     neighbour = IonQExecutor(AerSimulator(), shots=1000, seed=4)
     others = [neighbour.job_seed(index) for index in range(32)]
     assert min(abs(a - b) for a in seeds for b in others) >= 1000
+    # submit() hashes the basis in as well: the z and x jobs of one run never share a stream.
+    z_seeds = [executor.job_seed(index, "z") for index in range(32)]
+    x_seeds = [executor.job_seed(index, "x") for index in range(32)]
+    assert all((later - earlier) % 2**32 == 1000 for earlier, later in zip(x_seeds, x_seeds[1:]))
+    assert min(abs(a - b) for a in z_seeds for b in x_seeds + seeds) >= 1000
     assert IonQExecutor(AerSimulator(), seed=None).job_seed(0) is None
+    assert IonQExecutor(AerSimulator(), seed=None).job_seed(0, "x") is None
 
 
 def test_aer_stand_in_dynamic_circuits_use_one_job_per_instance() -> None:
