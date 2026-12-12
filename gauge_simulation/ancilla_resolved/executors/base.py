@@ -411,14 +411,16 @@ def basis_seed(seed: int | None, basis: str) -> int | None:
     Within one ``run`` call Aer also seeds circuit ``i`` with
     ``seed_simulator + 2113 * i`` (Aer 0.17 and 0.18, seeded or not), whatever
     the shot count, so circuits of more than 2113 shots in one call share
-    random numbers too. The executors run one basis per call. The IBM local
-    sampler puts a job's two readout-calibration pubs in the experiment's
-    call, with seeds ``s + 2113`` and ``s + 4226``. Aer samples the all-|0>
-    pub from a single stream (the one the experiment's shot 2113 also uses)
-    and simulates the all-|1> pub shot by shot when its X gates are noisy, so
-    that pub shares ``max(0, shots - 4226)`` per-shot streams with the
-    experiment: none up to 4226 shots. To batch copies of one circuit, keep
-    each at or below 2113 shots.
+    random numbers too; to batch copies of one circuit in one call, keep each
+    at or below 2113 shots. The executors run one basis per call. The IBM
+    local sampler of qiskit-ibm-runtime 0.52 (``SamplerV2`` built on the
+    executor) runs each pub of a job in its own Aer call, all seeded ``s``, so
+    the readout-calibration pubs draw from the experiment's random streams
+    (``s``, or ``s + k`` for shot ``k``). They are different circuits and use
+    the numbers for different operations: at 20000 shots no dependence of
+    their per-shot outcomes on the experiment's was measurable (December
+    2026). Two copies of one circuit in one job would return identical shots;
+    the executors never put copies in one job.
     """
 
     seed = check_seed(seed)
