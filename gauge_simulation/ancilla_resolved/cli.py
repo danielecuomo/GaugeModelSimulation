@@ -349,7 +349,7 @@ def _command_heavy_hex(args) -> int:
 
     from .executors.ibm import IBMRuntimeExecutor, is_local_backend
     from .heavy_hex import faulty_components
-    from .runs import analyse_run, create_run, fetch_results, submit_run
+    from .runs import Run
     from .workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
 
     if args.server_dry_run and args.submit:
@@ -429,7 +429,7 @@ def _command_heavy_hex(args) -> int:
         )
         server_failed = any("error" in check for check in checks.values())
     if args.save or args.submit:
-        run = create_run(
+        run = Run.create(
             bundle,
             executor,
             bases=args.bases,
@@ -440,12 +440,12 @@ def _command_heavy_hex(args) -> int:
         )
         report["run_dir"] = str(run.path)
         if args.submit:
-            jobs = submit_run(run, executor, bundle)
+            jobs = run.submit(executor, bundle)
             report["submitted"] = True
             report["jobs"] = {basis: list(job.job_ids) for basis, job in jobs.items()}
             if run.manifest.local_backend:
-                fetch_results(run, jobs=jobs, bundle=bundle)
-                report["analysis"] = analyse_run(run, bundle=bundle)["summary"]
+                run.fetch(jobs=jobs, bundle=bundle)
+                report["analysis"] = run.analyse(bundle=bundle)["summary"]
             else:
                 report["next_step"] = f"gauge-ite jobs fetch {run.path}"
     _print_json(report)
@@ -455,7 +455,7 @@ def _command_heavy_hex(args) -> int:
 _LOCAL_RUN_MESSAGE = (
     "Run {run_id!r} used a local backend ({backend}); its jobs lived in the Python session "
     "that submitted them, so their results must be fetched in that session "
-    "(runs.fetch_results(run, jobs=...)). Re-run it to get new results."
+    "(run.fetch(jobs=...)). Re-run it to get new results."
 )
 
 
@@ -476,12 +476,12 @@ def _command_jobs(args) -> int:
 
     import sys
 
-    from .runs import analyse_run, executor_for_run, fetch_results, load_run, refresh_status
+    from .runs import Run, executor_for_run
 
-    run = load_run(args.run_dir)
+    run = Run.load(args.run_dir)
     if args.jobs_command == "analyse":
         readout = None if args.readout == "none" else args.readout
-        _print_json(analyse_run(run, readout=readout)["summary"])
+        _print_json(run.analyse(readout=readout)["summary"])
         return 0
     if not run.manifest.jobs:
         raise ValueError(f"Run {run.run_id!r} has no submitted jobs (it was a dry run).")
@@ -505,9 +505,9 @@ def _command_jobs(args) -> int:
         return 1 if pending and args.jobs_command == "fetch" else 0
     executor = executor_for_run(run.manifest, profile=args.profile, instance=args.instance)
     if args.jobs_command == "status":
-        refresh_status(run, executor=executor)
+        run.refresh(executor=executor)
     else:
-        fetched = fetch_results(run, executor=executor, refetch=args.refetch)
+        fetched = run.fetch(executor=executor, refetch=args.refetch)
         report["fetched"] = sorted(fetched)
     report["jobs"] = _job_rows(run)
     _print_json(report)
