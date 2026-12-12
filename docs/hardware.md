@@ -521,3 +521,17 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
     `calibration` (jobs, qubits, mean errors, largest drift,
     `correlated_flips`) and `snapshot` (the same numbers mitigated with the
     snapshot).
+
+
+## Method style
+
+`Run` and `ExperimentResult` also offer every step as a method. Each method calls the
+function above, which keeps working unchanged:
+
+```python
+run = Run.create(bundle, executor, root="runs", run_id="pilot")  # create_run
+run.submit(executor)          # submit_run; the bundle is rebuilt from the manifest
+run.refresh(); run.fetch()    # refresh_status, fetch_results
+summary = run.analyse()       # analyse_run
+energy = result.direct_energy()  # result: ExperimentResult with Z and X executions
+```

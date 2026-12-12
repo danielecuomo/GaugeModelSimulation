@@ -370,6 +370,44 @@ class Run:
         path = self.path / "predictions.json"
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
+    # Method form of the run lifecycle. Each method calls the module function of the
+    # same step, which stays the implementation and keeps working on its own.
+
+    @classmethod
+    def create(cls, bundle: CircuitBundle, executor: Any, **options: Any) -> Run:
+        """Compile every basis offline and write a new run directory; see :func:`create_run`."""
+        return create_run(bundle, executor, **options)
+
+    @classmethod
+    def load(cls, path: str | Path) -> Run:
+        """Read a run directory or its ``manifest.json``; see :func:`load_run`."""
+        return load_run(path)
+
+    def rebuild_bundle(self) -> CircuitBundle:
+        """Rebuild the circuit bundle from the manifest; see :func:`rebuild_bundle`."""
+        return rebuild_bundle(self)
+
+    def submit(
+        self, executor: Any, bundle: CircuitBundle | None = None
+    ) -> dict[str, ExecutionJob]:
+        """Submit every basis and record the jobs; see :func:`submit_run`.
+
+        ``bundle`` defaults to the one rebuilt from the manifest.
+        """
+        return submit_run(self, executor, bundle if bundle is not None else rebuild_bundle(self))
+
+    def refresh(self, *, executor: Any = None) -> dict[str, str]:
+        """Ask the provider for the status of unfinished jobs; see :func:`refresh_status`."""
+        return refresh_status(self, executor=executor)
+
+    def fetch(self, **options: Any) -> dict[str, CircuitExecution]:
+        """Collect finished jobs and store their counts; see :func:`fetch_results`."""
+        return fetch_results(self, **options)
+
+    def analyse(self, **options: Any) -> dict[str, Any]:
+        """Decode the stored counts and estimate class energies; see :func:`analyse_run`."""
+        return analyse_run(self, **options)
+
 
 def _as_run(run: Run | str | Path) -> Run:
     return run if isinstance(run, Run) else load_run(run)
