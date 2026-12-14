@@ -153,6 +153,11 @@ class RunManifest:
         values["jobs"] = tuple(JobRecord.from_dict(job) for job in values.get("jobs", ()))
         return cls(**values)
 
+    def _repr_html_(self) -> str:
+        from ..display import manifest_html
+
+        return manifest_html(self)
+
 
 def _reject_unknown(cls: type, data: Mapping[str, Any], label: str) -> None:
     unknown = sorted(set(data) - {item.name for item in fields(cls)})
@@ -302,6 +307,45 @@ class Run:
         from .analysis import analyse_run
 
         return analyse_run(self, **options)
+
+    def status_table(self):
+        """Per-basis status table (DataFrame) for notebooks and inspection."""
+        import pandas as pd
+
+        by_basis = {record.basis: record for record in self.manifest.jobs}
+        rows = []
+        for basis in self.manifest.bases:
+            record = by_basis.get(basis)
+            if record is None:
+                rows.append(
+                    {
+                        "basis": basis,
+                        "status": "NOT_SUBMITTED",
+                        "job_ids": "",
+                        "shots": self.manifest.shots,
+                        "counts_stored": False,
+                        "usage_seconds": None,
+                        "error": None,
+                    }
+                )
+            else:
+                rows.append(
+                    {
+                        "basis": basis,
+                        "status": record.status,
+                        "job_ids": ",".join(record.job_ids),
+                        "shots": record.shots,
+                        "counts_stored": self.counts_path(basis).exists(),
+                        "usage_seconds": record.usage_seconds,
+                        "error": record.metadata.get("error"),
+                    }
+                )
+        return pd.DataFrame(rows)
+
+    def _repr_html_(self) -> str:
+        from ..display import run_html
+
+        return run_html(self)
 
 
 def _as_run(run: Run | str | Path) -> Run:

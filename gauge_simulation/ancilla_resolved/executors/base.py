@@ -265,6 +265,11 @@ class CompiledPlan:
             "metadata": dict(self.metadata),
         }
 
+    def _repr_html_(self) -> str:
+        from ..display import compiled_plan_html
+
+        return compiled_plan_html(self)
+
 
 _FINAL_FAILURE_STATES = ("ERROR", "CANCELLED", "FAILED")
 _PROGRESS_ORDER = ("INITIALIZING", "VALIDATING", "QUEUED", "RUNNING", "DONE")

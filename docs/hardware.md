@@ -60,6 +60,9 @@ the planted model, Aer) until you pass `--submit`.
      prepared states from idling whether the device schedules early or late;
      `compact` has the fewest CZ layers and no barriers. Same gates either way
      (`docs/physics.md`, sections 3 and 5).
+   - `--format {json,text}`: output format (`json` by default; `text` prints a
+     compact human-readable summary table, also available on `gauge-ite jobs`
+     and `gauge-ite run --dry-run`).
 
    **Broken couplers.** IBM calibrations report a coupler whose two-qubit gate
    failed calibration with error 1.0; the FakeFez snapshot has 7 of 176, e.g.
@@ -525,13 +528,18 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
 
 ## Method style
 
-`Run` and `ExperimentResult` also offer every step as a method. Each method calls the
-function above, which keeps working unchanged:
+`HoneycombEmbedding`, `CircuitBundle`, `GaugeITEExperiment`, `Run` and
+`ExperimentResult` offer every step as a method (and render compact HTML summary
+cards in Jupyter notebooks). Each method calls the module function of the same
+step, which keeps working unchanged:
 
 ```python
-run = Run.create(bundle, executor, root="runs", run_id="pilot")  # create_run
-run.submit(executor)          # submit_run; the bundle is rebuilt from the manifest
-run.refresh(); run.fetch()    # refresh_status, fetch_results
-summary = run.analyse()       # analyse_run
-energy = result.direct_energy()  # result: ExperimentResult with Z and X executions
+emb = HoneycombEmbedding.from_backend(backend, 6)                 # embed_honeycomb
+bundle = emb.bundle(beta=1.0)                                     # build_heavy_hex_bundle
+exp = GaugeITEExperiment.from_bundle(bundle, executor=executor)   # unified experiment object
+run = Run.create(bundle, executor, root="runs", run_id="pilot")   # create_run
+run.submit(executor)                                              # submit_run
+run.refresh(); run.fetch(); run.status_table()                    # refresh_status, fetch_results
+summary = run.analyse()                                           # analyse_run
+energy = result.direct_energy()                                   # ExperimentResult analysis
 ```

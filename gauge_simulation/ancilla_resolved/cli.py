@@ -170,7 +170,12 @@ def _dry_run(args, spec: TFIMSpec, protocol: ITEProtocol, config: ExecutionConfi
         "protocol": asdict(protocol),
         "plans": {basis: compile_plan(bundle, basis).to_dict() for basis in bases},
     }
-    print(json.dumps(report, indent=2, sort_keys=True, default=str))
+    if getattr(args, "format", "json") == "text":
+        from .display import format_dry_run_report
+
+        print(format_dry_run_report(report))
+    else:
+        print(json.dumps(report, indent=2, sort_keys=True, default=str))
     return 0
 
 
@@ -344,18 +349,96 @@ def _qpu_seconds(plans) -> float | None:
     return round(total, 3)
 
 
+def _validate_heavy_hex_args(args) -> None:
+    if args.server_dry_run and args.submit:
+        raise ValueError("Choose --server-dry-run (no QPU time) or --submit, not both.")
+    if not args.server_dry_run_timeout >= 0:
+        raise ValueError("--server-dry-run-timeout must be zero or a positive number of seconds.")
+
+
+def _heavy_hex_report(
+    args, embedding, bundle, plans, predictions, faulty_qubits, faulty_couplers
+) -> dict[str, object]:
+    return {
+        "dry_run": not args.submit,
+        "submitted": False,
+        "backend": plans[args.bases[0]].backend_name,
+        "shots": args.shots,
+        "seed_transpiler": args.seed,
+        "optimization_level": args.optimization_level,
+        "beta": args.beta,
+        "input": args.input,
+        "basis_bits": None if args.basis_bits is None else list(args.basis_bits),
+        "gate_order": args.gate_order,
+        "readout_calibration": args.readout_calibration,
+        "qpu_time_estimate_seconds": _qpu_seconds(plans.values()),
+        "dynamic": any(plan.dynamic for plan in plans.values()),
+        "embedding": {
+            **embedding.summary(),
+            "spin_qubits": list(embedding.spin_qubits),
+            "bond_ancillas": list(embedding.bond_ancillas),
+            "field_qubits": list(embedding.field_qubits),
+            "physical_layout": list(bundle.physical_layout),
+            "calibration_aware": not args.no_calibration,
+            "excluded": list(args.exclude),
+            "avoided_faulty": {
+                "qubits": sorted(faulty_qubits),
+                "couplers": [list(pair) for pair in sorted(faulty_couplers)],
+            },
+        },
+        "plans": {basis: plan.to_dict() for basis, plan in plans.items()},
+        "predictions": predictions,
+    }
+
+
+def _run_server_dry_runs(args, executor, bundle, plans, report: dict[str, object]) -> bool:
+    checks = {
+        basis: executor.server_dry_run(bundle, plan, timeout=args.server_dry_run_timeout)
+        for basis, plan in plans.items()
+    }
+    estimates = [check["quantum_seconds_estimate"] for check in checks.values()]
+    report["server_dry_run"] = checks
+    report["server_quantum_seconds_estimate"] = (
+        None if any(value is None for value in estimates) else round(sum(estimates), 3)
+    )
+    return any("error" in check for check in checks.values())
+
+
+def _save_or_submit_heavy_hex(
+    args, executor, bundle, plans, predictions, report: dict[str, object]
+) -> None:
+    from .runs import Run
+
+    run = Run.create(
+        bundle,
+        executor,
+        bases=args.bases,
+        root=args.output_root,
+        run_id=args.run_name,
+        plans=plans,
+        predictions=predictions,
+    )
+    report["run_dir"] = str(run.path)
+    if not args.submit:
+        return
+    jobs = run.submit(executor, bundle)
+    report["submitted"] = True
+    report["jobs"] = {basis: list(job.job_ids) for basis, job in jobs.items()}
+    if run.manifest.local_backend:
+        run.fetch(jobs=jobs, bundle=bundle)
+        report["analysis"] = run.analyse(bundle=bundle)["summary"]
+    else:
+        report["next_step"] = f"gauge-ite jobs fetch {run.path}"
+
+
 def _command_heavy_hex(args) -> int:
     """Embed, build and compile a heavy-hex patch; save or submit only on request."""
 
     from .executors.ibm import IBMRuntimeExecutor, is_local_backend
     from .heavy_hex import faulty_components
-    from .runs import Run
     from .workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
 
-    if args.server_dry_run and args.submit:
-        raise ValueError("Choose --server-dry-run (no QPU time) or --submit, not both.")
-    if not args.server_dry_run_timeout >= 0:
-        raise ValueError("--server-dry-run-timeout must be zero or a positive number of seconds.")
+    _validate_heavy_hex_args(args)
     executor = IBMRuntimeExecutor(
         backend=args.backend,
         shots=args.shots,
@@ -386,69 +469,22 @@ def _command_heavy_hex(args) -> int:
     )
     predictions = planted_predictions(spec, args.beta)
     plans = {basis: executor.compile(bundle, basis) for basis in args.bases}
-    report: dict[str, object] = {
-        "dry_run": not args.submit,
-        "submitted": False,
-        "backend": plans[args.bases[0]].backend_name,
-        "shots": args.shots,
-        "seed_transpiler": args.seed,
-        "optimization_level": args.optimization_level,
-        "beta": args.beta,
-        "input": args.input,
-        "basis_bits": None if args.basis_bits is None else list(args.basis_bits),
-        "gate_order": args.gate_order,
-        "readout_calibration": args.readout_calibration,
-        "qpu_time_estimate_seconds": _qpu_seconds(plans.values()),
-        "dynamic": any(plan.dynamic for plan in plans.values()),
-        "embedding": {
-            **embedding.summary(),
-            "spin_qubits": list(embedding.spin_qubits),
-            "bond_ancillas": list(embedding.bond_ancillas),
-            "field_qubits": list(embedding.field_qubits),
-            "physical_layout": list(bundle.physical_layout),
-            "calibration_aware": not args.no_calibration,
-            "excluded": list(args.exclude),
-            "avoided_faulty": {
-                "qubits": sorted(faulty_qubits),
-                "couplers": [list(pair) for pair in sorted(faulty_couplers)],
-            },
-        },
-        "plans": {basis: plan.to_dict() for basis, plan in plans.items()},
-        "predictions": predictions,
-    }
-    server_failed = False
-    if args.server_dry_run:
-        checks = {
-            basis: executor.server_dry_run(bundle, plan, timeout=args.server_dry_run_timeout)
-            for basis, plan in plans.items()
-        }
-        estimates = [check["quantum_seconds_estimate"] for check in checks.values()]
-        report["server_dry_run"] = checks
-        report["server_quantum_seconds_estimate"] = (
-            None if any(value is None for value in estimates) else round(sum(estimates), 3)
-        )
-        server_failed = any("error" in check for check in checks.values())
+    report = _heavy_hex_report(
+        args, embedding, bundle, plans, predictions, faulty_qubits, faulty_couplers
+    )
+    server_failed = (
+        _run_server_dry_runs(args, executor, bundle, plans, report)
+        if args.server_dry_run
+        else False
+    )
     if args.save or args.submit:
-        run = Run.create(
-            bundle,
-            executor,
-            bases=args.bases,
-            root=args.output_root,
-            run_id=args.run_name,
-            plans=plans,
-            predictions=predictions,
-        )
-        report["run_dir"] = str(run.path)
-        if args.submit:
-            jobs = run.submit(executor, bundle)
-            report["submitted"] = True
-            report["jobs"] = {basis: list(job.job_ids) for basis, job in jobs.items()}
-            if run.manifest.local_backend:
-                run.fetch(jobs=jobs, bundle=bundle)
-                report["analysis"] = run.analyse(bundle=bundle)["summary"]
-            else:
-                report["next_step"] = f"gauge-ite jobs fetch {run.path}"
-    _print_json(report)
+        _save_or_submit_heavy_hex(args, executor, bundle, plans, predictions, report)
+    if getattr(args, "format", "json") == "text":
+        from .display import format_heavy_hex_report
+
+        print(format_heavy_hex_report(report))
+    else:
+        _print_json(report)
     return 1 if server_failed else 0  # a failed server check exits 1 after the full report
 
 
@@ -471,6 +507,15 @@ def _job_rows(run) -> dict[str, object]:
     }
 
 
+def _print_jobs_output(report: dict[str, object], args) -> None:
+    if getattr(args, "format", "json") == "text":
+        from .display import format_jobs_report
+
+        print(format_jobs_report(report, args.jobs_command))
+    else:
+        _print_json(report)
+
+
 def _command_jobs(args) -> int:
     """Status, fetch-by-id and analysis of a saved run directory."""
 
@@ -481,7 +526,7 @@ def _command_jobs(args) -> int:
     run = Run.load(args.run_dir)
     if args.jobs_command == "analyse":
         readout = None if args.readout == "none" else args.readout
-        _print_json(run.analyse(readout=readout)["summary"])
+        _print_jobs_output(run.analyse(readout=readout)["summary"], args)
         return 0
     if not run.manifest.jobs:
         raise ValueError(f"Run {run.run_id!r} has no submitted jobs (it was a dry run).")
@@ -498,7 +543,7 @@ def _command_jobs(args) -> int:
     }
     if run.manifest.local_backend:
         report["jobs"] = _job_rows(run)
-        _print_json(report)
+        _print_jobs_output(report, args)
         if pending:
             message = _LOCAL_RUN_MESSAGE.format(run_id=run.run_id, backend=run.manifest.backend)
             print(message, file=sys.stderr)
@@ -510,7 +555,7 @@ def _command_jobs(args) -> int:
         fetched = run.fetch(executor=executor, refetch=args.refetch)
         report["fetched"] = sorted(fetched)
     report["jobs"] = _job_rows(run)
-    _print_json(report)
+    _print_jobs_output(report, args)
     return 0
 
 
@@ -574,7 +619,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--dry-run",
         action="store_true",
-        help="Compile only (IBM/IonQ) and print the plan as JSON; never submits.",
+        help="Compile only (IBM/IonQ) and print the plan; never submits.",
+    )
+    run.add_argument(
+        "--format",
+        choices=("json", "text"),
+        default="json",
+        help="Output format for --dry-run (default: json; use 'text' for a compact table).",
     )
     run.add_argument(
         "--submit",
@@ -719,6 +770,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=600.0,
         help="Seconds to wait for each dry-run job (0: do not wait). Default 600.",
     )
+    heavy.add_argument(
+        "--format",
+        choices=("json", "text"),
+        default="json",
+        help="Output format (default: json; use 'text' for a human-readable summary table).",
+    )
     heavy.set_defaults(func=_command_heavy_hex)
 
     jobs = subparsers.add_parser("jobs", help="Status, fetch and analysis of a saved run.")
@@ -745,6 +802,12 @@ def build_parser() -> argparse.ArgumentParser:
                     "has one, else the calibration snapshot), only one of them, or none."
                 ),
             )
+        command.add_argument(
+            "--format",
+            choices=("json", "text"),
+            default="json",
+            help="Output format (default: json; use 'text' for a human-readable summary).",
+        )
         command.set_defaults(func=_command_jobs)
     return parser
 

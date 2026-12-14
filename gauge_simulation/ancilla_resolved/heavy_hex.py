@@ -566,6 +566,11 @@ class HoneycombEmbedding:
 
         return check_layout_on_backend(self, backend)
 
+    def _repr_html_(self) -> str:
+        from .display import embedding_html
+
+        return embedding_html(self)
+
 
 #: Longest face used to seed the patch search: a hexagon (6) or two hexagons
 #: merged by one missing bond (10), e.g. a bridge with a broken coupler.

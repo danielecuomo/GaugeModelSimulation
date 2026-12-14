@@ -118,6 +118,11 @@ class ExperimentResult:
             self.bundle, self.counts("z"), self.counts("x"), ancilla.counts if ancilla else None
         )
 
+    def _repr_html_(self) -> str:
+        from .display import experiment_result_html
+
+        return experiment_result_html(self)
+
 
 class GaugeITEExperiment:
     """Configure once, then run on Aer or a supported hardware executor."""
