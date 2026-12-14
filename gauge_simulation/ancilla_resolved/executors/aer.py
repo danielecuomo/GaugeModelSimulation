@@ -36,6 +36,9 @@ class AerExecutor(BackendExecutor):
 
     provider = "aer"
 
+    def is_local_run(self, plans=None) -> bool:
+        return True
+
     def __init__(
         self,
         *,

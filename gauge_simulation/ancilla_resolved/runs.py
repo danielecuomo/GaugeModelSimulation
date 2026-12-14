@@ -50,7 +50,7 @@ from qiskit import QuantumCircuit, qpy
 from .circuits import CircuitBundle, add_final_measurements, build_tfim_circuit
 from .config import SECRET_MARKERS
 from .execution import CircuitExecution, decode_counts
-from .executors.base import ExecutionJob, check_basis, job_status_name
+from .executors.base import ExecutionJob, check_basis
 from .measurements import conditioned_energy_from_counts
 from .models import TFIMSpec
 from .protocols import ITEProtocol
@@ -69,11 +69,6 @@ CIRCUIT_STAGES = ("measured", "transpiled", "readout_calibration")
 REDACTED = "<redacted>"
 DONE = "DONE"
 RETRIEVE_FAILED = "RETRIEVE_FAILED"
-
-_EXECUTOR_OPTION_ATTRIBUTES: Mapping[str, tuple[str, ...]] = {
-    "ibm": ("initial_layout", "require_swap_free", "seed_transpiler", "readout_calibration"),
-    "ionq": ("noise_model", "error_mitigation", "input_instances", "mixed_input"),
-}
 
 
 # --------------------------------------------------------------- JSON helpers
@@ -604,8 +599,10 @@ def rebuild_bundle(run: Run | str | Path) -> CircuitBundle:
 def executor_options(executor: Any) -> dict[str, Any]:
     """Provider-specific executor settings worth recording (never credentials)."""
 
-    names = _EXECUTOR_OPTION_ATTRIBUTES.get(str(getattr(executor, "provider", "")), ())
-    return _clean({name: getattr(executor, name) for name in names if hasattr(executor, name)})
+    run_options = getattr(executor, "run_options", None)
+    if callable(run_options):
+        return _clean(run_options())
+    return {}
 
 
 # ------------------------------------------------------------ plan helpers
@@ -629,34 +626,17 @@ def _save_circuits(path: Path, circuits: Sequence[QuantumCircuit]) -> None:
 
 
 def _local_backend(executor: Any, plans: Mapping[str, Any]) -> bool:
-    provider = str(getattr(executor, "provider", ""))
-    if provider in ("aer", "planted"):
-        return True
-    if provider == "ionq":
-        return not bool(getattr(executor, "remote", True))
-    if provider == "ibm":
-        return any(
-            bool(getattr(plan, "metadata", {}).get("local_backend")) for plan in plans.values()
-        )
+    is_local = getattr(executor, "is_local_run", None)
+    if callable(is_local):
+        return bool(is_local(plans))
     return False
 
 
-def _calibration(plans: Mapping[str, Any]) -> dict[str, Any] | None:
-    backend = next(
-        (plan.backend for plan in plans.values() if getattr(plan, "backend", None) is not None),
-        None,
-    )
-    if backend is None:
-        return None
-    from .executors.ibm import calibration_snapshot
-
-    qubits = sorted(
-        {int(qubit) for plan in plans.values() for qubit in getattr(plan, "physical_qubits", ())}
-    )
-    try:
-        return calibration_snapshot(backend, qubits)
-    except Exception as exc:  # noqa: BLE001 - calibration is informative, never fatal
-        return {"error": f"{type(exc).__name__}: {exc}"}
+def _calibration(executor: Any, plans: Mapping[str, Any]) -> dict[str, Any] | None:
+    snapshot = getattr(executor, "run_calibration", None)
+    if callable(snapshot):
+        return snapshot(plans)
+    return None
 
 
 def _default_run_id(provider: str, backend: str, bundle: CircuitBundle) -> str:
@@ -802,7 +782,7 @@ def create_run(
         model=model_description(bundle.spec),
         protocol=_protocol_dict(bundle.protocol),
         bundle=bundle_info,
-        calibration=_calibration(compiled) if include_calibration and provider == "ibm" else None,
+        calibration=_calibration(executor, compiled) if include_calibration else None,
         compile_stats=compile_stats,
         notes=notes,
     )
@@ -873,10 +853,13 @@ def submit_run(run: Run, executor: Any, bundle: CircuitBundle) -> dict[str, Exec
     """
 
     jobs: dict[str, ExecutionJob] = {}
+    submit_for_run = getattr(executor, "submit_for_run", None)
     submit_plan = getattr(executor, "submit_plan", None)
     for basis in run.manifest.bases:
         plan = run.plans.get(basis)
-        if plan is not None and callable(submit_plan) and getattr(plan, "instances", None) is None:
+        if callable(submit_for_run):
+            jobs[basis] = submit_for_run(bundle, basis, plan)
+        elif plan is not None and callable(submit_plan) and getattr(plan, "instances", None) is None:
             jobs[basis] = submit_plan(bundle, plan)
         else:
             jobs[basis] = executor.submit(bundle, basis)
@@ -913,91 +896,9 @@ def executor_for_run(
     the manifest; IonQ reads ``IONQ_API_KEY`` when a job is retrieved.
     """
 
-    if manifest.provider == "ibm":
-        from .executors.ibm import IBMRuntimeExecutor
+    from .executors.factory import executor_for_manifest
 
-        return IBMRuntimeExecutor(
-            backend=manifest.backend,
-            shots=manifest.shots,
-            profile=profile or manifest.account.get("profile"),
-            instance=instance or manifest.account.get("instance"),
-        )
-    if manifest.provider == "ionq":
-        from .executors.ionq import IonQExecutor
-
-        return IonQExecutor(manifest.backend, shots=manifest.shots, seed=manifest.seed)
-    raise ValueError(f"Results of provider {manifest.provider!r} cannot be retrieved by job id.")
-
-
-def _fetch_ibm(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle):
-    from .executors.ibm import (
-        execution_from_sampler_result,
-        readout_calibration_payload,
-        usage_seconds,
-    )
-
-    if len(record.job_ids) != 1:
-        raise ValueError(
-            f"IBM basis {record.basis!r} should have one job id, found {record.job_ids}."
-        )
-    raw = executor.retrieve_job(record.job_ids[0])
-    status = job_status_name(raw)
-    if status != DONE:
-        return status, None, None
-    usage = usage_seconds(raw)
-    transpiled = run.load_circuits(record.basis, "transpiled")
-    results = raw.result()
-    metadata: dict[str, Any] = {"usage_seconds": usage}
-    calibration = record.metadata.get("readout_calibration")
-    if calibration:
-        metadata["readout_calibration"] = readout_calibration_payload(results, calibration)
-    execution = execution_from_sampler_result(
-        results[0],
-        bundle=bundle,
-        basis=record.basis,
-        measured=run.load_circuits(record.basis, "measured")[0],
-        compiled=transpiled[0] if transpiled else None,
-        backend_name=run.manifest.backend,
-        job_id=record.job_ids[0],
-        metadata=metadata,
-    )
-    return status, execution, usage
-
-
-def _fetch_ionq(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle):
-    from .executors.ionq import execution_from_ionq_results
-
-    raw_jobs = [executor.retrieve_job(job_id) for job_id in record.job_ids]
-    status = ExecutionJob(
-        provider="ionq", backend=run.manifest.backend, raw_jobs=raw_jobs, loader=lambda raw: raw
-    ).status()
-    if status != DONE:
-        return status, None, None
-    metadata = record.metadata
-    groups = [tuple(int(index) for index in group) for group in metadata["job_groups"]]
-    instance_shots = [int(value) for value in metadata["instance_shots"]]
-    bits = [
-        None if value is None else tuple(int(bit) for bit in str(value))
-        for value in metadata["instance_basis_bits"]
-    ]
-    measured = run.load_circuits(record.basis, "measured")
-    if len(measured) != len(instance_shots):
-        measured = [measured[0]] * len(instance_shots)  # all instances share registers
-    execution = execution_from_ionq_results(
-        [job.result() for job in raw_jobs],
-        bundle=bundle,
-        basis=record.basis,
-        measured_circuits=measured,
-        transpiled_circuits=None,
-        job_groups=groups,
-        instance_shots=instance_shots,
-        instance_basis_bits=bits,
-        backend_name=run.manifest.backend,
-        job_ids=list(record.job_ids),
-        seed=run.manifest.seed,
-        metadata={"input_strategy": metadata.get("input_strategy")},
-    )
-    return status, execution, None
+    return executor_for_manifest(manifest, profile=profile, instance=instance)
 
 
 def _with_error(metadata: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
@@ -1040,10 +941,14 @@ def _in_memory_result(run: Run, handle: ExecutionJob):
 def _retrieved_result(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle):
     """(status, execution or None, usage seconds), retrieved from the provider by job id."""
 
-    if run.manifest.provider == "ibm":
-        return _fetch_ibm(run, record, executor, bundle)
-    if run.manifest.provider == "ionq":
-        return _fetch_ionq(run, record, executor, bundle)
+    fetch = getattr(executor, "fetch_job_record", None)
+    if callable(fetch):
+        return fetch(run, record, bundle)
+    from .executors.factory import executor_class_for_provider
+
+    cls = executor_class_for_provider(run.manifest.provider)
+    if cls is not None:
+        return cls.fetch_job_record_with(executor, run, record, bundle)
     raise ValueError(f"Provider {run.manifest.provider!r} has no job retrieval.")
 
 

@@ -9,9 +9,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.execution import decode_counts
-from gauge_simulation.ancilla_resolved.executors import AerExecutor
+from gauge_simulation.ancilla_resolved.circuits import add_final_measurements, build_tfim_circuit
+from gauge_simulation.ancilla_resolved.execution import CircuitExecution, decode_counts
+from gauge_simulation.ancilla_resolved.executors import AerExecutor, BackendExecutor, ExecutionJob
 from gauge_simulation.ancilla_resolved.experiments import GaugeITEExperiment
 from gauge_simulation.ancilla_resolved.measurements import (
     conditioned_energy_from_counts,
@@ -77,3 +77,68 @@ def test_result_analysis_methods_match_the_module_functions() -> None:
     _check(lambda: result.joint_counts("x"), lambda: joint_count_table(bundle, x, "x"))
     with pytest.raises(KeyError, match="no 'ancilla' execution"):
         result.counts("ancilla")
+
+
+def test_custom_executor_hooks_drive_run_lifecycle_without_provider_branches(tmp_path) -> None:
+    """A custom BackendExecutor subclass works with Run.create/submit/fetch via its hooks."""
+
+    class CustomExecutor(BackendExecutor):
+        provider = "custom_qpu"
+
+        def __init__(self, shots: int = 16) -> None:
+            self.shots = shots
+            self.backend = "custom_sim"
+            self.seed = 7
+            self.submitted_with_plan: list[str] = []
+
+        def run_options(self) -> dict[str, Any]:
+            return {"mode": "demo"}
+
+        def is_local_run(self, plans=None) -> bool:
+            return False
+
+        def run_calibration(self, plans) -> dict[str, Any]:
+            return {"backend": self.backend, "source": "custom"}
+
+        def submit(self, bundle, basis: str = "ancilla") -> ExecutionJob:
+            return ExecutionJob(
+                provider=self.provider,
+                backend=self.backend,
+                job_id=f"custom-{basis}",
+                loader=lambda raw: raw,
+            )
+
+        def submit_for_run(self, bundle, basis: str, plan=None) -> ExecutionJob:
+            self.submitted_with_plan.append(basis)
+            return self.submit(bundle, basis)
+
+        def fetch_job_record(self, run, record, bundle):
+            measured = add_final_measurements(bundle, record.basis)
+            key = "0" * bundle.spec.num_system_qubits + " " + "0" * bundle.spec.num_terms
+            execution = CircuitExecution(
+                bundle=bundle,
+                basis=record.basis,
+                shots=self.shots,
+                seed=self.seed,
+                measured_circuit=measured,
+                transpiled_circuit=None,
+                counts={key: self.shots},
+                backend_name=self.backend,
+                provider=self.provider,
+                job_id=record.job_ids[0],
+            )
+            return "DONE", execution, 0.25
+
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(2, 2), ITEProtocol(beta=0.5))
+    executor = CustomExecutor(shots=16)
+    run = Run.create(bundle, executor, bases=("z", "x"), root=tmp_path, run_id="custom")
+    assert run.manifest.provider_options == {"mode": "demo"}
+    assert run.manifest.calibration == {"backend": "custom_sim", "source": "custom"}
+    assert run.manifest.local_backend is False
+
+    run.submit(executor, bundle)
+    assert executor.submitted_with_plan == ["z", "x"]
+    fetched = Run.load(run.path).fetch(executor=executor, bundle=bundle)
+    assert set(fetched) == {"z", "x"}
+    reloaded = Run.load(run.path)
+    assert all(record.status == "DONE" and record.usage_seconds == 0.25 for record in reloaded.manifest.jobs)

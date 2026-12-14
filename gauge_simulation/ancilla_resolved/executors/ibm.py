@@ -1141,6 +1141,93 @@ class IBMRuntimeExecutor(BackendExecutor):
     def job_status(self, job_id: str) -> str:
         return job_status_name(self.retrieve_job(job_id))
 
+    # --------------------------------------------------- run-lifecycle hooks
+    def run_options(self) -> dict[str, Any]:
+        return {
+            "initial_layout": self.initial_layout,
+            "require_swap_free": self.require_swap_free,
+            "seed_transpiler": self.seed_transpiler,
+            "readout_calibration": self.readout_calibration,
+        }
+
+    def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:
+        return any(
+            bool(getattr(plan, "metadata", {}).get("local_backend"))
+            for plan in (plans or {}).values()
+        )
+
+    def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:
+        backend = next(
+            (plan.backend for plan in plans.values() if getattr(plan, "backend", None) is not None),
+            None,
+        )
+        if backend is None:
+            return None
+        qubits = sorted(
+            {int(qubit) for plan in plans.values() for qubit in getattr(plan, "physical_qubits", ())}
+        )
+        try:
+            return calibration_snapshot(backend, qubits)
+        except Exception as exc:  # noqa: BLE001 - calibration is informative, never fatal
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
+    def submit_for_run(
+        self, bundle: CircuitBundle, basis: str, plan: Any = None
+    ) -> ExecutionJob:
+        if plan is not None:
+            return self.submit_plan(bundle, plan)
+        return self.submit(bundle, basis=basis)
+
+    @classmethod
+    def from_manifest(
+        cls,
+        manifest: Any,
+        *,
+        profile: str | None = None,
+        instance: str | None = None,
+    ) -> IBMRuntimeExecutor:
+        return cls(
+            backend=manifest.backend,
+            shots=manifest.shots,
+            profile=profile or manifest.account.get("profile"),
+            instance=instance or manifest.account.get("instance"),
+        )
+
+    @classmethod
+    def fetch_job_record_with(
+        cls,
+        retriever: Any,
+        run: Any,
+        record: Any,
+        bundle: CircuitBundle,
+    ) -> tuple[str, CircuitExecution | None, float | None]:
+        if len(record.job_ids) != 1:
+            raise ValueError(
+                f"IBM basis {record.basis!r} should have one job id, found {record.job_ids}."
+            )
+        raw = retriever.retrieve_job(record.job_ids[0])
+        status = job_status_name(raw)
+        if status != "DONE":
+            return status, None, None
+        usage = usage_seconds(raw)
+        transpiled = run.load_circuits(record.basis, "transpiled")
+        results = raw.result()
+        metadata: dict[str, Any] = {"usage_seconds": usage}
+        calibration = record.metadata.get("readout_calibration")
+        if calibration:
+            metadata["readout_calibration"] = readout_calibration_payload(results, calibration)
+        execution = execution_from_sampler_result(
+            results[0],
+            bundle=bundle,
+            basis=record.basis,
+            measured=run.load_circuits(record.basis, "measured")[0],
+            compiled=transpiled[0] if transpiled else None,
+            backend_name=run.manifest.backend,
+            job_id=record.job_ids[0],
+            metadata=metadata,
+        )
+        return status, execution, usage
+
 
 def _require_saved_account(service_class: Any, profile: str | None) -> None:
     """Raise ``ValueError`` unless a saved IBM account (or ``profile``) exists on disk."""

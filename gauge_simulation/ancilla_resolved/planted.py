@@ -556,6 +556,9 @@ class PlantedExecutor(BackendExecutor):
 
     provider = "planted"
 
+    def is_local_run(self, plans=None) -> bool:
+        return True
+
     def __init__(self, *, shots: int = 4096, seed: int | None = 2026) -> None:
         if shots <= 0:
             raise ValueError("shots must be positive.")

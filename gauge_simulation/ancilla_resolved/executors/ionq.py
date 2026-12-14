@@ -683,6 +683,68 @@ class IonQExecutor(BackendExecutor):
             raise ValueError("Local stand-in jobs cannot be retrieved by id.")
         return self._resolve_backend().retrieve_job(str(job_id))
 
+    # --------------------------------------------------- run-lifecycle hooks
+    def run_options(self) -> dict[str, Any]:
+        return {
+            "noise_model": self.noise_model,
+            "error_mitigation": self.error_mitigation,
+            "input_instances": self.input_instances,
+            "mixed_input": self.mixed_input,
+        }
+
+    def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:
+        return not bool(self.remote)
+
+    @classmethod
+    def from_manifest(
+        cls,
+        manifest: Any,
+        *,
+        profile: str | None = None,
+        instance: str | None = None,
+    ) -> IonQExecutor:
+        return cls(manifest.backend, shots=manifest.shots, seed=manifest.seed)
+
+    @classmethod
+    def fetch_job_record_with(
+        cls,
+        retriever: Any,
+        run: Any,
+        record: Any,
+        bundle: CircuitBundle,
+    ) -> tuple[str, CircuitExecution | None, float | None]:
+        raw_jobs = [retriever.retrieve_job(job_id) for job_id in record.job_ids]
+        status = ExecutionJob(
+            provider="ionq", backend=run.manifest.backend, raw_jobs=raw_jobs, loader=lambda raw: raw
+        ).status()
+        if status != "DONE":
+            return status, None, None
+        metadata = record.metadata
+        groups = [tuple(int(index) for index in group) for group in metadata["job_groups"]]
+        instance_shots = [int(value) for value in metadata["instance_shots"]]
+        bits = [
+            None if value is None else tuple(int(bit) for bit in str(value))
+            for value in metadata["instance_basis_bits"]
+        ]
+        measured = run.load_circuits(record.basis, "measured")
+        if len(measured) != len(instance_shots):
+            measured = [measured[0]] * len(instance_shots)  # all instances share registers
+        execution = execution_from_ionq_results(
+            [job.result() for job in raw_jobs],
+            bundle=bundle,
+            basis=record.basis,
+            measured_circuits=measured,
+            transpiled_circuits=None,
+            job_groups=groups,
+            instance_shots=instance_shots,
+            instance_basis_bits=bits,
+            backend_name=run.manifest.backend,
+            job_ids=list(record.job_ids),
+            seed=run.manifest.seed,
+            metadata={"input_strategy": metadata.get("input_strategy")},
+        )
+        return status, execution, None
+
 
 __all__ = [
     "ERROR_MITIGATION_CHOICES",

@@ -357,7 +357,11 @@ class BackendExecutor(ABC):
     """Minimal interface implemented by all execution providers.
 
     Executors that support offline dry runs also implement
-    ``compile(bundle, basis)``; it never submits anything.
+    ``compile(bundle, basis)``; it never submits anything.  The optional run
+    lifecycle hooks (:meth:`run_options`, :meth:`is_local_run`,
+    :meth:`run_calibration`, :meth:`submit_for_run`, :meth:`fetch_job_record`,
+    :meth:`from_manifest`) let :mod:`~gauge_simulation.ancilla_resolved.runs`
+    work with any provider without provider-specific branching.
     """
 
     provider: str
@@ -368,6 +372,63 @@ class BackendExecutor(ABC):
 
     def run(self, bundle: CircuitBundle, basis: str = "ancilla") -> CircuitExecution:
         return self.submit(bundle, basis=basis).result()
+
+    # --------------------------------------------------- run-lifecycle hooks
+    def run_options(self) -> dict[str, Any]:
+        """Provider-specific settings to record in a run manifest (never credentials)."""
+
+        return {}
+
+    def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:
+        """True when submitted jobs live only in this Python session."""
+
+        return False
+
+    def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Optional backend calibration snapshot recorded in a new run manifest."""
+
+        return None
+
+    def submit_for_run(
+        self, bundle: CircuitBundle, basis: str, plan: Any = None
+    ) -> ExecutionJob:
+        """Submit one basis of a saved run (default: resubmit via :meth:`submit`)."""
+
+        return self.submit(bundle, basis=basis)
+
+    @classmethod
+    def from_manifest(
+        cls,
+        manifest: Any,
+        *,
+        profile: str | None = None,
+        instance: str | None = None,
+    ) -> BackendExecutor:
+        """Build an executor that can retrieve jobs recorded in ``manifest``."""
+
+        raise ValueError(f"Results of provider {manifest.provider!r} cannot be retrieved by job id.")
+
+    @classmethod
+    def fetch_job_record_with(
+        cls,
+        retriever: Any,
+        run: Any,
+        record: Any,
+        bundle: CircuitBundle,
+    ) -> tuple[str, CircuitExecution | None, float | None]:
+        """Fetch one :class:`JobRecord` using any object with ``retrieve_job(job_id)``."""
+
+        raise ValueError(f"Provider {run.manifest.provider!r} has no job retrieval.")
+
+    def fetch_job_record(
+        self,
+        run: Any,
+        record: Any,
+        bundle: CircuitBundle,
+    ) -> tuple[str, CircuitExecution | None, float | None]:
+        """Fetch one :class:`JobRecord` from this provider; return ``(status, execution, usage)``."""
+
+        return self.fetch_job_record_with(self, run, record, bundle)
 
 
 def check_basis(basis: str) -> str:
