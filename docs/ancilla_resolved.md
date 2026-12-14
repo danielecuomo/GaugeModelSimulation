@@ -193,6 +193,13 @@ the main workflows:
 `notebooks/tutorials/` builds up the hardware workflow step by step, from the
 one-step instrument to a rehearsal of the hardware pilot.
 
+`notebooks/paper/` contains the executed paper-2 quickstart, 47-cell teaching
+walkthrough, and reproduction notebook (matching `gauge-ite paper` and
+`paper/reproduce.py`). Additional reference pages live in `docs/`:
+[concepts](concepts.md), [circuit architectures](circuit_architectures.md),
+[gauge classes](gauge_classes.md), [data dictionary](data_dictionary.md), and
+[paper-to-code map](paper_code_map.md).
+
 ## Package architecture
 
 `gauge_simulation.ancilla_resolved` keeps pure numerical physics as plain
@@ -206,7 +213,7 @@ clarify the workflow:
 | Execution | `executors/` (`base.py`, `aer.py`, `ibm/`, `ionq.py`, `quantinuum.py`, `factory.py`), `backends/` | Polymorphic `BackendExecutor` interface with offline dry runs, submission locks and local device-like emulation |
 | Run lifecycle | `runs/` (`manifest.py`, `lifecycle.py`, `analysis.py`, `batch.py`) | Provider-agnostic reproducible run directories (`Run`, `RunManifest`) and experiment-file runner |
 | Physics & mitigation | `branches.py`, `measurements.py`, `planted.py`, `mitigation/` (`models.py`, `correlations.py`, `mitigator.py`), `thermodynamics.py`, `operational.py` | Count decoding, correlator/flux/energy estimators, exact planted reference, readout mitigation and ED thermodynamics |
-| Facades & UI | `experiments.py`, `workflows.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
+| Facades, paper & UI | `experiments.py`, `workflows.py`, `paper.py`, `plotting.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, paper-2 table/figure reproduction (`reproduce_paper_results`, `gauge-ite paper`), Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
 
 All subpackages (`circuits/`, `heavy_hex/`, `executors/ibm/`, `mitigation/`,
 `runs/`) re-export their public symbols from `__init__.py`, and optional

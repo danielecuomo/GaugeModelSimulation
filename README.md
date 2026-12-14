@@ -72,12 +72,14 @@ without a Fortran compiler. Use it on Python 3.12 only:
 | `notebooks/*.ipynb` | The original TFIM/XY notebooks |
 | `notebooks/ancilla_resolved/` | Short notebooks, one per feature of the extension |
 | `notebooks/tutorials/` | Eight notebooks, from the one-step instrument to a rehearsal of the hardware pilot |
-| `docs/` | Extension guide, conventions, physics derivations, hardware guide |
+| `notebooks/paper/` | Paper-2 quickstart, executed 47-cell teaching walkthrough, and reproduction notebook |
+| `paper/` | Fixed `paper_2x3.json` configuration and `reproduce.py` driver for paper 2 |
+| `docs/` | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
 | `scripts/` | Notebook execution, the experiment runner, and the validation runs and studies quoted in `docs/` |
 | `experiments/` | Experiment files for `scripts/run_experiment.py` |
 | `tests/` | The test suite: `python -m pytest` |
 
-The notebooks in `ancilla_resolved/` and `tutorials/` are stored with their outputs, so they
+The notebooks in `ancilla_resolved/`, `tutorials/`, and `paper/` are stored with their outputs, so they
 can be read on GitHub without running anything.
 
 ## Legacy notebooks
@@ -147,8 +149,25 @@ outputs**, each run top to bottom in one fresh kernel: the one-step instrument, 
 end to end, the planted reference model, the heavy-hex plan on FakeFez, the run lifecycle on a
 local noise simulator, the device-like emulator study, experiment files with preflight, and a
 rehearsal of the hardware pilot on a local noise model. Nothing in them contacts a QPU.
-`python scripts/execute_notebooks.py` re-executes them and the notebooks in
-`notebooks/ancilla_resolved/` (needs the `notebook` extra).
+`python scripts/execute_notebooks.py` re-executes them alongside the notebooks in
+`notebooks/ancilla_resolved/` and `notebooks/paper/` (needs the `notebook` extra).
+
+## Paper-2 reproduction
+
+The numerical tables, plots, and walkthrough for *Quenched Thermodynamics from
+Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo) are included directly
+in the package:
+
+```bash
+gauge-ite paper --output artifacts/paper
+# or: python paper/reproduce.py --output artifacts/paper
+```
+
+- **Notebooks:** [`notebooks/paper/`](notebooks/paper/README.md) — `quickstart.ipynb`,
+  `teaching_walkthrough.ipynb` (fully executed), and `paper_reproduction.ipynb`.
+- **Docs:** [paper-to-code map](docs/paper_code_map.md), [concepts](docs/concepts.md),
+  [circuit architectures](docs/circuit_architectures.md), [gauge classes](docs/gauge_classes.md),
+  and [data dictionary](docs/data_dictionary.md).
 
 ## Hardware runs
 
