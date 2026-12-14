@@ -45,8 +45,10 @@ from .thermodynamics import (
     reconstruct_class_log_partitions,
 )
 from .mitigation import ReadoutErrors, ReadoutMitigator
+from .paper import run_paper_analysis, save_result_tables
 from .planted import PlantedExecutor
 from .topology import GraphLattice, RectangularLattice
+from .workflows import reproduce_paper_results
 
 __all__ = [
     "BranchRecord",
@@ -90,9 +92,12 @@ __all__ = [
     "record_from_signs",
     "rebuild_bundle",
     "reconstruct_class_log_partitions",
+    "reproduce_paper_results",
     "run_aer_experiment",
     "run_experiment_file",
+    "run_paper_analysis",
     "run_preflight",
+    "save_result_tables",
     "submit_run",
 ]
 

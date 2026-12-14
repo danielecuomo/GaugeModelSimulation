@@ -1,0 +1,221 @@
+"""Publication-oriented plots with plain labels for the paper-2 studies."""
+
+from __future__ import annotations
+
+import numpy as np
+
+
+def plot_class_probabilities(
+    exact_classes,
+    circuit_classes,
+    beta: float,
+    sampled_classes=None,
+    ax=None,
+):
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7.5, 4.5))
+    exact = exact_classes.loc[np.isclose(exact_classes["beta"], beta)].sort_values("class_id")
+    circuit = circuit_classes.loc[np.isclose(circuit_classes["beta"], beta)].sort_values("class_id")
+    merged = exact.merge(circuit[["class_id", "probability"]], on="class_id")
+    positions = np.arange(len(merged))
+    width = 0.27
+    ax.bar(
+        positions - width,
+        merged["multiplicity_weight"],
+        width,
+        label="uniform branches",
+    )
+    ax.bar(
+        positions,
+        merged["annealed_class_weight"],
+        width,
+        label="ideal Gibbs classes",
+    )
+    ax.bar(
+        positions + width,
+        merged["probability"],
+        width,
+        label="implemented circuit",
+    )
+    if sampled_classes is not None:
+        sampled = sampled_classes.sort_values("class_id")
+        ax.errorbar(
+            positions + width,
+            sampled["probability"],
+            yerr=sampled.get("probability_stderr"),
+            fmt="ko",
+            markersize=4,
+            label="finite shots",
+        )
+    ax.set_xticks(
+        positions,
+        [f"C{row.class_id}: {row.flux_label}" for row in merged.itertuples()],
+    )
+    ax.set_ylabel("Probability")
+    ax.set_title(rf"Gauge-class probabilities at $\beta={beta:g}$")
+    ax.grid(axis="y", alpha=0.25)
+    ax.legend(fontsize=8)
+    return ax
+
+
+def plot_probability_diagnostics(diagnostics, ax=None):
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(6.5, 4.3))
+    data = diagnostics.sort_values("beta")
+    ax.plot(
+        data["beta"],
+        data["total_variation_to_annealed"],
+        "o-",
+        label="distance to ideal Gibbs classes",
+    )
+    ax.plot(
+        data["beta"],
+        data["total_variation_to_uniform"],
+        "s--",
+        label="distance to uniform classes",
+    )
+    ax.set_xlabel(r"Inverse temperature $\beta$")
+    ax.set_ylabel("Total-variation distance")
+    ax.set_title("Which class-weight model fits the circuit?")
+    ax.grid(alpha=0.25)
+    ax.legend(fontsize=8)
+    return ax
+
+
+def plot_certification_summary(summary, ax=None):
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(8.5, 4.5))
+    data = summary.copy()
+    positions = np.arange(len(data))
+    width = 0.24
+    ax.bar(
+        positions - width,
+        data["mean_state_trace_distance"],
+        width,
+        label="mean state error",
+    )
+    ax.bar(
+        positions,
+        data["total_variation_to_intended_Gibbs"],
+        width,
+        label="branch-weight error",
+    )
+    ax.bar(
+        positions + width,
+        data["relative_alpha_spread"],
+        width,
+        label="prefactor spread",
+    )
+    ax.set_xticks(positions, data["label"], rotation=20, ha="right")
+    ax.set_ylabel("Error (smaller is better)")
+    ax.set_title("Does the implemented record behave like one static Hamiltonian?")
+    ax.grid(axis="y", alpha=0.25)
+    ax.legend(fontsize=8)
+    return ax
+
+
+def plot_class_energies(exact_classes, circuit_energies, beta: float, sampled=None, ax=None):
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7.5, 4.5))
+    exact = exact_classes.loc[np.isclose(exact_classes["beta"], beta)].sort_values("class_id")
+    circuit = circuit_energies.sort_values("class_id")
+    merged = exact.merge(circuit[["class_id", "energy_estimate"]], on="class_id")
+    positions = np.arange(len(merged))
+    width = 0.3
+    ax.bar(positions - width / 2, merged["thermal_energy"], width, label="exact class Gibbs")
+    ax.bar(positions + width / 2, merged["energy_estimate"], width, label="implemented circuit")
+    if sampled is not None:
+        sampled = sampled.sort_values("class_id")
+        ax.errorbar(
+            positions + width / 2,
+            sampled["energy_estimate"],
+            yerr=sampled["energy_stderr"],
+            fmt="ko",
+            markersize=4,
+            label="finite shots",
+        )
+    ax.set_xticks(
+        positions,
+        [f"C{row.class_id}: {row.flux_label}" for row in merged.itertuples()],
+    )
+    ax.set_ylabel("Energy")
+    ax.set_title(rf"Class-conditioned energy at $\beta={beta:g}$")
+    ax.grid(axis="y", alpha=0.25)
+    ax.legend(fontsize=8)
+    return ax
+
+
+def plot_reconstruction(reconstruction, ax=None):
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(7.5, 4.8))
+    for estimator, group in reconstruction.groupby("estimator", sort=False):
+        group = group.sort_values("beta")
+        ax.plot(group["beta"], group["energy"], marker="o", label=estimator)
+    ax.set_xlabel(r"Inverse temperature $\beta$")
+    ax.set_ylabel("Energy")
+    ax.set_title("The same class data can answer different questions")
+    ax.grid(alpha=0.25)
+    ax.legend(fontsize=8)
+    return ax
+
+
+def plot_flux_lattice(spec, bond_signs, ax=None, title=None):
+    import matplotlib.pyplot as plt
+
+    if ax is None:
+        _, ax = plt.subplots(figsize=(5, 3.5))
+    rows, cols = spec.lattice.rows, spec.lattice.cols
+    positions = {
+        row * cols + col: (col, rows - 1 - row)
+        for row in range(rows)
+        for col in range(cols)
+    }
+    for (u, v), sign in zip(spec.lattice.edges, bond_signs):
+        ax.plot(
+            [positions[u][0], positions[v][0]],
+            [positions[u][1], positions[v][1]],
+            color="#2F6BFF" if sign == 1 else "#D62728",
+            linewidth=3,
+            linestyle="-" if sign == 1 else "--",
+        )
+        midpoint = (
+            (positions[u][0] + positions[v][0]) / 2,
+            (positions[u][1] + positions[v][1]) / 2,
+        )
+        ax.text(
+            *midpoint,
+            "+" if sign == 1 else "-",
+            ha="center",
+            va="center",
+            backgroundcolor="white",
+        )
+    for vertex, (x, y) in positions.items():
+        ax.scatter(x, y, s=380, color="white", edgecolor="black", zorder=3)
+        ax.text(x, y, str(vertex), ha="center", va="center", zorder=4)
+    fluxes = spec.lattice.cycle_fluxes(bond_signs)
+    ax.set_title(title or f"Flux class {spec.lattice.format_fluxes(fluxes)}")
+    ax.set_xlim(-0.45, cols - 1 + 0.45)
+    ax.set_ylim(-0.45, rows - 1 + 0.45)
+    ax.set_aspect("equal")
+    ax.axis("off")
+    return ax
+
+
+__all__ = [
+    "plot_certification_summary",
+    "plot_class_energies",
+    "plot_class_probabilities",
+    "plot_flux_lattice",
+    "plot_probability_diagnostics",
+    "plot_reconstruction",
+]

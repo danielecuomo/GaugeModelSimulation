@@ -21,6 +21,7 @@ from .workflows import (
     inspect_architectures,
     lattice_label,
     quickstart_report,
+    reproduce_paper_results,
 )
 
 
@@ -559,6 +560,32 @@ def _command_jobs(args) -> int:
     return 0
 
 
+def _command_paper(args) -> int:
+    beta_values = args.beta_values
+    selected_beta = args.selected_beta
+    shots = args.shots
+    seed = args.seed
+    if args.config is not None:
+        config = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        if beta_values is None:
+            beta_values = tuple(float(value) for value in config["beta_values"])
+        if selected_beta is None:
+            selected_beta = float(config["selected_beta"])
+        if shots is None:
+            shots = int(config["shots"])
+        if seed is None:
+            seed = int(config["seed"])
+    reproduce_paper_results(
+        args.output,
+        beta_values=beta_values if beta_values is not None else (0.0, 0.25, 0.5, 0.75, 1.0),
+        selected_beta=selected_beta if selected_beta is not None else 0.75,
+        shots=shots if shots is not None else 4096,
+        seed=seed if seed is not None else 2026,
+    )
+    print(f"Saved paper tables and figures to {Path(args.output).resolve()}")
+    return 0
+
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -809,6 +836,23 @@ def build_parser() -> argparse.ArgumentParser:
             help="Output format (default: json; use 'text' for a human-readable summary).",
         )
         command.set_defaults(func=_command_jobs)
+
+    paper = subparsers.add_parser(
+        "paper",
+        help="Regenerate the paper-2 numerical tables and principal figures.",
+    )
+    paper.add_argument("--config", type=Path, help="Optional JSON config (e.g. paper/configs/paper_2x3.json).")
+    paper.add_argument("--output", default="artifacts/paper")
+    paper.add_argument(
+        "--beta-values",
+        type=lambda value: _comma_values(value, float),
+        default=None,
+        help="Comma-separated beta values (default: 0.0,0.25,0.5,0.75,1.0).",
+    )
+    paper.add_argument("--selected-beta", type=float, default=None)
+    paper.add_argument("--shots", type=int, default=None)
+    paper.add_argument("--seed", type=int, default=None)
+    paper.set_defaults(func=_command_paper)
     return parser
 
 
