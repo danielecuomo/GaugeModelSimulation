@@ -480,6 +480,68 @@ class HoneycombEmbedding:
         except KeyError as exc:
             raise ValueError(f"Embedding description is missing key {exc.args[0]!r}.") from exc
 
+    # Method form of the heavy-hex workflow; each method calls the module function.
+
+    @classmethod
+    def from_backend(
+        cls,
+        backend: Any,
+        num_spins: int,
+        *,
+        calibration: bool = True,
+        exclude: Iterable[int] = (),
+        objective: str = "cycles",
+        backend_name: str | None = None,
+        max_clusters: int = 100_000,
+        faulty_couplers: Iterable[tuple[int, int]] | None = None,
+    ) -> HoneycombEmbedding:
+        """Embed a ``num_spins`` patch on ``backend``; see :func:`embed_honeycomb`."""
+
+        errors = qubit_error_scores(backend) if calibration else None
+        return embed_honeycomb(
+            backend,
+            num_spins,
+            qubit_error=errors,
+            exclude=exclude,
+            objective=objective,
+            backend_name=backend_name,
+            max_clusters=max_clusters,
+            faulty_couplers=faulty_couplers,
+        )
+
+    def bundle(
+        self,
+        beta: float,
+        *,
+        spec: TFIMSpec | None = None,
+        gamma: float | Sequence[float] = math.pi / 4,
+        eta: float | Sequence[float] = math.pi / 4,
+        compiled_bond_signs: Sequence[int] | None = None,
+        input_strategy: str = "measure_plus",
+        basis_bits: Sequence[int] | None = None,
+        gate_order: str = "pinned",
+    ) -> CircuitBundle:
+        """Build a SWAP-free heavy-hex bundle; see :func:`build_heavy_hex_bundle`."""
+
+        resolved = (
+            spec
+            if spec is not None
+            else self.spec(gamma=gamma, eta=eta, compiled_bond_signs=compiled_bond_signs)
+        )
+        return build_heavy_hex_bundle(
+            self,
+            resolved,
+            beta,
+            input_strategy=input_strategy,
+            basis_bits=basis_bits,
+            gate_order=gate_order,
+        )
+
+    def check_on(self, backend: Any) -> list[str]:
+        """Reasons this patch cannot run SWAP-free on ``backend``; see :func:`check_layout_on_backend`."""
+
+        return check_layout_on_backend(self, backend)
+
 
 #: Longest face used to seed the patch search: a hexagon (6) or two hexagons
 #: merged by one missing bond (10), e.g. a bridge with a broken coupler.

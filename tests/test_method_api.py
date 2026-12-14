@@ -142,3 +142,56 @@ def test_custom_executor_hooks_drive_run_lifecycle_without_provider_branches(tmp
     assert set(fetched) == {"z", "x"}
     reloaded = Run.load(run.path)
     assert all(record.status == "DONE" and record.usage_seconds == 0.25 for record in reloaded.manifest.jobs)
+
+
+def test_honeycomb_embedding_bundle_and_experiment_methods_match_functions() -> None:
+    from qiskit_ibm_runtime.fake_provider import FakeFez, FakeTorino
+
+    from gauge_simulation.ancilla_resolved import (
+        CircuitBundle,
+        HoneycombEmbedding,
+        PlantedExecutor,
+    )
+    from gauge_simulation.ancilla_resolved.circuits import bundle_resource_row
+    from gauge_simulation.ancilla_resolved.heavy_hex import (
+        build_heavy_hex_bundle,
+        check_layout_on_backend,
+        embed_honeycomb,
+        qubit_error_scores,
+    )
+
+    fez, torino = FakeFez(), FakeTorino()
+    embedding = HoneycombEmbedding.from_backend(fez, 6)
+    expected_embedding = embed_honeycomb(fez, 6, qubit_error=qubit_error_scores(fez))
+    assert embedding == expected_embedding
+    assert HoneycombEmbedding.from_backend(fez, 6, calibration=False) == embed_honeycomb(fez, 6)
+
+    bundle = embedding.bundle(1.0, input_strategy="zero", gate_order="compact")
+    assert isinstance(bundle, CircuitBundle)
+    expected_bundle = build_heavy_hex_bundle(
+        embedding, embedding.spec(), 1.0, input_strategy="zero", gate_order="compact"
+    )
+    assert bundle.circuit == expected_bundle.circuit
+    assert bundle.measure("z") == add_final_measurements(bundle, "z")
+    assert bundle.resources() == bundle_resource_row(bundle)
+    assert embedding.check_on(fez) == []
+    assert bundle.check_on(fez) == []
+    assert embedding.check_on(torino) == check_layout_on_backend(embedding, torino)
+    assert bundle.check_on(torino) == check_layout_on_backend(bundle, torino)
+
+    experiment = GaugeITEExperiment.from_bundle(
+        embedding.bundle(1.0), executor=PlantedExecutor(shots=4000, seed=11)
+    )
+    assert experiment.bundle.kind == "heavy_hex"
+    result = experiment.run("energy")
+    energy, stderr = result.direct_energy()
+    assert stderr > 0 and energy < -4.0
+    assert not result.planted_comparison().empty
+
+    higher_beta = experiment.with_protocol(beta=1.5)
+    assert higher_beta.bundle.kind == "heavy_hex"
+    assert higher_beta.protocol.beta == 1.5
+    assert higher_beta.bundle.physical_layout == embedding.physical_qubits
+
+    with pytest.raises(ValueError, match="bundle must match"):
+        GaugeITEExperiment(TFIMSpec.rectangular(2, 2), bundle.protocol, bundle=bundle)

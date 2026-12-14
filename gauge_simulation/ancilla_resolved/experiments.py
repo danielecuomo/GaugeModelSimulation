@@ -129,14 +129,35 @@ class GaugeITEExperiment:
         *,
         executor: BackendExecutor | None = None,
         execution: ExecutionConfig | None = None,
+        bundle: CircuitBundle | None = None,
     ) -> None:
         if executor is not None and execution is not None:
             raise ValueError("Pass either executor or execution, not both.")
+        if bundle is not None and (bundle.spec != spec or bundle.protocol != protocol):
+            raise ValueError("bundle must match spec and protocol.")
         self.spec = spec
         self.protocol = protocol
         self.execution_config = execution or ExecutionConfig()
         self.executor = executor or create_executor(self.execution_config)
-        self._bundle: CircuitBundle | None = None
+        self._bundle: CircuitBundle | None = bundle
+
+    @classmethod
+    def from_bundle(
+        cls,
+        bundle: CircuitBundle,
+        *,
+        executor: BackendExecutor | None = None,
+        execution: ExecutionConfig | None = None,
+    ) -> GaugeITEExperiment:
+        """Wrap an existing :class:`CircuitBundle` (generic or heavy-hex)."""
+
+        return cls(
+            bundle.spec,
+            bundle.protocol,
+            executor=executor,
+            execution=execution,
+            bundle=bundle,
+        )
 
     @property
     def bundle(self) -> CircuitBundle:
@@ -208,9 +229,22 @@ class GaugeITEExperiment:
     def with_protocol(self, **changes) -> "GaugeITEExperiment":
         """Create a related experiment without mutating this one."""
 
+        updated = replace(self.protocol, **changes)
+        if self._bundle is not None and self._bundle.kind == "heavy_hex":
+            from .heavy_hex import build_heavy_hex_bundle, embedding_from_bundle
+
+            rebuilt = build_heavy_hex_bundle(
+                embedding_from_bundle(self._bundle),
+                self.spec,
+                updated.beta,
+                input_strategy=updated.input_mode,
+                basis_bits=updated.basis_bits,
+                gate_order=(self._bundle.circuit.metadata or {}).get("gate_order", "pinned"),
+            )
+            return GaugeITEExperiment.from_bundle(rebuilt, executor=self.executor)
         return GaugeITEExperiment(
             self.spec,
-            replace(self.protocol, **changes),
+            updated,
             executor=self.executor,
         )
 

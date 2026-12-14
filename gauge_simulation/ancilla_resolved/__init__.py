@@ -6,6 +6,7 @@ without opening a provider session or configuring Matplotlib.
 """
 
 from .branches import BranchRecord, record_from_bits, record_from_signs
+from .circuits import CircuitBundle
 from .config import ExecutionConfig, ExperimentConfig
 from .execution import CircuitExecution, decode_counts, run_aer_experiment
 from .experiments import ExperimentResult, GaugeITEExperiment
@@ -17,6 +18,7 @@ from .executors import (
     IonQExecutor,
     create_executor,
 )
+from .heavy_hex import HoneycombEmbedding
 from .runs import (
     Run,
     RunManifest,
@@ -48,6 +50,7 @@ from .topology import GraphLattice, RectangularLattice
 
 __all__ = [
     "BranchRecord",
+    "CircuitBundle",
     "CircuitExecution",
     "ExecutionConfig",
     "ExecutionJob",
@@ -55,6 +58,7 @@ __all__ = [
     "ExperimentResult",
     "GaugeITEExperiment",
     "GraphLattice",
+    "HoneycombEmbedding",
     "IBMRuntimeExecutor",
     "ITEProtocol",
     "IonQExecutor",
