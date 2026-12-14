@@ -156,6 +156,73 @@ def _finite_error(properties: Any) -> float | None:
     return error if math.isfinite(error) else None
 
 
+def _target_readout_errors(target: Any, names: set[str]) -> dict[int, float]:
+    readout: dict[int, float] = {}
+    if "measure" not in names:
+        return readout
+    for qargs, properties in target["measure"].items():
+        error = _finite_error(properties)
+        if qargs and error is not None:
+            readout[int(qargs[0])] = error
+    return readout
+
+
+def _target_two_qubit_errors(target: Any, names: set[str]) -> dict[PhysicalEdge, float]:
+    two_qubit: dict[PhysicalEdge, float] = {}
+    for name in sorted(names):
+        try:
+            operation = target.operation_from_name(name)
+        except Exception:  # noqa: BLE001 - defensive against exotic targets
+            continue
+        if getattr(operation, "num_qubits", None) != 2:
+            continue
+        for qargs, properties in target[name].items():
+            error = _finite_error(properties)
+            if qargs is None or len(qargs) != 2 or error is None:
+                continue
+            edge = (min(qargs), max(qargs))
+            two_qubit[edge] = min(two_qubit.get(edge, math.inf), error)
+    return two_qubit
+
+
+def _target_error_maps(backend: Any) -> tuple[dict[int, float], dict[PhysicalEdge, float]]:
+    """Read finite readout and minimum two-qubit gate errors from ``backend.target``."""
+
+    target = getattr(backend, "target", None)
+    if target is None:
+        return {}, {}
+    names = set(getattr(target, "operation_names", ()) or ())
+    return _target_readout_errors(target, names), _target_two_qubit_errors(target, names)
+
+
+def _properties_faulty(backend: Any) -> tuple[set[int], set[PhysicalEdge]]:
+    """Faulty qubits and two-qubit couplers reported by ``backend.properties()``."""
+
+    qubits: set[int] = set()
+    couplers: set[PhysicalEdge] = set()
+    method = getattr(backend, "properties", None)
+    if not callable(method):
+        return qubits, couplers
+    try:
+        properties = method()
+    except Exception:  # noqa: BLE001 - provider dependent
+        return qubits, couplers
+    if properties is None:
+        return qubits, couplers
+    try:
+        qubits.update(int(q) for q in properties.faulty_qubits())
+    except Exception:  # noqa: BLE001 - not every properties object has it
+        pass
+    try:
+        for gate in properties.faulty_gates():
+            pair = tuple(int(q) for q in getattr(gate, "qubits", ()))
+            if len(pair) == 2:
+                couplers.add((min(pair), max(pair)))
+    except Exception:  # noqa: BLE001 - not every properties object has it
+        pass
+    return qubits, couplers
+
+
 def qubit_error_scores(backend: Any) -> dict[int, float]:
     """Heuristic per-qubit cost from ``backend.target`` (lower is better).
 
@@ -177,29 +244,7 @@ def qubit_error_scores(backend: Any) -> dict[int, float]:
     if not num_qubits:
         num_qubits = 1 + max((v for _, v in edges), default=-1)
 
-    readout: dict[int, float] = {}
-    two_qubit: dict[PhysicalEdge, float] = {}
-    if target is not None:
-        names = set(getattr(target, "operation_names", ()) or ())
-        if "measure" in names:
-            for qargs, properties in target["measure"].items():
-                error = _finite_error(properties)
-                if qargs and error is not None:
-                    readout[int(qargs[0])] = error
-        for name in sorted(names):
-            try:
-                operation = target.operation_from_name(name)
-            except Exception:  # pragma: no cover - defensive against exotic targets
-                continue
-            if getattr(operation, "num_qubits", None) != 2:
-                continue
-            for qargs, properties in target[name].items():
-                error = _finite_error(properties)
-                if qargs is None or len(qargs) != 2 or error is None:
-                    continue
-                edge = (min(qargs), max(qargs))
-                two_qubit[edge] = min(two_qubit.get(edge, math.inf), error)
-
+    readout, two_qubit = _target_error_maps(backend)
     default_readout = median(readout.values()) if readout else 0.0
     default_two_qubit = median(two_qubit.values()) if two_qubit else 0.0
     scores = {q: float(readout.get(q, default_readout)) for q in range(int(num_qubits))}
@@ -226,54 +271,53 @@ def faulty_components(
     as sorted pairs. Without calibration data nothing is faulty.
     """
 
-    target = getattr(backend, "target", None)
-    qubits: set[int] = set()
-    two_qubit: dict[PhysicalEdge, float] = {}
-    if target is not None:
-        names = set(getattr(target, "operation_names", ()) or ())
-        if "measure" in names:
-            for qargs, properties in target["measure"].items():
-                error = _finite_error(properties)
-                if qargs and error is not None and error >= max_readout_error:
-                    qubits.add(int(qargs[0]))
-        for name in sorted(names):
-            try:
-                operation = target.operation_from_name(name)
-            except Exception:  # pragma: no cover - defensive against exotic targets
-                continue
-            if getattr(operation, "num_qubits", None) != 2:
-                continue
-            for qargs, properties in target[name].items():
-                error = _finite_error(properties)
-                if qargs is None or len(qargs) != 2 or error is None:
-                    continue
-                edge = (min(qargs), max(qargs))
-                two_qubit[edge] = min(two_qubit.get(edge, math.inf), error)
+    readout, two_qubit = _target_error_maps(backend)
+    qubits = {q for q, error in readout.items() if error >= max_readout_error}
     couplers = {edge for edge, error in two_qubit.items() if error >= max_coupler_error}
-    properties = None
-    method = getattr(backend, "properties", None)
-    if callable(method):
-        try:
-            properties = method()
-        except Exception:  # noqa: BLE001 - provider dependent
-            properties = None
-    if properties is not None:
-        try:
-            qubits.update(int(q) for q in properties.faulty_qubits())
-        except Exception:  # noqa: BLE001 - not every properties object has it
-            pass
-        try:
-            for gate in properties.faulty_gates():
-                pair = tuple(int(q) for q in getattr(gate, "qubits", ()))
-                if len(pair) == 2:
-                    couplers.add((min(pair), max(pair)))
-        except Exception:  # noqa: BLE001 - not every properties object has it
-            pass
+    flagged_qubits, flagged_couplers = _properties_faulty(backend)
+    qubits |= flagged_qubits
+    couplers |= flagged_couplers
     return frozenset(qubits), frozenset(couplers)
 
 
 # --------------------------------------------------------------------------
 # Embedding
+
+
+def _validate_embedding_edges(
+    num_spins: int, edges: tuple[tuple[int, int], ...], bonds: tuple[int, ...]
+) -> None:
+    if num_spins == 0:
+        raise ValueError("An embedding needs at least one spin.")
+    if len(bonds) != len(edges):
+        raise ValueError("bond_ancillas must contain one qubit per edge.")
+    for u, v in edges:
+        if not 0 <= u < v < num_spins:
+            raise ValueError(f"Edge {(u, v)} must satisfy 0 <= u < v < {num_spins}.")
+    if len(set(edges)) != len(edges):
+        raise ValueError("edges must be distinct.")
+
+
+def _validate_embedding_qubits(
+    spins: tuple[int, ...],
+    edges: tuple[tuple[int, int], ...],
+    bonds: tuple[int, ...],
+    fields: tuple[int | None, ...],
+    reuse: tuple[int | None, ...],
+) -> None:
+    n = len(spins)
+    if len(fields) != n or len(reuse) != n:
+        raise ValueError("field_ancillas and field_reuse_bonds need one entry per spin.")
+    physical = [*spins, *bonds, *(q for q in fields if q is not None)]
+    if len(set(physical)) != len(physical) or any(q < 0 for q in physical):
+        raise ValueError("Spins, bond ancillas and field ancillas must be distinct qubits.")
+    for spin, (field_qubit, bond) in enumerate(zip(fields, reuse)):
+        if (field_qubit is None) == (bond is None):
+            raise ValueError(
+                f"Spin {spin} needs exactly one of a field ancilla or a reused bond."
+            )
+        if bond is not None and (not 0 <= bond < len(edges) or spin not in edges[bond]):
+            raise ValueError(f"Spin {spin} reuses bond {bond}, which is not incident to it.")
 
 
 @dataclass(frozen=True)
@@ -307,28 +351,8 @@ class HoneycombEmbedding:
         fields = tuple(None if q is None else int(q) for q in self.field_ancillas)
         reuse = tuple(None if b is None else int(b) for b in self.field_reuse_bonds)
         cycles = tuple(tuple(int(index) for index in cycle) for cycle in self.cycles)
-        n = len(spins)
-        if n == 0:
-            raise ValueError("An embedding needs at least one spin.")
-        if len(bonds) != len(edges):
-            raise ValueError("bond_ancillas must contain one qubit per edge.")
-        if len(fields) != n or len(reuse) != n:
-            raise ValueError("field_ancillas and field_reuse_bonds need one entry per spin.")
-        for u, v in edges:
-            if not 0 <= u < v < n:
-                raise ValueError(f"Edge {(u, v)} must satisfy 0 <= u < v < {n}.")
-        if len(set(edges)) != len(edges):
-            raise ValueError("edges must be distinct.")
-        physical = [*spins, *bonds, *(q for q in fields if q is not None)]
-        if len(set(physical)) != len(physical) or any(q < 0 for q in physical):
-            raise ValueError("Spins, bond ancillas and field ancillas must be distinct qubits.")
-        for spin, (field_qubit, bond) in enumerate(zip(fields, reuse)):
-            if (field_qubit is None) == (bond is None):
-                raise ValueError(
-                    f"Spin {spin} needs exactly one of a field ancilla or a reused bond."
-                )
-            if bond is not None and (not 0 <= bond < len(edges) or spin not in edges[bond]):
-                raise ValueError(f"Spin {spin} reuses bond {bond}, which is not incident to it.")
+        _validate_embedding_edges(len(spins), edges, bonds)
+        _validate_embedding_qubits(spins, edges, bonds, fields, reuse)
         object.__setattr__(self, "spin_qubits", spins)
         object.__setattr__(self, "edges", edges)
         object.__setattr__(self, "bond_ancillas", bonds)
@@ -1334,6 +1358,72 @@ def logical_two_qubit_pairs(bundle: CircuitBundle) -> list[tuple[int, int]]:
     return pairs
 
 
+def _layout_targets(
+    bundle_or_embedding: CircuitBundle | HoneycombEmbedding,
+) -> tuple[list[int], list[tuple[str, int, int]], bool] | None:
+    """Extract ``(used_qubits, labelled_pairs, dynamic)``, or ``None`` if no physical layout."""
+
+    if isinstance(bundle_or_embedding, HoneycombEmbedding):
+        embedding = bundle_or_embedding
+        pairs = [(f"{a}-{b}", a, b) for a, b in embedding.interaction_edges()]
+        return list(embedding.physical_qubits), pairs, embedding.is_dynamic
+    if isinstance(bundle_or_embedding, CircuitBundle):
+        bundle = bundle_or_embedding
+        if bundle.physical_layout is None:
+            return None
+        layout = bundle.physical_layout
+        pairs = [
+            (f"logical {i}-{j}", layout[i], layout[j]) for i, j in logical_two_qubit_pairs(bundle)
+        ]
+        return list(layout), pairs, "reset" in bundle.circuit.count_ops()
+    raise TypeError("Pass a CircuitBundle or a HoneycombEmbedding.")
+
+
+def _check_interaction_edges(
+    pairs: Sequence[tuple[str, int, int]],
+    coupling: set[PhysicalEdge],
+    broken: frozenset[PhysicalEdge],
+    name: str,
+) -> list[str]:
+    problems: list[str] = []
+    reported: set[PhysicalEdge] = set()
+    for label, p, q in pairs:
+        edge = (min(p, q), max(p, q))
+        if edge in reported:
+            continue
+        if edge not in coupling:
+            reported.add(edge)
+            problems.append(
+                f"Interaction {label} -> physical ({p}, {q}) is not a coupling edge of {name}."
+            )
+        elif edge in broken:
+            reported.add(edge)
+            problems.append(
+                f"Interaction {label} -> physical ({p}, {q}) uses a broken coupler of {name} "
+                f"(two-qubit error >= {MAX_COUPLER_ERROR} or flagged faulty); re-embed the patch."
+            )
+    return problems
+
+
+def _check_target_capabilities(
+    target: Any, used: Sequence[int], dynamic: bool, name: str
+) -> list[str]:
+    if target is None:
+        return []
+    problems: list[str] = []
+    names = set(getattr(target, "operation_names", ()) or ())
+    if "measure" not in names:
+        problems.append(f"{name} does not support measurement.")
+    else:
+        measurable = {qargs[0] for qargs in target["measure"] if qargs}
+        missing = sorted(q for q in used if q not in measurable)
+        if missing:
+            problems.append(f"Qubits {missing} cannot be measured on {name}.")
+    if dynamic and "reset" not in names:
+        problems.append(f"The circuit reuses ancillas (reset) but {name} has no reset.")
+    return problems
+
+
 def check_layout_on_backend(
     bundle_or_embedding: CircuitBundle | HoneycombEmbedding,
     backend: Any,
@@ -1356,62 +1446,22 @@ def check_layout_on_backend(
     num_qubits = getattr(backend, "num_qubits", None) or (
         1 + max((v for _, v in coupling), default=-1)
     )
-    problems: list[str] = []
+    extracted = _layout_targets(bundle_or_embedding)
+    if extracted is None:
+        return ["The bundle has no physical_layout; nothing to check."]
+    used, pairs, dynamic = extracted
 
-    if isinstance(bundle_or_embedding, HoneycombEmbedding):
-        embedding = bundle_or_embedding
-        used = list(embedding.physical_qubits)
-        pairs = [
-            (f"{a}-{b}", a, b) for a, b in embedding.interaction_edges()
-        ]
-        dynamic = embedding.is_dynamic
-    elif isinstance(bundle_or_embedding, CircuitBundle):
-        bundle = bundle_or_embedding
-        if bundle.physical_layout is None:
-            return ["The bundle has no physical_layout; nothing to check."]
-        layout = bundle.physical_layout
-        used = list(layout)
-        pairs = [
-            (f"logical {i}-{j}", layout[i], layout[j]) for i, j in logical_two_qubit_pairs(bundle)
-        ]
-        dynamic = "reset" in bundle.circuit.count_ops()
-    else:
-        raise TypeError("Pass a CircuitBundle or a HoneycombEmbedding.")
-
-    for qubit in used:
-        if not 0 <= qubit < int(num_qubits):
-            problems.append(f"Qubit {qubit} does not exist on {name} ({num_qubits} qubits).")
+    problems = [
+        f"Qubit {qubit} does not exist on {name} ({num_qubits} qubits)."
+        for qubit in used
+        if not 0 <= qubit < int(num_qubits)
+    ]
     flagged, broken = faulty_components(backend, max_readout_error=math.inf)
-    reported: set[tuple[int, int]] = set()
-    for label, p, q in pairs:
-        edge = (min(p, q), max(p, q))
-        if edge in reported:
-            continue
-        if edge not in coupling:
-            reported.add(edge)
-            problems.append(
-                f"Interaction {label} -> physical ({p}, {q}) is not a coupling edge of {name}."
-            )
-        elif edge in broken:
-            reported.add(edge)
-            problems.append(
-                f"Interaction {label} -> physical ({p}, {q}) uses a broken coupler of {name} "
-                f"(two-qubit error >= {MAX_COUPLER_ERROR} or flagged faulty); re-embed the patch."
-            )
+    problems.extend(_check_interaction_edges(pairs, coupling, broken, name))
     faulty_used = sorted(set(used) & set(flagged))
     if faulty_used:
         problems.append(f"Qubits {faulty_used} are flagged faulty on {name}; re-embed the patch.")
-    if target is not None:
-        names = set(getattr(target, "operation_names", ()) or ())
-        if "measure" not in names:
-            problems.append(f"{name} does not support measurement.")
-        else:
-            measurable = {qargs[0] for qargs in target["measure"] if qargs}
-            missing = sorted(q for q in used if q not in measurable)
-            if missing:
-                problems.append(f"Qubits {missing} cannot be measured on {name}.")
-        if dynamic and "reset" not in names:
-            problems.append(f"The circuit reuses ancillas (reset) but {name} has no reset.")
+    problems.extend(_check_target_capabilities(target, used, dynamic, name))
     return problems
 
 
