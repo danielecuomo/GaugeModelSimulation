@@ -81,6 +81,23 @@ class CircuitBundle:
     def interpretation(self) -> str:
         return self.protocol.interpretation
 
+    def measure(self, basis: str = "ancilla") -> QuantumCircuit:
+        """Return a measured copy of this bundle; see :func:`add_final_measurements`."""
+
+        return add_final_measurements(self, basis=basis)
+
+    def resources(self) -> dict:
+        """Resource summary of this bundle; see :func:`bundle_resource_row`."""
+
+        return bundle_resource_row(self)
+
+    def check_on(self, backend) -> list[str]:
+        """Reasons this bundle's layout cannot run SWAP-free on ``backend``."""
+
+        from ..heavy_hex import check_layout_on_backend
+
+        return check_layout_on_backend(self, backend)
+
 
 def _prepare_system_input(
     circuit: QuantumCircuit,

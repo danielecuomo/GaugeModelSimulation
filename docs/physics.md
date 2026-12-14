@@ -1,7 +1,7 @@
 # Physics of the one-step circuits
 
 This page derives the closed forms in `gauge_simulation.ancilla_resolved.planted`
-(the *planted model*), explains the heavy-hex circuits of `heavy_hex.py` and the
+(the *planted model*), explains the heavy-hex circuits of `heavy_hex/` and the
 input options, and records how both were validated. Term order, signs, angles
 and bit conventions are fixed in [conventions.md](conventions.md); running on
 devices is covered in [hardware.md](hardware.md).
@@ -293,7 +293,7 @@ control for the `measure_plus` pilot.
 
 ## 6. Readout-error mitigation
 
-`mitigation.py`. Every classical bit has an independent assignment error set by the
+`mitigation/`. Every classical bit has an independent assignment error set by the
 device qubit $q$ it was read from: $e^0_q=P(1|0)$ (IBM `prob_meas1_prep0`) and
 $e^1_q=P(0|1)$ (`prob_meas0_prep1`). For a sign $y=1-2\,\mathrm{bit}$,
 

@@ -10,7 +10,6 @@ from .aer import (
     sampled_counts,
     sampled_class_probabilities,
     sampled_conditioned_energies,
-    sampled_record_probabilities,
 )
 
 from .emulator import DeviceLikeEmulator
@@ -26,5 +25,4 @@ __all__ = [
     "sampled_counts",
     "sampled_class_probabilities",
     "sampled_conditioned_energies",
-    "sampled_record_probabilities",
 ]

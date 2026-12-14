@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .circuits import CircuitBundle, build_tfim_circuit
 from .config import ExecutionConfig, ExperimentConfig, OBSERVABLES
@@ -13,6 +13,9 @@ from .executors import BackendExecutor, ExecutionJob, create_executor
 from .measurements import conditioned_energy_from_counts
 from .models import TFIMSpec
 from .protocols import ITEProtocol
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,64 @@ class ExperimentResult:
             save_mpl=save_mpl,
         )
 
+    # Analysis in method form. Each method calls the module function named in its
+    # docstring with this result's bundle and counts; the functions stay public.
+
+    def counts(self, basis: str) -> dict[str, int]:
+        """Counts of one measured basis: ``"ancilla"``, ``"z"`` or ``"x"``."""
+        execution = self.executions.get(basis)
+        if execution is None:
+            raise KeyError(
+                f"this result has no {basis!r} execution; it has {sorted(self.executions)}"
+            )
+        return execution.counts
+
+    def decoded(self, basis: str = "ancilla") -> dict[str, object]:
+        """Branch and class tables of one basis; see :func:`decode_counts`."""
+        return decode_counts(self.bundle, self.counts(basis))
+
+    def joint_counts(self, basis: str) -> pd.DataFrame:
+        """Joint record and system counts of one basis; see :func:`joint_count_table`."""
+        from .measurements import joint_count_table
+
+        return joint_count_table(self.bundle, self.counts(basis), basis)
+
+    def conditioned_energy(self) -> dict[str, object]:
+        """Class-conditioned energies; see :func:`conditioned_energy_from_counts`."""
+        return conditioned_energy_from_counts(self.bundle, self.counts("z"), self.counts("x"))
+
+    def direct_energy(self) -> tuple[float, float]:
+        """Energy estimate from the Z and X counts; see :func:`direct_energy_from_counts`."""
+        from .measurements import direct_energy_from_counts
+
+        return direct_energy_from_counts(self.bundle, self.counts("z"), self.counts("x"))
+
+    def term_correlators(self) -> pd.DataFrame:
+        """Per-term correlators; see :func:`term_correlators_from_counts`."""
+        from .measurements import term_correlators_from_counts
+
+        return term_correlators_from_counts(self.bundle, self.counts("z"), self.counts("x"))
+
+    def cycle_fluxes(self, basis: str = "ancilla") -> pd.DataFrame:
+        """Cycle fluxes measured in one basis; see :func:`cycle_fluxes_from_counts`."""
+        from .measurements import cycle_fluxes_from_counts
+
+        return cycle_fluxes_from_counts(self.bundle, self.counts(basis), basis)
+
+    def planted_comparison(self) -> pd.DataFrame:
+        """Measured values against the planted predictions; see :func:`planted_comparison`."""
+        from .planted import planted_comparison
+
+        ancilla = self.executions.get("ancilla")
+        return planted_comparison(
+            self.bundle, self.counts("z"), self.counts("x"), ancilla.counts if ancilla else None
+        )
+
+    def _repr_html_(self) -> str:
+        from .display import experiment_result_html
+
+        return experiment_result_html(self)
+
 
 class GaugeITEExperiment:
     """Configure once, then run on Aer or a supported hardware executor."""
@@ -73,14 +134,35 @@ class GaugeITEExperiment:
         *,
         executor: BackendExecutor | None = None,
         execution: ExecutionConfig | None = None,
+        bundle: CircuitBundle | None = None,
     ) -> None:
         if executor is not None and execution is not None:
             raise ValueError("Pass either executor or execution, not both.")
+        if bundle is not None and (bundle.spec != spec or bundle.protocol != protocol):
+            raise ValueError("bundle must match spec and protocol.")
         self.spec = spec
         self.protocol = protocol
         self.execution_config = execution or ExecutionConfig()
         self.executor = executor or create_executor(self.execution_config)
-        self._bundle: CircuitBundle | None = None
+        self._bundle: CircuitBundle | None = bundle
+
+    @classmethod
+    def from_bundle(
+        cls,
+        bundle: CircuitBundle,
+        *,
+        executor: BackendExecutor | None = None,
+        execution: ExecutionConfig | None = None,
+    ) -> GaugeITEExperiment:
+        """Wrap an existing :class:`CircuitBundle` (generic or heavy-hex)."""
+
+        return cls(
+            bundle.spec,
+            bundle.protocol,
+            executor=executor,
+            execution=execution,
+            bundle=bundle,
+        )
 
     @property
     def bundle(self) -> CircuitBundle:
@@ -152,9 +234,22 @@ class GaugeITEExperiment:
     def with_protocol(self, **changes) -> "GaugeITEExperiment":
         """Create a related experiment without mutating this one."""
 
+        updated = replace(self.protocol, **changes)
+        if self._bundle is not None and self._bundle.kind == "heavy_hex":
+            from .heavy_hex import build_heavy_hex_bundle, embedding_from_bundle
+
+            rebuilt = build_heavy_hex_bundle(
+                embedding_from_bundle(self._bundle),
+                self.spec,
+                updated.beta,
+                input_strategy=updated.input_mode,
+                basis_bits=updated.basis_bits,
+                gate_order=(self._bundle.circuit.metadata or {}).get("gate_order", "pinned"),
+            )
+            return GaugeITEExperiment.from_bundle(rebuilt, executor=self.executor)
         return GaugeITEExperiment(
             self.spec,
-            replace(self.protocol, **changes),
+            updated,
             executor=self.executor,
         )
 

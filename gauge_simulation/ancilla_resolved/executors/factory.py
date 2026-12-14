@@ -92,4 +92,43 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
     raise AssertionError(f"Unhandled provider: {config.provider}")
 
 
-__all__ = ["create_executor"]
+def executor_class_for_provider(provider: str) -> type[BackendExecutor] | None:
+    """Return the built-in :class:`BackendExecutor` subclass for ``provider``, or ``None``."""
+
+    key = str(provider).strip().lower()
+    if key == "aer":
+        return AerExecutor
+    if key == "ibm":
+        from .ibm import IBMRuntimeExecutor
+
+        return IBMRuntimeExecutor
+    if key == "ionq":
+        from .ionq import IonQExecutor
+
+        return IonQExecutor
+    if key == "planted":
+        from ..planted import PlantedExecutor
+
+        return PlantedExecutor
+    if key == "quantinuum":
+        from .quantinuum import QuantinuumExecutor
+
+        return QuantinuumExecutor
+    return None
+
+
+def executor_for_manifest(
+    manifest,
+    *,
+    profile: str | None = None,
+    instance: str | None = None,
+) -> BackendExecutor:
+    """Build a submission-locked executor able to retrieve jobs from ``manifest``."""
+
+    cls = executor_class_for_provider(manifest.provider)
+    if cls is None:
+        raise ValueError(f"Results of provider {manifest.provider!r} cannot be retrieved by job id.")
+    return cls.from_manifest(manifest, profile=profile, instance=instance)
+
+
+__all__ = ["create_executor", "executor_class_for_provider", "executor_for_manifest"]

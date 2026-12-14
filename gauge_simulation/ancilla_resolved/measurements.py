@@ -169,8 +169,136 @@ def conditioned_energy_from_counts(
     }
 
 
+def _decoded_signs(
+    bundle: CircuitBundle,
+    counts: Mapping[str, int],
+    with_system: bool,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+    n_record = bundle.layout.num_record_bits
+    n_system = bundle.spec.num_system_qubits
+    total = n_record + (n_system if with_system else 0)
+    keys = [key for key, value in counts.items() if int(value) > 0]
+    if not keys:
+        raise ValueError("counts must contain at least one positive count.")
+    bits = np.array([displayed_bits_little_endian(key, total) for key in keys], dtype=np.int8)
+    weights = np.array([int(counts[key]) for key in keys], dtype=float)
+    signs = 1 - 2 * bits
+    record = signs[:, :n_record]
+    system = signs[:, n_record:] if with_system else None
+    return record, system, weights
+
+
+def _weighted_mean_and_stderr(values: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
+    total = weights.sum()
+    mean = float(np.sum(weights * values) / total)
+    variance = float(np.sum(weights * (values - mean) ** 2) / max(total - 1, 1))
+    return mean, sqrt(max(variance, 0.0) / total)
+
+
+def term_correlators_from_counts(
+    bundle: CircuitBundle,
+    z_counts: Mapping[str, int],
+    x_counts: Mapping[str, int],
+) -> pd.DataFrame:
+    """Measured record x readout correlators matching :func:`planted.per_term_predictions`.
+
+    Bond ``b``: :math:`\\langle s_bz_uz_v\\rangle` from the z-basis counts; field
+    ``v``: :math:`\\langle s_vx_v\\rangle` from the x-basis counts (measured signs
+    :math:`s_j`, not effective signs). Columns: ``term``, ``kind``, ``sites``,
+    ``basis``, ``shots``, ``measured``, ``stderr``.
+    """
+
+    z_record, z_system, z_weights = _decoded_signs(bundle, z_counts, True)
+    x_record, x_system, x_weights = _decoded_signs(bundle, x_counts, True)
+    rows = []
+    for term in bundle.spec.terms:
+        j = term.index
+        if term.kind == "ZZ":
+            u, v = term.sites
+            values = z_record[:, j] * z_system[:, u] * z_system[:, v]
+            weights, basis = z_weights, "z"
+        else:
+            (v,) = term.sites
+            values = x_record[:, j] * x_system[:, v]
+            weights, basis = x_weights, "x"
+        mean, stderr = _weighted_mean_and_stderr(values.astype(float), weights)
+        rows.append(
+            {
+                "term": j,
+                "kind": term.kind,
+                "sites": term.sites,
+                "basis": basis,
+                "shots": int(weights.sum()),
+                "measured": mean,
+                "stderr": stderr,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def cycle_fluxes_from_counts(
+    bundle: CircuitBundle,
+    counts: Mapping[str, int],
+    basis: str = "ancilla",
+) -> pd.DataFrame:
+    """Measured basis-cycle fluxes of the effective signs (any basis' counts).
+
+    Columns: ``cycle``, ``label``, ``shots``, ``measured``, ``stderr``.
+    """
+
+    record, _, weights = _decoded_signs(bundle, counts, basis.lower() in {"z", "x"})
+    spec = bundle.spec
+    effective = record[:, : spec.num_bond_terms] * np.asarray(spec.compiled_bond_signs)[None, :]
+    rows = []
+    for k, (label, cycle) in enumerate(zip(spec.lattice.cycle_labels, spec.lattice.cycle_basis)):
+        values = np.prod(effective[:, list(cycle)], axis=1).astype(float)
+        mean, stderr = _weighted_mean_and_stderr(values, weights)
+        rows.append(
+            {
+                "cycle": k,
+                "label": label,
+                "shots": int(weights.sum()),
+                "measured": mean,
+                "stderr": stderr,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def direct_energy_from_counts(
+    bundle: CircuitBundle,
+    z_counts: Mapping[str, int],
+    x_counts: Mapping[str, int],
+) -> tuple[float, float]:
+    """Direct energy :math:`E_Z+E_X` and its standard error from paired runs.
+
+    Same estimator as ``direct_unconditioned_energy`` of
+    :func:`conditioned_energy_from_counts`.
+    """
+
+    spec = bundle.spec
+    n_bonds = spec.num_bond_terms
+    edges = np.asarray(spec.lattice.edges, dtype=np.int64).reshape(-1, 2)
+    u, v = edges[:, 0], edges[:, 1]
+    gamma = np.asarray(spec.gamma)
+    eta = np.asarray(spec.eta)
+    compiled = np.asarray(spec.compiled_bond_signs)
+    z_record, z_system, z_weights = _decoded_signs(bundle, z_counts, True)
+    x_record, x_system, x_weights = _decoded_signs(bundle, x_counts, True)
+    z_values = np.sum(
+        gamma * compiled * z_record[:, :n_bonds] * z_system[:, u] * z_system[:, v], axis=1
+    )
+    x_values = np.sum(eta * x_record[:, n_bonds:] * x_system, axis=1)
+    z_mean, z_err = _weighted_mean_and_stderr(z_values.astype(float), z_weights)
+    x_mean, x_err = _weighted_mean_and_stderr(x_values.astype(float), x_weights)
+    return z_mean + x_mean, sqrt(z_err**2 + x_err**2)
+
+
 __all__ = [
     "conditioned_energy_from_counts",
+    "cycle_fluxes_from_counts",
+    "direct_energy_from_counts",
     "displayed_bits_little_endian",
     "joint_count_table",
+    "term_correlators_from_counts",
 ]

@@ -2,65 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
 import pandas as pd
 
-from .config import ExecutionConfig
-from .experiments import ExperimentResult, GaugeITEExperiment
 from .models import TFIMSpec
 from .operational import operational_class_energy_sweep
-from .protocols import ARCHITECTURES, ITEProtocol
 from .thermodynamics import (
     class_prior_from_random_bonds,
     exact_class_thermodynamics,
     quadrature_convergence_report,
     quenched_free_energy_summary,
 )
-
-
-@dataclass(frozen=True)
-class BetaSweepStudy:
-    """Run one observable over a caller-selected beta grid."""
-
-    spec: TFIMSpec
-    protocol: ITEProtocol
-    beta_values: Sequence[float]
-    execution: ExecutionConfig = ExecutionConfig()
-    observable: str = "class_probabilities"
-
-    def run(self) -> list[ExperimentResult]:
-        return [
-            GaugeITEExperiment(
-                self.spec,
-                replace(self.protocol, beta=float(beta)),
-                execution=self.execution,
-            ).run(self.observable)
-            for beta in self.beta_values
-        ]
-
-
-@dataclass(frozen=True)
-class ArchitectureComparisonStudy:
-    """Run the same physical input through selected circuit architectures."""
-
-    spec: TFIMSpec
-    protocol: ITEProtocol
-    execution: ExecutionConfig = ExecutionConfig()
-    architectures: Sequence[str] = tuple(sorted(ARCHITECTURES))
-    observable: str = "class_probabilities"
-
-    def run(self) -> dict[str, ExperimentResult]:
-        return {
-            architecture: GaugeITEExperiment(
-                self.spec,
-                replace(self.protocol, architecture=architecture),
-                execution=self.execution,
-            ).run(self.observable)
-            for architecture in self.architectures
-        }
 
 
 @dataclass(frozen=True)
@@ -103,7 +58,5 @@ class QuenchedFreeEnergyStudy:
 
 
 __all__ = [
-    "ArchitectureComparisonStudy",
-    "BetaSweepStudy",
     "QuenchedFreeEnergyStudy",
 ]

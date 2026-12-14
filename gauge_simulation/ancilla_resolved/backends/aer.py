@@ -177,28 +177,6 @@ def sampled_counts(
     return {str(key): int(value) for key, value in counts.items()}
 
 
-def sampled_record_probabilities(
-    bundle: CircuitBundle,
-    shots: int = 4096,
-    seed: int = 2026,
-    backend=None,
-) -> dict:
-    """Decode finite-shot records using the canonical public table format."""
-
-    counts = sampled_counts(
-        bundle,
-        basis="ancilla",
-        shots=shots,
-        seed=seed,
-        backend=backend,
-    )
-    # Local import avoids a module-level cycle: the user-facing execution
-    # module depends on the circuit package but not on this backend module.
-    from ..execution import decode_counts
-
-    return decode_counts(bundle, counts)
-
-
 def _record_bits_from_index(index: int, num_bits: int) -> tuple[int, ...]:
     return tuple((index >> bit) & 1 for bit in range(num_bits))
 
