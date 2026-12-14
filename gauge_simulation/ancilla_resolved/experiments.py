@@ -93,19 +93,19 @@ class ExperimentResult:
 
     def direct_energy(self) -> tuple[float, float]:
         """Energy estimate from the Z and X counts; see :func:`direct_energy_from_counts`."""
-        from .planted import direct_energy_from_counts
+        from .measurements import direct_energy_from_counts
 
         return direct_energy_from_counts(self.bundle, self.counts("z"), self.counts("x"))
 
     def term_correlators(self) -> pd.DataFrame:
         """Per-term correlators; see :func:`term_correlators_from_counts`."""
-        from .planted import term_correlators_from_counts
+        from .measurements import term_correlators_from_counts
 
         return term_correlators_from_counts(self.bundle, self.counts("z"), self.counts("x"))
 
     def cycle_fluxes(self, basis: str = "ancilla") -> pd.DataFrame:
         """Cycle fluxes measured in one basis; see :func:`cycle_fluxes_from_counts`."""
-        from .planted import cycle_fluxes_from_counts
+        from .measurements import cycle_fluxes_from_counts
 
         return cycle_fluxes_from_counts(self.bundle, self.counts(basis), basis)
 
