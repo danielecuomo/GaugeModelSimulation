@@ -192,3 +192,22 @@ the main workflows:
 
 `notebooks/tutorials/` builds up the hardware workflow step by step, from the
 one-step instrument to a rehearsal of the hardware pilot.
+
+## Package architecture
+
+`gauge_simulation.ancilla_resolved` keeps pure numerical physics as plain
+functions and uses objects only where state, lifecycle or provider polymorphism
+clarify the workflow:
+
+| Layer | Modules / subpackages | Role |
+|---|---|---|
+| Models & lattices | `topology.py`, `models.py`, `protocols.py` | `RectangularLattice`, `GraphLattice`, `TFIMSpec`, `ITEProtocol` |
+| Circuits | `circuits/` (`primitive.py`, `tfim.py`), `heavy_hex/` (`target.py`, `embedding.py`, `circuit.py`, `layout.py`) | Generic TFIM circuits and SWAP-free IBM heavy-hex embeddings (`HoneycombEmbedding`, `CircuitBundle`) |
+| Execution | `executors/` (`base.py`, `aer.py`, `ibm/`, `ionq.py`, `quantinuum.py`, `factory.py`), `backends/` | Polymorphic `BackendExecutor` interface with offline dry runs, submission locks and local device-like emulation |
+| Run lifecycle | `runs/` (`manifest.py`, `lifecycle.py`, `analysis.py`, `batch.py`) | Provider-agnostic reproducible run directories (`Run`, `RunManifest`) and experiment-file runner |
+| Physics & mitigation | `branches.py`, `measurements.py`, `planted.py`, `mitigation/` (`models.py`, `correlations.py`, `mitigator.py`), `thermodynamics.py`, `operational.py` | Count decoding, correlator/flux/energy estimators, exact planted reference, readout mitigation and ED thermodynamics |
+| Facades & UI | `experiments.py`, `workflows.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
+
+All subpackages (`circuits/`, `heavy_hex/`, `executors/ibm/`, `mitigation/`,
+`runs/`) re-export their public symbols from `__init__.py`, and optional
+provider SDKs (`qiskit-ibm-runtime`, `qiskit-ionq`) are loaded lazily.
