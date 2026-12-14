@@ -1,11 +1,11 @@
-"""Static checks of the executed notebooks (notebooks/ancilla_resolved, notebooks/tutorials).
+"""Static checks of the executed notebooks (notebooks/ancilla_resolved, notebooks/tutorials, notebooks/paper).
 
 The notebooks are stored with their outputs; these tests do not run them
 (``scripts/execute_notebooks.py`` does, in minutes). They check that every
 notebook is valid, was executed top to bottom in one kernel (execution counts
 1, 2, 3, ... in cell order), finished without errors, contains no local paths
-in its outputs and compiles as plain Python; that both series are numbered
-without gaps; and that every tutorial is listed in the tutorials README.
+in its outputs and compiles as plain Python; that the numbered series have no
+gaps; and that every tutorial and paper notebook is listed in its README.
 """
 
 from __future__ import annotations
@@ -20,7 +20,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 RECIPES = ROOT / "notebooks" / "ancilla_resolved"
 TUTORIALS = ROOT / "notebooks" / "tutorials"
-NOTEBOOKS = sorted(RECIPES.glob("*.ipynb")) + sorted(TUTORIALS.glob("*.ipynb"))
+PAPER = ROOT / "notebooks" / "paper"
+NOTEBOOKS = (
+    sorted(RECIPES.glob("*.ipynb"))
+    + sorted(TUTORIALS.glob("*.ipynb"))
+    + sorted(PAPER.glob("*.ipynb"))
+)
 #: Output text that would leak this machine's layout or a failed run into the repository.
 FORBIDDEN_OUTPUT = re.compile(r"/home/|/tmp/|/root/|/Users/|Traceback \(most recent call last\)")
 #: A literal value (16+ characters, not a "..." placeholder) given to a credential-like name.
@@ -55,6 +60,15 @@ def test_the_series_are_complete_and_indexed() -> None:
     readme = (TUTORIALS / "README.md").read_text(encoding="utf-8")
     for name in tutorials:
         assert f"]({name})" in readme, f"{name} is not linked from notebooks/tutorials/README.md"
+    paper_notebooks = [path.name for path in sorted(PAPER.glob("*.ipynb"))]
+    assert paper_notebooks == [
+        "paper_reproduction.ipynb",
+        "quickstart.ipynb",
+        "teaching_walkthrough.ipynb",
+    ], paper_notebooks
+    paper_readme = (PAPER / "README.md").read_text(encoding="utf-8")
+    for name in paper_notebooks:
+        assert f"]({name})" in paper_readme, f"{name} is not linked from notebooks/paper/README.md"
 
 
 @pytest.mark.parametrize("path", NOTEBOOKS, ids=_ids(NOTEBOOKS))
@@ -95,7 +109,7 @@ QUICK = sorted(RECIPES.glob("*.ipynb")) + [
         "04_heavy_hex_plan_on_fake_fez.ipynb",
         "07_experiment_files_and_preflight.ipynb",
     )
-]
+] + [PAPER / "quickstart.ipynb"]
 
 
 @pytest.mark.slow
