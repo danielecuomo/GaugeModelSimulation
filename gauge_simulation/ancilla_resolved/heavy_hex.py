@@ -707,6 +707,138 @@ def _embedding_for_spins(
     )
 
 
+def _validate_embed_arguments(num_spins: int, objective: str) -> int:
+    if objective not in OBJECTIVES:
+        raise ValueError(f"objective must be one of {list(OBJECTIVES)}, received {objective!r}.")
+    if int(num_spins) != num_spins or num_spins < 1:
+        raise ValueError("num_spins must be a positive integer.")
+    return int(num_spins)
+
+
+def _resolve_graph_inputs(
+    edges: Any,
+    exclude: Iterable[int],
+    faulty_couplers: Iterable[tuple[int, int]] | None,
+    backend_name: str | None,
+) -> tuple[list[PhysicalEdge], set[int], Iterable[tuple[int, int]], str | None]:
+    """Read coupling edges, exclusions, faulty couplers and backend name."""
+
+    is_backend = _looks_like_backend(edges) and not isinstance(edges, (list, tuple))
+    if is_backend and backend_name is None:
+        backend_name = _backend_name(edges)
+    coupling = coupling_edges_from_backend(edges)
+    excluded = {int(q) for q in exclude}
+    if faulty_couplers is None:
+        faulty_couplers = ()
+        if is_backend:
+            faulty_qubits, faulty_couplers = faulty_components(edges)
+            excluded |= set(faulty_qubits)
+    return coupling, excluded, faulty_couplers, backend_name
+
+
+def _qubit_costs(
+    coupling: Sequence[PhysicalEdge],
+    qubit_error: Mapping[int, float] | None,
+) -> dict[int, float]:
+    qubits = {q for edge in coupling for q in edge}
+    if not qubit_error:
+        return {q: 0.0 for q in qubits}
+    default = median(float(value) for value in qubit_error.values())
+    return {q: float(qubit_error.get(q, default)) for q in qubits}
+
+
+def _face_neighbours(faces: Sequence[tuple[int, ...]]) -> list[set[int]]:
+    """Adjacency list of faces that share at least one spin-graph edge."""
+
+    face_edges = [_cycle_edges(face) for face in faces]
+    neighbours: list[set[int]] = [set() for _ in faces]
+    for i in range(len(faces)):
+        for j in range(i + 1, len(faces)):
+            if face_edges[i] & face_edges[j]:
+                neighbours[i].add(j)
+                neighbours[j].add(i)
+    return neighbours
+
+
+def _enqueue_cluster_extensions(
+    cluster: frozenset[int],
+    vertices: frozenset[int],
+    face_sets: Sequence[frozenset[int]],
+    neighbours: Sequence[set[int]],
+    num_spins: int,
+    max_clusters: int,
+    visited: set[frozenset[int]],
+    queue: deque[tuple[frozenset[int], frozenset[int]]],
+) -> bool:
+    """Queue single-face extensions of ``cluster``; return True if ``max_clusters`` is hit."""
+
+    truncated = False
+    for i in sorted(cluster):
+        for j in sorted(neighbours[i]):
+            if j in cluster:
+                continue
+            grown = cluster | {j}
+            if grown in visited:
+                continue
+            if len(visited) >= max_clusters:
+                truncated = True
+                break
+            visited.add(grown)
+            union = vertices | face_sets[j]
+            if len(union) <= num_spins:
+                queue.append((grown, union))
+    return truncated
+
+
+def _face_cluster_seeds(
+    faces: Sequence[tuple[int, ...]],
+    num_spins: int,
+    max_clusters: int,
+) -> tuple[set[frozenset[int]], bool]:
+    """Spin sets of all edge-connected face clusters with at most ``num_spins`` spins."""
+
+    face_sets = [frozenset(face) for face in faces]
+    neighbours = _face_neighbours(faces)
+    seeds: set[frozenset[int]] = set()
+    visited: set[frozenset[int]] = set()
+    queue: deque[tuple[frozenset[int], frozenset[int]]] = deque()
+    for i, vertices in enumerate(face_sets):
+        if len(vertices) <= num_spins:
+            key = frozenset((i,))
+            visited.add(key)
+            queue.append((key, vertices))
+    truncated = False
+    while queue:
+        cluster, vertices = queue.popleft()
+        seeds.add(vertices)
+        if _enqueue_cluster_extensions(
+            cluster, vertices, face_sets, neighbours, num_spins, max_clusters, visited, queue
+        ):
+            truncated = True
+    return seeds, truncated
+
+
+def _max_rank_finalists(
+    graph: _HeavyHexGraph,
+    seeds: Iterable[frozenset[int]],
+    num_spins: int,
+) -> set[frozenset[int]]:
+    """Grow each seed to ``num_spins`` spins and keep the patches of highest cycle rank."""
+
+    best_rank = -1
+    finalists: set[frozenset[int]] = set()
+    for seed in seeds:
+        chosen = graph.grow(seed, num_spins)
+        if chosen is None:
+            continue
+        rank = len(graph.induced_edges(chosen)) - num_spins + 1
+        if rank > best_rank:
+            best_rank, finalists = rank, {chosen}
+        elif rank == best_rank:
+            finalists.add(chosen)
+    return finalists
+
+
 def embed_honeycomb(
     edges: Any,
     num_spins: int,
@@ -758,71 +890,20 @@ def embed_honeycomb(
     against an integer program for 14 and 24 spins).
     """
 
-    if objective not in OBJECTIVES:
-        raise ValueError(f"objective must be one of {list(OBJECTIVES)}, received {objective!r}.")
-    if int(num_spins) != num_spins or num_spins < 1:
-        raise ValueError("num_spins must be a positive integer.")
-    num_spins = int(num_spins)
-    if _looks_like_backend(edges) and not isinstance(edges, (list, tuple)):
-        if backend_name is None:
-            backend_name = _backend_name(edges)
-    coupling = coupling_edges_from_backend(edges)
-    excluded = {int(q) for q in exclude}
-    if faulty_couplers is None:
-        faulty_couplers = ()
-        if _looks_like_backend(edges) and not isinstance(edges, (list, tuple)):
-            faulty_qubits, faulty_couplers = faulty_components(edges)
-            excluded |= set(faulty_qubits)
-    qubits = {q for edge in coupling for q in edge}
-    if qubit_error:
-        known = [float(value) for value in qubit_error.values()]
-        default = median(known)
-        cost = {q: float(qubit_error.get(q, default)) for q in qubits}
-    else:
-        cost = {q: 0.0 for q in qubits}
-
+    num_spins = _validate_embed_arguments(num_spins, objective)
+    coupling, excluded, faulty_couplers, backend_name = _resolve_graph_inputs(
+        edges, exclude, faulty_couplers, backend_name
+    )
+    cost = _qubit_costs(coupling, qubit_error)
     graph = _HeavyHexGraph(coupling, excluded, cost, faulty_couplers)
     if len(graph.spins) < num_spins:
         raise ValueError(
             f"Requested {num_spins} spins but the coupling graph has only "
             f"{len(graph.spins)} usable degree-3 qubits."
         )
-    faces = _faces(graph.spin_adjacency)
-    face_sets = [frozenset(face) for face in faces]
-    face_edges = [_cycle_edges(face) for face in faces]
-    neighbours: list[set[int]] = [set() for _ in faces]
-    for i in range(len(faces)):
-        for j in range(i + 1, len(faces)):
-            if face_edges[i] & face_edges[j]:
-                neighbours[i].add(j)
-                neighbours[j].add(i)
 
-    seeds: set[frozenset[int]] = set()
-    visited: set[frozenset[int]] = set()
-    queue: deque[tuple[frozenset[int], frozenset[int]]] = deque()
-    for i, vertices in enumerate(face_sets):
-        if len(vertices) <= num_spins:
-            key = frozenset((i,))
-            visited.add(key)
-            queue.append((key, vertices))
-    truncated = False
-    while queue:
-        cluster, vertices = queue.popleft()
-        seeds.add(vertices)
-        for i in sorted(cluster):
-            for j in sorted(neighbours[i]):
-                if j in cluster:
-                    continue
-                grown = cluster | {j}
-                if grown in visited:
-                    continue
-                if len(visited) >= max_clusters:
-                    truncated = True
-                    break
-                visited.add(grown)
-                union = vertices | face_sets[j]
-                if len(union) <= num_spins:
-                    queue.append((grown, union))
+    faces = _faces(graph.spin_adjacency)
+    seeds, truncated = _face_cluster_seeds(faces, num_spins, max_clusters)
     if truncated:
         warnings.warn(
             f"embed_honeycomb explored the maximum of {max_clusters} face clusters; "
@@ -833,17 +914,7 @@ def embed_honeycomb(
     if not seeds:
         seeds = {frozenset((q,)) for q in graph.spins}
 
-    best_rank = -1
-    finalists: set[frozenset[int]] = set()
-    for seed in seeds:
-        chosen = graph.grow(seed, num_spins)
-        if chosen is None:
-            continue
-        rank = len(graph.induced_edges(chosen)) - num_spins + 1
-        if rank > best_rank:
-            best_rank, finalists = rank, {chosen}
-        elif rank == best_rank:
-            finalists.add(chosen)
+    finalists = _max_rank_finalists(graph, seeds, num_spins)
     if not finalists:
         raise ValueError(
             f"No connected set of {num_spins} spins exists on this coupling graph "
@@ -909,6 +980,186 @@ def _bipartite_edge_colouring(pairs: Sequence[tuple[int, int]]) -> list[int]:
     return colours
 
 
+def _parse_basis_bits(
+    input_strategy: str,
+    basis_bits: Sequence[int] | None,
+    num_spins: int,
+) -> tuple[int, ...] | None:
+    if input_strategy != "basis":
+        if basis_bits is not None:
+            raise ValueError(
+                f"basis_bits are used only with input_strategy='basis', not {input_strategy!r}."
+            )
+        return None
+    if basis_bits is None:
+        raise ValueError("input_strategy='basis' needs basis_bits: one 0/1 value per spin.")
+    bits = tuple(int(bit) for bit in basis_bits)
+    if len(bits) != num_spins or any(bit not in (0, 1) for bit in bits):
+        raise ValueError(
+            f"basis_bits must hold {num_spins} values in {{0, 1}}; received {bits!r}."
+        )
+    return bits
+
+
+def _validate_bundle_inputs(
+    embedding: HoneycombEmbedding,
+    spec: TFIMSpec,
+    input_strategy: str,
+    basis_bits: Sequence[int] | None,
+    gate_order: str,
+) -> tuple[int, ...] | None:
+    """Validate bundle arguments and return normalised ``basis_bits`` (or None)."""
+
+    if input_strategy not in HEAVY_HEX_INPUT_STRATEGIES:
+        raise ValueError(
+            f"input_strategy must be one of {list(HEAVY_HEX_INPUT_STRATEGIES)}, "
+            f"received {input_strategy!r}."
+        )
+    if gate_order not in HEAVY_HEX_GATE_ORDERS:
+        raise ValueError(
+            f"gate_order must be one of {list(HEAVY_HEX_GATE_ORDERS)}, received {gate_order!r}."
+        )
+    bits = _parse_basis_bits(input_strategy, basis_bits, embedding.num_spins)
+    lattice = spec.lattice
+    if lattice.num_vertices != embedding.num_spins or tuple(lattice.edges) != embedding.edges:
+        raise ValueError(
+            "spec.lattice must have the embedding's spins and edges in the same order; "
+            "build the spec with embedding.spec(...)."
+        )
+    return bits
+
+
+def _append_spin_input(
+    circuit: QuantumCircuit,
+    record: ClassicalRegister,
+    num_spins: int,
+    num_bonds: int,
+    input_strategy: str,
+    bits: tuple[int, ...] | None,
+) -> None:
+    """Prepare the spin register for ``measure_plus``, ``basis`` or ``zero``."""
+
+    if input_strategy == "measure_plus":
+        # Maximally mixed input: H + scratch measurement into the spin's field bit.
+        for spin in range(num_spins):
+            circuit.h(spin)
+        for spin in range(num_spins):
+            circuit.measure(spin, record[num_bonds + spin])
+    elif input_strategy == "basis" and bits is not None:
+        for spin, bit in enumerate(bits):
+            if bit:
+                circuit.x(spin)
+
+
+def _append_bond_preparations(
+    circuit: QuantumCircuit,
+    embedding: HoneycombEmbedding,
+    bond_logical: Sequence[int],
+    field_logical: Sequence[int],
+    angles: Sequence[float],
+    *,
+    pinned: bool,
+) -> None:
+    """Prepare bond ancillas (and, in compact order, free field ancillas)."""
+
+    num_bonds = embedding.num_bonds
+    for b, (u, v) in enumerate(embedding.edges):
+        if pinned:
+            circuit.barrier(bond_logical[b], u, v)
+        circuit.ry(2 * angles[b], bond_logical[b])
+    if not pinned:
+        for spin, bond in enumerate(embedding.field_reuse_bonds):
+            if bond is None:
+                circuit.ry(2 * angles[num_bonds + spin], field_logical[spin])
+
+
+def _append_bond_cz_layers(
+    circuit: QuantumCircuit,
+    embedding: HoneycombEmbedding,
+    bond_logical: Sequence[int],
+    *,
+    pinned: bool,
+) -> None:
+    """Append the bond CZ gates in proper edge-colouring order."""
+
+    half_edges = [
+        (bond_logical[b], site) for b, (u, v) in enumerate(embedding.edges) for site in (u, v)
+    ]
+    colours = _bipartite_edge_colouring(half_edges)
+    reused = {bond_logical[b] for b in embedding.field_reuse_bonds if b is not None}
+    # CZs colour by colour; with "pinned", the CZs of reused ancillas come first.
+    order = sorted(
+        range(len(half_edges)),
+        key=lambda i: (pinned and half_edges[i][0] not in reused, colours[i]),
+    )
+    for i in order:
+        circuit.cz(*half_edges[i])
+
+
+def _append_bond_measurements(
+    circuit: QuantumCircuit,
+    record: ClassicalRegister,
+    bond_logical: Sequence[int],
+) -> None:
+    for b, ancilla in enumerate(bond_logical):
+        circuit.h(ancilla)
+        circuit.measure(ancilla, record[b])
+
+
+def _append_field_terms(
+    circuit: QuantumCircuit,
+    record: ClassicalRegister,
+    embedding: HoneycombEmbedding,
+    field_logical: Sequence[int],
+    angles: Sequence[float],
+    *,
+    pinned: bool,
+) -> None:
+    """Append field terms after all incident bonds (reusing ancillas via reset where needed)."""
+
+    num_bonds = embedding.num_bonds
+    for spin, bond in enumerate(embedding.field_reuse_bonds):
+        ancilla = field_logical[spin]
+        if bond is not None:
+            circuit.reset(ancilla)
+        if pinned:
+            circuit.barrier(ancilla, spin)
+        if bond is not None or pinned:
+            circuit.ry(2 * angles[num_bonds + spin], ancilla)
+        circuit.cx(ancilla, spin)
+        circuit.h(ancilla)
+        circuit.measure(ancilla, record[num_bonds + spin])
+
+
+def _heavy_hex_metadata(
+    embedding: HoneycombEmbedding,
+    protocol: ITEProtocol,
+    layout: RegisterLayout,
+    record_qubits: Sequence[int],
+    bits: tuple[int, ...] | None,
+    gate_order: str,
+) -> dict[str, Any]:
+    return {
+        "ancilla_resolved": True,
+        "kind": "heavy_hex",
+        "architecture": protocol.architecture,
+        "interpretation": protocol.interpretation,
+        "angle_mapping": protocol.angle_mapping,
+        "steps": protocol.steps,
+        "beta": protocol.beta,
+        "input_mode": protocol.input_mode,
+        "basis_bits": None if bits is None else list(bits),
+        "gate_order": gate_order,
+        "system_qubits": list(layout.system_qubits),
+        "record_qubits_by_step": [list(record_qubits)],
+        "purification_qubits": [],
+        "physical_layout": list(embedding.physical_qubits),
+        "layout_backend": embedding.backend_name,
+        "two_qubit_gates": embedding.num_two_qubit_gates,
+        "heavy_hex_embedding": embedding.to_dict(),
+    }
+
+
 def build_heavy_hex_bundle(
     embedding: HoneycombEmbedding,
     spec: TFIMSpec,
@@ -938,35 +1189,8 @@ def build_heavy_hex_bundle(
     ``circuit.metadata["heavy_hex_embedding"]`` (see :func:`embedding_from_bundle`).
     """
 
-    if input_strategy not in HEAVY_HEX_INPUT_STRATEGIES:
-        raise ValueError(
-            f"input_strategy must be one of {list(HEAVY_HEX_INPUT_STRATEGIES)}, "
-            f"received {input_strategy!r}."
-        )
-    if gate_order not in HEAVY_HEX_GATE_ORDERS:
-        raise ValueError(
-            f"gate_order must be one of {list(HEAVY_HEX_GATE_ORDERS)}, received {gate_order!r}."
-        )
+    bits = _validate_bundle_inputs(embedding, spec, input_strategy, basis_bits, gate_order)
     pinned = gate_order == "pinned"
-    bits: tuple[int, ...] | None = None
-    if input_strategy == "basis":
-        if basis_bits is None:
-            raise ValueError("input_strategy='basis' needs basis_bits: one 0/1 value per spin.")
-        bits = tuple(int(bit) for bit in basis_bits)
-        if len(bits) != embedding.num_spins or any(bit not in (0, 1) for bit in bits):
-            raise ValueError(
-                f"basis_bits must hold {embedding.num_spins} values in {{0, 1}}; received {bits!r}."
-            )
-    elif basis_bits is not None:
-        raise ValueError(
-            f"basis_bits are used only with input_strategy='basis', not {input_strategy!r}."
-        )
-    lattice = spec.lattice
-    if lattice.num_vertices != embedding.num_spins or tuple(lattice.edges) != embedding.edges:
-        raise ValueError(
-            "spec.lattice must have the embedding's spins and edges in the same order; "
-            "build the spec with embedding.spec(...)."
-        )
     protocol = ITEProtocol(
         beta=float(beta),
         steps=1,
@@ -975,68 +1199,25 @@ def build_heavy_hex_bundle(
         input_mode=input_strategy,
         basis_bits=bits,
     )
-    n = embedding.num_spins
-    num_bonds = embedding.num_bonds
+    n, num_bonds = embedding.num_spins, embedding.num_bonds
     angles = [
         ite_angle(protocol.beta, 1, term.signed_coefficient, protocol.angle_mapping)
         for term in spec.terms
     ]
     field_logical = embedding.logical_field_qubits()
-    bond_logical = [n + b for b in range(num_bonds)]
+    bond_logical = tuple(range(n, n + num_bonds))
 
     record = ClassicalRegister(spec.num_terms, "record")
     circuit = QuantumCircuit(embedding.num_qubits)
     circuit.add_register(record)
 
-    if input_strategy == "measure_plus":
-        # Maximally mixed input: H + scratch measurement into the spin's field bit.
-        for spin in range(n):
-            circuit.h(spin)
-        for spin in range(n):
-            circuit.measure(spin, record[num_bonds + spin])
-    elif input_strategy == "basis":
-        for spin, bit in enumerate(bits):
-            if bit:
-                circuit.x(spin)
-
-    for b, (u, v) in enumerate(embedding.edges):
-        if pinned:
-            circuit.barrier(bond_logical[b], u, v)
-        circuit.ry(2 * angles[b], bond_logical[b])
-    if not pinned:
-        for spin, bond in enumerate(embedding.field_reuse_bonds):
-            if bond is None:
-                circuit.ry(2 * angles[num_bonds + spin], field_logical[spin])
-
-    half_edges = [
-        (bond_logical[b], site) for b, (u, v) in enumerate(embedding.edges) for site in (u, v)
-    ]
-    colours = _bipartite_edge_colouring(half_edges)
-    reused = {bond_logical[b] for b in embedding.field_reuse_bonds if b is not None}
-    # CZs colour by colour; with "pinned", the CZs of reused ancillas come first.
-    order = sorted(
-        range(len(half_edges)),
-        key=lambda i: (pinned and half_edges[i][0] not in reused, colours[i]),
+    _append_spin_input(circuit, record, n, num_bonds, input_strategy, bits)
+    _append_bond_preparations(
+        circuit, embedding, bond_logical, field_logical, angles, pinned=pinned
     )
-    for i in order:
-        circuit.cz(*half_edges[i])
-
-    for b in range(num_bonds):
-        circuit.h(bond_logical[b])
-        circuit.measure(bond_logical[b], record[b])
-
-    # Fields after every bond of their spin (all CZs precede them on each spin wire).
-    for spin, bond in enumerate(embedding.field_reuse_bonds):
-        ancilla = field_logical[spin]
-        if bond is not None:
-            circuit.reset(ancilla)
-        if pinned:
-            circuit.barrier(ancilla, spin)
-        if bond is not None or pinned:
-            circuit.ry(2 * angles[num_bonds + spin], ancilla)
-        circuit.cx(ancilla, spin)
-        circuit.h(ancilla)
-        circuit.measure(ancilla, record[num_bonds + spin])
+    _append_bond_cz_layers(circuit, embedding, bond_logical, pinned=pinned)
+    _append_bond_measurements(circuit, record, bond_logical)
+    _append_field_terms(circuit, record, embedding, field_logical, angles, pinned=pinned)
 
     record_qubits = (*bond_logical, *field_logical)
     layout = RegisterLayout(
@@ -1046,25 +1227,9 @@ def build_heavy_hex_bundle(
         num_record_bits=spec.num_terms,
         dynamic_record_register_name=record.name,
     )
-    circuit.metadata = {
-        "ancilla_resolved": True,
-        "kind": "heavy_hex",
-        "architecture": protocol.architecture,
-        "interpretation": protocol.interpretation,
-        "angle_mapping": protocol.angle_mapping,
-        "steps": protocol.steps,
-        "beta": protocol.beta,
-        "input_mode": protocol.input_mode,
-        "basis_bits": None if bits is None else list(bits),
-        "gate_order": gate_order,
-        "system_qubits": list(layout.system_qubits),
-        "record_qubits_by_step": [list(record_qubits)],
-        "purification_qubits": [],
-        "physical_layout": list(embedding.physical_qubits),
-        "layout_backend": embedding.backend_name,
-        "two_qubit_gates": embedding.num_two_qubit_gates,
-        "heavy_hex_embedding": embedding.to_dict(),
-    }
+    circuit.metadata = _heavy_hex_metadata(
+        embedding, protocol, layout, record_qubits, bits, gate_order
+    )
     return CircuitBundle(
         circuit=circuit,
         spec=spec,
