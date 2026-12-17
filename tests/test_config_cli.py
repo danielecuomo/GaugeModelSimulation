@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import FrozenInstanceError, dataclass
 import json
+import sys
 from unittest import mock
 
 import pandas as pd
@@ -311,3 +312,11 @@ def test_resource_summary_uses_the_executions_own_circuits(tmp_path) -> None:
         "physical_layout": [16, 3, 2, 23, 4],
         "layout_backend": "fake_fez",
     }
+
+
+def test_ibm_account_setup_names_the_package_to_install() -> None:
+    from gauge_simulation.ancilla_resolved.accounts import _runtime_service_class
+
+    with mock.patch.dict(sys.modules, {"qiskit_ibm_runtime": None}):
+        with pytest.raises(ImportError, match=r'pip install "qiskit-ibm-runtime>=0\.41"'):
+            _runtime_service_class()

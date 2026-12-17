@@ -11,7 +11,8 @@ def _runtime_service_class():
         from qiskit_ibm_runtime import QiskitRuntimeService
     except ImportError as exc:  # pragma: no cover - environment dependent
         raise ImportError(
-            "Install `gauge-ite[ibm]` before configuring an IBM account."
+            "Configuring an IBM account needs qiskit-ibm-runtime, a dependency of "
+            'gauge_simulation: pip install "qiskit-ibm-runtime>=0.41".'
         ) from exc
     return QiskitRuntimeService
 
