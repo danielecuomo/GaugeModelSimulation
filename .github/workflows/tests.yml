@@ -21,7 +21,7 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[test,ionq]" ruff
       - name: Lint (pyflakes rules)
-        run: ruff check gauge_simulation/ancilla_resolved tests scripts paper --select F
+        run: ruff check gauge_simulation/ancilla_resolved tests scripts --select F
       - name: Tests (fast suite; slow and hardware markers are excluded by default)
         run: python -m pytest -q
 
@@ -36,5 +36,5 @@ jobs:
           cache: pip
       - name: Install
         run: python -m pip install -e ".[test,ionq]"
-      - name: Slow tests (numerical checks, paper-2 tables, quick notebooks)
+      - name: Slow tests (numerical checks, Adisa & Cuomo 2026 tables, quick notebooks)
         run: python -m pytest -m slow -q

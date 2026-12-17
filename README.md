@@ -27,7 +27,7 @@ averages.  It has two integrated paths:
 The package allows you to obtain both the **approximate** ground–state energy
 (from the circuit-based imaginary–time method) and the **exact** ground–state
 energy (from diagonalization of the stored Hamiltonian operator). 
-See [`Notebook_Implementation_v1_1.ipynb`](notebooks/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
+See [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper_1_cuomo_2026_ite/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
 
 ```python
 from gauge_simulation import models
@@ -69,26 +69,23 @@ without a Fortran compiler. Use it on Python 3.12 only:
 | Path | Contents |
 |---|---|
 | `gauge_simulation/` | The package: the legacy TFIM/XY API and the `ancilla_resolved` extension |
-| `notebooks/*.ipynb` | The original TFIM/XY notebooks |
-| `notebooks/ancilla_resolved/` | Short notebooks, one per feature of the extension |
-| `notebooks/tutorials/` | Eight notebooks, from the one-step instrument to a rehearsal of the hardware pilot |
-| `notebooks/paper/` | Paper-2 quickstart, executed 47-cell teaching walkthrough, and reproduction notebook |
-| `paper/` | Fixed `paper_2x3.json` configuration and `reproduce.py` driver for paper 2 |
+| `notebooks/tutorials/` | `basics/` (one-feature API recipes `00–06`) and `hardware/` (eight-part hardware workflow `01–08`) |
+| `notebooks/paper_1_cuomo_2026_ite/` | Original legacy TFIM/XY notebooks (Cuomo & van Leeuwen, *Phys. Scr.* 2026) |
+| `notebooks/paper_2_adisa_2026_quenched/` | Quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` (Adisa & Cuomo, arXiv:2610.38707) |
 | `docs/` | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
-| `scripts/` | Notebook execution, the experiment runner, and the validation runs and studies quoted in `docs/` |
-| `experiments/` | Experiment files for `scripts/run_experiment.py` |
+| `scripts/` | Notebook execution, the experiment runner, validation studies, and `configs/` (JSON batch-run configs) |
 | `tests/` | The test suite: `python -m pytest` |
 
-The notebooks in `ancilla_resolved/`, `tutorials/`, and `paper/` are stored with their outputs, so they
+The notebooks in `tutorials/` and `paper_2_adisa_2026_quenched/` are stored with their outputs, so they
 can be read on GitHub without running anything.
 
-## Legacy notebooks
+## Legacy notebooks (Cuomo & van Leeuwen, 2026)
 
-The original notebooks remain in [`notebooks/`](notebooks), unchanged:
+The original notebooks live in [`notebooks/paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md), unchanged:
 
-- [`Notebook_Implementation_v1_1.ipynb`](notebooks/Notebook_Implementation_v1_1.ipynb)
+- [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper_1_cuomo_2026_ite/Notebook_Implementation_v1_1.ipynb)
   is the object-oriented TFIM/XY workflow;
-- [`Notebook_Theory_v1.ipynb`](notebooks/Notebook_Theory_v1.ipynb) documents
+- [`Notebook_Theory_v1.ipynb`](notebooks/paper_1_cuomo_2026_ite/Notebook_Theory_v1.ipynb) documents
   the theoretical foundations; and
 - the TFIM and XY notebooks retain the original model-specific derivations.
 
@@ -126,9 +123,9 @@ result = GaugeITEExperiment(spec, protocol, execution=execution).run(
 print(result.classes)
 ```
 
-The ancilla-resolved notebooks are in
-[`notebooks/ancilla_resolved/`](notebooks/ancilla_resolved), one per feature.  They begin with
-[`00_from_legacy_to_ancilla_resolved.ipynb`](notebooks/ancilla_resolved/00_from_legacy_to_ancilla_resolved.ipynb),
+The short feature notebooks are in
+[`notebooks/tutorials/basics/`](notebooks/tutorials/basics), one per feature.  They begin with
+[`00_from_legacy_to_ancilla_resolved.ipynb`](notebooks/tutorials/basics/00_from_legacy_to_ancilla_resolved.ipynb),
 which compares the two APIs, then cover energy estimation, circuit
 architectures, record classification, class thermodynamics, quenched
 reconstruction, and backend selection.
@@ -144,29 +141,31 @@ see [the extension guide](docs/ancilla_resolved.md).
 
 ## Tutorials
 
-[`notebooks/tutorials/`](notebooks/tutorials) holds eight notebooks stored **with their
+[`notebooks/tutorials/`](notebooks/tutorials/README.md) holds both
+[`basics/`](notebooks/tutorials/basics) (`00–06`) and
+[`hardware/`](notebooks/tutorials/hardware/README.md) (`01–08`), all stored **with their
 outputs**, each run top to bottom in one fresh kernel: the one-step instrument, a 2×2 lattice
 end to end, the planted reference model, the heavy-hex plan on FakeFez, the run lifecycle on a
 local noise simulator, the device-like emulator study, experiment files with preflight, and a
 rehearsal of the hardware pilot on a local noise model. Nothing in them contacts a QPU.
 `python scripts/execute_notebooks.py` re-executes them alongside the notebooks in
-`notebooks/ancilla_resolved/` and `notebooks/paper/` (needs the `notebook` extra).
+`notebooks/paper_2_adisa_2026_quenched/` (needs the `notebook` extra).
 
-## Paper-2 reproduction
+## Quenched-thermodynamics paper reproduction (Adisa & Cuomo, 2026)
 
 The numerical tables, plots, and walkthrough for *Quenched Thermodynamics from
-Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo) can be regenerated from
-this repository. The workflow is part of the package (`gauge-ite paper`,
-`reproduce_paper_results`); the notebooks, `paper/` and the docs below are in the
-repository only:
+Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo, [arXiv:2610.38707](https://arxiv.org/abs/2610.38707))
+can be regenerated from this repository. The workflow is part of the package
+(`gauge-ite paper`, `reproduce_paper_results`); the notebooks, config and docs
+below are in the repository only:
 
 ```bash
 gauge-ite paper --output artifacts/paper
-# or: python paper/reproduce.py --output artifacts/paper
+# or: python scripts/reproduce_paper.py --output artifacts/paper
 ```
 
-- **Notebooks:** [`notebooks/paper/`](notebooks/paper/README.md) — `quickstart.ipynb`,
-  `teaching_walkthrough.ipynb` (fully executed), and `paper_reproduction.ipynb`.
+- **Notebooks & config:** [`notebooks/paper_2_adisa_2026_quenched/`](notebooks/paper_2_adisa_2026_quenched/README.md) — `quickstart.ipynb`,
+  `teaching_walkthrough.ipynb` (fully executed), `paper_reproduction.ipynb`, and `configs/paper_2x3.json`.
 - **Docs:** [paper-to-code map](docs/paper_code_map.md), [concepts](docs/concepts.md),
   [circuit architectures](docs/circuit_architectures.md), [gauge classes](docs/gauge_classes.md),
   and [data dictionary](docs/data_dictionary.md).
@@ -174,7 +173,7 @@ gauge-ite paper --output artifacts/paper
 ## Hardware runs
 
 - Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation with same-job calibration), [hardware](docs/hardware.md) (providers, run directories, submission).
-- Notebooks: [`03_planted_reference_model.ipynb`](notebooks/tutorials/03_planted_reference_model.ipynb) (closed-form reference), [`04_heavy_hex_plan_on_fake_fez.ipynb`](notebooks/tutorials/04_heavy_hex_plan_on_fake_fez.ipynb) (SWAP-free heavy-hex plan; broken couplers are avoided) and [`08_pilot_rehearsal.ipynb`](notebooks/tutorials/08_pilot_rehearsal.ipynb) (the pilot end to end on a local FakeFez noise model).
+- Notebooks: [`03_planted_reference_model.ipynb`](notebooks/tutorials/hardware/03_planted_reference_model.ipynb) (closed-form reference), [`04_heavy_hex_plan_on_fake_fez.ipynb`](notebooks/tutorials/hardware/04_heavy_hex_plan_on_fake_fez.ipynb) (SWAP-free heavy-hex plan; broken couplers are avoided) and [`08_pilot_rehearsal.ipynb`](notebooks/tutorials/hardware/08_pilot_rehearsal.ipynb) (the pilot end to end on a local FakeFez noise model).
 - [`scripts/device_like_emulator.py`](scripts/device_like_emulator.py) runs a patch on `DeviceLikeEmulator` (asymmetric readout, idle relaxation scheduled as late or as soon as possible) and compares inputs, raw and readout-mitigated, for either heavy-hex gate order.
 - Executors submit nothing unless created with `submit=True`; credentials stay out of code (IBM: a saved Runtime profile; IonQ: `IONQ_API_KEY`).
 

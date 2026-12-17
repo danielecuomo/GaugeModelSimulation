@@ -180,7 +180,7 @@ are stored by Qiskit Runtime and are never placed in the source code.
 
 ## Notebooks
 
-The notebooks in `notebooks/ancilla_resolved/`, stored with their outputs, cover
+The notebooks in `notebooks/tutorials/basics/`, stored with their outputs, cover
 the main workflows:
 
 - basic energy and ground-state information;
@@ -190,12 +190,13 @@ the main workflows:
 - quenched free-energy reconstruction; and
 - simulator or hardware backend selection.
 
-`notebooks/tutorials/` builds up the hardware workflow step by step, from the
-one-step instrument to a rehearsal of the hardware pilot.
+`notebooks/tutorials/hardware/` builds up the hardware workflow step by step,
+from the one-step instrument to a rehearsal of the hardware pilot.
 
-`notebooks/paper/` contains the executed paper-2 quickstart, 47-cell teaching
-walkthrough, and reproduction notebook (matching `gauge-ite paper` and
-`paper/reproduce.py`). Additional reference pages live in `docs/`:
+`notebooks/paper_2_adisa_2026_quenched/` contains the executed quickstart, 47-cell teaching
+walkthrough, reproduction notebook, and `configs/paper_2x3.json` for Adisa &
+Cuomo (2026, arXiv:2610.38707), matching `gauge-ite paper` and
+`scripts/reproduce_paper.py`. Additional reference pages live in `docs/`:
 [concepts](concepts.md), [circuit architectures](circuit_architectures.md),
 [gauge classes](gauge_classes.md), [data dictionary](data_dictionary.md), and
 [paper-to-code map](paper_code_map.md).
@@ -213,7 +214,7 @@ clarify the workflow:
 | Execution | `executors/` (`base.py`, `aer.py`, `ibm/`, `ionq.py`, `quantinuum.py`, `factory.py`), `backends/` | Polymorphic `BackendExecutor` interface with offline dry runs, submission locks and local device-like emulation |
 | Run lifecycle | `runs/` (`manifest.py`, `lifecycle.py`, `analysis.py`, `batch.py`) | Provider-agnostic reproducible run directories (`Run`, `RunManifest`) and experiment-file runner |
 | Physics & mitigation | `branches.py`, `measurements.py`, `planted.py`, `mitigation/` (`models.py`, `correlations.py`, `mitigator.py`), `thermodynamics.py`, `operational.py` | Count decoding, correlator/flux/energy estimators, exact planted reference, readout mitigation and ED thermodynamics |
-| Facades, paper & UI | `experiments.py`, `workflows.py`, `paper.py`, `plotting.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, paper-2 table/figure reproduction (`reproduce_paper_results`, `gauge-ite paper`), Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
+| Facades, paper & UI | `experiments.py`, `workflows.py`, `paper.py`, `plotting.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, Adisa & Cuomo (2026) table/figure reproduction (`reproduce_paper_results`, `gauge-ite paper`), Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
 
 All subpackages (`circuits/`, `heavy_hex/`, `executors/ibm/`, `mitigation/`,
 `runs/`) re-export their public symbols from `__init__.py`, and optional

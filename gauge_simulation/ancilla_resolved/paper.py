@@ -1,4 +1,4 @@
-"""High-level studies used by the paper-2 manuscript and reproduction notebooks.
+"""High-level studies for Adisa & Cuomo (2026, arXiv:2610.38707).
 
 The public functions in this module deliberately return ordinary pandas
 tables.  This keeps the scientific steps visible and makes every result easy
@@ -290,7 +290,7 @@ def run_paper_analysis(
     shots: int = 4096,
     seed: int = 2026,
 ) -> dict:
-    """Run every numerical block used by the paper-2 reproduction workflow."""
+    """Run every numerical block used by the Adisa & Cuomo (2026) reproduction workflow."""
 
     operators = operator_certification_study(selected_beta)
     classes = class_study(beta_values, selected_beta, shots, seed)
@@ -305,7 +305,7 @@ def run_paper_analysis(
 
 
 def save_result_tables(results: dict, output_dir: str | Path) -> list[Path]:
-    """Save the 17 flat paper-2 result tables as CSV and return their paths."""
+    """Save the 17 flat result tables as CSV and return their paths."""
 
     output = Path(output_dir)
     output.mkdir(parents=True, exist_ok=True)

@@ -288,7 +288,7 @@ ASAP (0.942), and a single barrier after the bond measurements instead of the
 pins fixes bond 7 under ALAP but makes the spins wait longer (0.959,
 $\chi^2=38.7$). The pinned order is therefore the default. The comparison has
 to be repeated on the device:
-`experiments/pilot_heavy_hex_fez_static_control.json` is the static-input
+`scripts/configs/pilot_heavy_hex_fez_static_control.json` is the static-input
 control for the `measure_plus` pilot.
 
 ## 6. Readout-error mitigation
@@ -478,7 +478,7 @@ generic logical circuit and the heavy-hex circuit agree on the direct energy,
 the class probabilities and the class-resolved energies (largest $|z|=2.61$
 among 15 quantities, a class-resolved energy at $\beta=0.5$).
 
-**Noisy rehearsal.** `notebooks/tutorials/08_pilot_rehearsal.ipynb` runs the
+**Noisy rehearsal.** `notebooks/tutorials/hardware/08_pilot_rehearsal.ipynb` runs the
 same patches with the FakeFez noise model (stored execution: 2000 shots per
 basis, seeded, pinned gate order). The noise biases the energy towards zero. At
 $\beta=1$, 14 spins give $-10.73\pm0.09$ against $-11.908$, and

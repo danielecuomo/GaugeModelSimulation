@@ -13,10 +13,10 @@
 | Energy reconstruction | `gauge_simulation.ancilla_resolved.thermodynamics.reconstruction_table` | `energy_reconstruction` |
 
 Run `gauge-ite paper --output artifacts/paper` or
-`python paper/reproduce.py --output artifacts/paper` (default config:
-[`paper/configs/paper_2x3.json`](../paper/configs/paper_2x3.json)) to rebuild
-all 17 CSV tables and 6 principal figures (PNG + PDF) with the fixed default
-seed, or open
-[`notebooks/paper/paper_reproduction.ipynb`](../notebooks/paper/paper_reproduction.ipynb).
+`python scripts/reproduce_paper.py --output artifacts/paper` (default config:
+[`notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json`](../notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json))
+to rebuild all 17 CSV tables and 6 principal figures (PNG + PDF) with the fixed
+default seed, or open
+[`notebooks/paper_2_adisa_2026_quenched/paper_reproduction.ipynb`](../notebooks/paper_2_adisa_2026_quenched/paper_reproduction.ipynb).
 The manuscript source and its LaTeX build products are intentionally not part
 of this source-code repository.

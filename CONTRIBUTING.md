@@ -34,15 +34,15 @@ python -m pip install -e ".[dev,notebook]"
 
 ```bash
 # Lint (same scope as CI)
-ruff check gauge_simulation/ancilla_resolved tests scripts paper --select F
+ruff check gauge_simulation/ancilla_resolved tests scripts --select F
 
 # Fast test suite (runs in ~1 min; excludes slow and hardware markers by default)
 python -m pytest -q
 ```
 
 If you change numerical physics, heavy-hex circuits, readout mitigation, the
-paper-2 workflow, or notebooks, also run the slow suite (numerical sweeps,
-paper-2 table check, and quick notebook re-executions):
+Adisa & Cuomo (2026) workflow, or notebooks, also run the slow suite (numerical
+sweeps, paper table check, and quick notebook re-executions):
 
 ```bash
 python -m pytest -m slow -q
@@ -50,9 +50,9 @@ python -m pytest -m slow -q
 
 ## Notebooks
 
-Stored notebooks in `notebooks/ancilla_resolved/`, `notebooks/tutorials/`, and
-`notebooks/paper/` are kept **with their outputs** so they can be read on GitHub
-without executing them. After editing a notebook, re-execute it cleanly from top
+Stored notebooks in `notebooks/tutorials/basics/`,
+`notebooks/tutorials/hardware/`, and `notebooks/paper_2_adisa_2026_quenched/` are kept **with their
+outputs** so they can be read on GitHub without executing them. After editing a notebook, re-execute it cleanly from top
 to bottom in a fresh kernel:
 
 ```bash
@@ -71,9 +71,9 @@ Static checks in `tests/test_notebooks.py` enforce:
 ## Conventions & compatibility
 
 - **Legacy API:** keep `gauge_simulation.core`, `hamiltonian`, `models`,
-  `plotting`, and `legacy` working so the published notebooks in `notebooks/`
-  remain reproducible.
-- **Paper-2 API:** preserve the public helpers used by
+  `plotting`, and `legacy` working so the published notebooks in
+  `notebooks/paper_1_cuomo_2026_ite/` remain reproducible.
+- **Adisa & Cuomo (2026) API:** preserve the public helpers used by
   `gauge_simulation.ancilla_resolved.paper` and the `gauge-ite run --save`
   folder layout documented in [docs/data_dictionary.md](docs/data_dictionary.md).
 - **Optional providers:** keep `qiskit-ibm-runtime` and `qiskit-ionq` loaded
