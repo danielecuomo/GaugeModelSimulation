@@ -7,22 +7,31 @@
 [![Qiskit Ecosystem](https://qisk.it/e-0747c243)](https://qisk.it/e)
 
 
-This repository contains Jupyter Notebooks for
-simulating gauge-invariant models in imaginary time and computing thermal
-averages.  It has two integrated paths:
+This repository implements imaginary-time quantum simulation for
+gauge-invariant spin models and thermal-average estimation.
 
-- **Legacy TFIM/XY:** the original object-oriented API and published
-  notebooks.  These remain stable for reproducibility.
-- **Ancilla-resolved TFIM:** an explicit extension which retains every
-  ancilla record, classifies gauge fluxes, and reconstructs
-  class-conditioned thermodynamic quantities.
+### APIs at a glance
+
+| Path | Entry point | Use it for | Saved outputs | Start here |
+|---|---|---|---|---|
+| **Legacy TFIM/XY** *(Cuomo & van Leeuwen, 2026)* | `gauge_simulation.models` (also `gauge_simulation.legacy`) | Reproducing the original published notebooks and simulating the **XY** model | None (in-memory) | [`paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md) |
+| **Ancilla-resolved core** *(Adisa & Cuomo, 2026)* | `gauge_simulation.ancilla_resolved` (`TFIMSpec`, `ITEProtocol`, `GaugeITEExperiment`), `gauge-ite` | TFIM circuits with explicit ancilla records, gauge-flux classification, class thermodynamics, quenched reconstruction, and local Aer simulation | Optional flat folder via `gauge-ite run --save` ([schema](docs/data_dictionary.md)) | [Extension guide](docs/ancilla_resolved.md), [`tutorials/basics/`](notebooks/tutorials/basics) |
+| **Hardware & run workflow** *(extends `ancilla_resolved`)* | `heavy_hex`, `IBMRuntimeExecutor`, `IonQExecutor`, `runs` (`Run` / `create_run`), `scripts/run_experiment.py`, `gauge-ite heavy-hex` / `jobs` | SWAP-free IBM heavy-hex embeddings, IonQ execution, offline dry runs, readout mitigation, and resumable remote jobs | Structured `runs/<run_id>/` directory with manifest, calibration & job IDs ([schema](docs/hardware.md)) | [Hardware runbook](docs/hardware.md), [`tutorials/hardware/`](notebooks/tutorials/hardware/README.md) |
+
+The Adisa & Cuomo (2026) code and the current hardware workflow share the same
+`gauge_simulation.ancilla_resolved` package (no separate migration needed).
+Most `ancilla_resolved` workflow steps accept both module functions and compact
+[method-style](docs/hardware.md#method-style) calls (e.g. `Run.create`,
+`HoneycombEmbedding.from_backend`, `result.direct_energy()`).  For a
+side-by-side comparison with the legacy API, see
+[comparing with the legacy API](docs/ancilla_resolved.md#comparing-with-the-legacy-api).
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/f941d69b-26e8-4fc3-8688-a06b39ce46ed" width="350" alt="Description">
   <img src="https://github.com/user-attachments/assets/e4a8e1ce-cea8-42ba-a1a2-1c562cac03f4" width="350" alt="Description">
 </p>
 
-### Ground–State Evaluation
+### Ground–State Evaluation (legacy API)
 
 The package allows you to obtain both the **approximate** ground–state energy
 (from the circuit-based imaginary–time method) and the **exact** ground–state
@@ -69,7 +78,7 @@ without a Fortran compiler. Use it on Python 3.12 only:
 | Path | Contents |
 |---|---|
 | `gauge_simulation/` | The package: the legacy TFIM/XY API and the `ancilla_resolved` extension |
-| `notebooks/tutorials/` | `basics/` (one-feature API recipes `00–06`) and `hardware/` (eight-part hardware workflow `01–08`) |
+| `notebooks/tutorials/` | `basics/` (one-feature API recipes `01–06`) and `hardware/` (eight-part hardware workflow `01–08`) |
 | `notebooks/paper_1_cuomo_2026_ite/` | Original legacy TFIM/XY notebooks (Cuomo & van Leeuwen, *Phys. Scr.* 2026) |
 | `notebooks/paper_2_adisa_2026_quenched/` | Quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` (Adisa & Cuomo, arXiv:2610.38707) |
 | `docs/` | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
@@ -124,11 +133,11 @@ print(result.classes)
 ```
 
 The short feature notebooks are in
-[`notebooks/tutorials/basics/`](notebooks/tutorials/basics), one per feature.  They begin with
-[`00_from_legacy_to_ancilla_resolved.ipynb`](notebooks/tutorials/basics/00_from_legacy_to_ancilla_resolved.ipynb),
-which compares the two APIs, then cover energy estimation, circuit
-architectures, record classification, class thermodynamics, quenched
-reconstruction, and backend selection.
+[`notebooks/tutorials/basics/`](notebooks/tutorials/basics) (`01–06`), one per
+feature: energy estimation, circuit architectures, record classification, class
+thermodynamics, quenched reconstruction, and backend selection.  For a direct
+side-by-side comparison with the legacy API, see
+[comparing with the legacy API](docs/ancilla_resolved.md#comparing-with-the-legacy-api).
 
 The command-line entry point is also available after installation:
 
@@ -142,7 +151,7 @@ see [the extension guide](docs/ancilla_resolved.md).
 ## Tutorials
 
 [`notebooks/tutorials/`](notebooks/tutorials/README.md) holds both
-[`basics/`](notebooks/tutorials/basics) (`00–06`) and
+[`basics/`](notebooks/tutorials/basics) (`01–06`) and
 [`hardware/`](notebooks/tutorials/hardware/README.md) (`01–08`), all stored **with their
 outputs**, each run top to bottom in one fresh kernel: the one-step instrument, a 2×2 lattice
 end to end, the planted reference model, the heavy-hex plan on FakeFez, the run lifecycle on a
@@ -171,7 +180,7 @@ gauge-ite paper --output artifacts/paper
 
 ## Hardware runs
 
-- Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation with same-job calibration), [hardware](docs/hardware.md) (providers, run directories, submission).
+- Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation with same-job calibration), [hardware](docs/hardware.md) (providers, run directories, submission, [method style](docs/hardware.md#method-style)).
 - Notebooks: [`03_planted_reference_model.ipynb`](notebooks/tutorials/hardware/03_planted_reference_model.ipynb) (closed-form reference), [`04_heavy_hex_plan_on_fake_fez.ipynb`](notebooks/tutorials/hardware/04_heavy_hex_plan_on_fake_fez.ipynb) (SWAP-free heavy-hex plan; broken couplers are avoided) and [`08_pilot_rehearsal.ipynb`](notebooks/tutorials/hardware/08_pilot_rehearsal.ipynb) (the pilot end to end on a local FakeFez noise model).
 - [`scripts/device_like_emulator.py`](scripts/device_like_emulator.py) runs a patch on `DeviceLikeEmulator` (asymmetric readout, idle relaxation scheduled as late or as soon as possible) and compares inputs, raw and readout-mitigated, for either heavy-hex gate order.
 - Executors submit nothing unless created with `submit=True`; credentials stay out of code (IBM: a saved Runtime profile; IonQ: `IONQ_API_KEY`).

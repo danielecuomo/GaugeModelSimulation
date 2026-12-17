@@ -54,7 +54,7 @@ def _ids(paths: list[Path]) -> list[str]:
 
 def test_the_series_are_complete_and_indexed() -> None:
     recipes = [path.name for path in sorted(RECIPES.glob("*.ipynb"))]
-    assert [name[:3] for name in recipes] == [f"{index:02d}_" for index in range(0, 7)], recipes
+    assert [name[:3] for name in recipes] == [f"{index:02d}_" for index in range(1, 7)], recipes
     tutorials = [path.name for path in sorted(TUTORIALS.glob("*.ipynb"))]
     assert [name[:3] for name in tutorials] == [f"{index:02d}_" for index in range(1, 9)], tutorials
     readme = (TUTORIALS / "README.md").read_text(encoding="utf-8")
