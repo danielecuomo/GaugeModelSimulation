@@ -12,6 +12,7 @@ license = { file = "LICENSE" }
 authors = [
     { name = "Daniele Cuomo" },
     { name = "Ibukunoluwa Adisa" },
+    { name = "Guillermo Abad López" },
 ]
 dependencies = [
     "numpy>=1.26",
