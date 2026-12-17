@@ -32,6 +32,12 @@ notebook = ["nbformat>=5.10", "nbclient>=0.10", "ipykernel>=6.29", "jupyterlab>=
 test = ["pytest>=8", "nbformat>=5.10", "nbclient>=0.10", "ipykernel>=6.29"]
 dev = ["gauge_simulation[test,ionq]", "ruff>=0.6"]
 
+[project.urls]
+Homepage = "https://github.com/danielecuomo/GaugeModelSimulation"
+Repository = "https://github.com/danielecuomo/GaugeModelSimulation"
+Issues = "https://github.com/danielecuomo/GaugeModelSimulation/issues"
+Documentation = "https://github.com/danielecuomo/GaugeModelSimulation/blob/main/docs/README.md"
+
 [project.scripts]
 gauge-ite = "gauge_simulation.ancilla_resolved.cli:main"
 

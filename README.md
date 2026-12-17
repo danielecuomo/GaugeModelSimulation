@@ -2,7 +2,7 @@
 
 [![DOI](https://img.shields.io/badge/DOI-10.1088%2F1402--4896%2Fae4dce-blue)](https://doi.org/10.1088/1402-4896/ae4dce)
 [![Qiskit](https://img.shields.io/badge/Qiskit-Mentorship-6929C4)](https://github.com/qiskit-advocate/qamp-2025/issues/5)
-![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.11--3.14-3776AB?logo=python&logoColor=white)
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 [![Qiskit Ecosystem](https://qisk.it/e-0747c243)](https://qisk.it/e)
 
@@ -27,7 +27,7 @@ averages.  It has two integrated paths:
 The package allows you to obtain both the **approximate** ground–state energy
 (from the circuit-based imaginary–time method) and the **exact** ground–state
 energy (from diagonalization of the stored Hamiltonian operator). 
-Check `gauge_simulation_run.py` for other accessible quantities.
+See [`Notebook_Implementation_v1_1.ipynb`](notebooks/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
 
 ```python
 from gauge_simulation import models
@@ -177,3 +177,7 @@ gauge-ite paper --output artifacts/paper
 - Notebooks: [`03_planted_reference_model.ipynb`](notebooks/tutorials/03_planted_reference_model.ipynb) (closed-form reference), [`04_heavy_hex_plan_on_fake_fez.ipynb`](notebooks/tutorials/04_heavy_hex_plan_on_fake_fez.ipynb) (SWAP-free heavy-hex plan; broken couplers are avoided) and [`08_pilot_rehearsal.ipynb`](notebooks/tutorials/08_pilot_rehearsal.ipynb) (the pilot end to end on a local FakeFez noise model).
 - [`scripts/device_like_emulator.py`](scripts/device_like_emulator.py) runs a patch on `DeviceLikeEmulator` (asymmetric readout, idle relaxation scheduled as late or as soon as possible) and compares inputs, raw and readout-mitigated, for either heavy-hex gate order.
 - Executors submit nothing unless created with `submit=True`; credentials stay out of code (IBM: a saved Runtime profile; IonQ: `IONQ_API_KEY`).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, test and lint commands, notebook checks, and pull-request guidelines.
