@@ -31,7 +31,7 @@ from gauge_simulation.ancilla_resolved.plotting import (
 from gauge_simulation.ancilla_resolved.workflows import reproduce_paper_results
 
 ROOT = Path(__file__).resolve().parents[1]
-PAPER_CONFIG = ROOT / "paper" / "configs" / "paper_2x3.json"
+PAPER_CONFIG = ROOT / "notebooks" / "paper2" / "configs" / "paper_2x3.json"
 
 EXPECTED_TABLE_SHAPES = {
     "circuit_branch_probabilities.csv": (40960, 8),

@@ -180,7 +180,7 @@ are stored by Qiskit Runtime and are never placed in the source code.
 
 ## Notebooks
 
-The notebooks in `notebooks/ancilla_resolved/`, stored with their outputs, cover
+The notebooks in `notebooks/tutorials/basics/`, stored with their outputs, cover
 the main workflows:
 
 - basic energy and ground-state information;
@@ -190,12 +190,13 @@ the main workflows:
 - quenched free-energy reconstruction; and
 - simulator or hardware backend selection.
 
-`notebooks/tutorials/` builds up the hardware workflow step by step, from the
-one-step instrument to a rehearsal of the hardware pilot.
+`notebooks/tutorials/hardware/` builds up the hardware workflow step by step,
+from the one-step instrument to a rehearsal of the hardware pilot.
 
-`notebooks/paper/` contains the executed paper-2 quickstart, 47-cell teaching
-walkthrough, and reproduction notebook (matching `gauge-ite paper` and
-`paper/reproduce.py`). Additional reference pages live in `docs/`:
+`notebooks/paper2/` contains the executed paper-2 quickstart, 47-cell teaching
+walkthrough, reproduction notebook, and `configs/paper_2x3.json` (matching
+`gauge-ite paper` and `scripts/reproduce_paper.py`). Additional reference pages
+live in `docs/`:
 [concepts](concepts.md), [circuit architectures](circuit_architectures.md),
 [gauge classes](gauge_classes.md), [data dictionary](data_dictionary.md), and
 [paper-to-code map](paper_code_map.md).

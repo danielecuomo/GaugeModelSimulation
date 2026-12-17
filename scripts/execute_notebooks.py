@@ -8,8 +8,8 @@ device: the notebooks run offline (Aer, fake backends, the planted model).
 
 Examples::
 
-    python scripts/execute_notebooks.py           # notebooks/ancilla_resolved, notebooks/tutorials, notebooks/paper
-    python scripts/execute_notebooks.py notebooks/tutorials/03_planted_reference_model.ipynb
+    python scripts/execute_notebooks.py           # tutorials/basics, tutorials/hardware, paper2
+    python scripts/execute_notebooks.py notebooks/tutorials/hardware/03_planted_reference_model.ipynb
     python scripts/execute_notebooks.py --timeout 1800 notebooks/tutorials
 
 Requires ``nbformat``, ``nbclient`` and ``ipykernel`` (``pip install -e ".[notebook]"``).
@@ -25,9 +25,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TARGETS = (
-    ROOT / "notebooks" / "ancilla_resolved",
-    ROOT / "notebooks" / "tutorials",
-    ROOT / "notebooks" / "paper",
+    ROOT / "notebooks" / "tutorials" / "basics",
+    ROOT / "notebooks" / "tutorials" / "hardware",
+    ROOT / "notebooks" / "paper2",
 )
 
 
@@ -38,7 +38,9 @@ def notebook_paths(targets: Iterable[Path]) -> list[Path]:
     for target in targets:
         target = target.resolve()
         if target.is_dir():
-            paths.extend(sorted(target.glob("*.ipynb")))
+            paths.extend(
+                sorted(p for p in target.rglob("*.ipynb") if ".ipynb_checkpoints" not in p.parts)
+            )
         elif target.suffix == ".ipynb" and target.is_file():
             paths.append(target)
         else:
@@ -90,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         nargs="*",
         type=Path,
         default=list(DEFAULT_TARGETS),
-        help="Notebooks or folders (default: notebooks/ancilla_resolved, notebooks/tutorials, notebooks/paper).",
+        help="Notebooks or folders (default: tutorials/basics, tutorials/hardware, paper2).",
     )
     parser.add_argument("--timeout", type=int, default=1200, help="Seconds per cell (1200).")
     parser.add_argument("--kernel", default="python3", help="Jupyter kernel name (python3).")

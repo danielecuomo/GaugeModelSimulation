@@ -144,7 +144,7 @@ the planted model, Aer) until you pass `--submit`.
    manifest. On a fake backend `--submit` runs a local noisy simulation. That
    is slow beyond a few qubits (minutes for 18 qubits), and its results are
    fetched and analysed immediately. A faster rehearsal, used by
-   `notebooks/tutorials/08_pilot_rehearsal.ipynb`, passes
+   `notebooks/tutorials/hardware/08_pilot_rehearsal.ipynb`, passes
    `AerSimulator.from_backend(FakeFez(), method="matrix_product_state",
    chop_threshold=1e-30)` as the executor's `backend`: the same noise model at
    about 1 ms per shot plus 6 s per job.

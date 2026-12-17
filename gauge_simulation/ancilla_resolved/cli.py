@@ -892,7 +892,11 @@ def build_parser() -> argparse.ArgumentParser:
         "paper",
         help="Regenerate the paper-2 numerical tables and principal figures.",
     )
-    paper.add_argument("--config", type=Path, help="Optional JSON config (e.g. paper/configs/paper_2x3.json).")
+    paper.add_argument(
+        "--config",
+        type=Path,
+        help="Optional JSON config (e.g. notebooks/paper2/configs/paper_2x3.json).",
+    )
     paper.add_argument("--output", default="artifacts/paper")
     paper.add_argument(
         "--beta-values",
