@@ -231,11 +231,30 @@ class GaugeITEExperiment:
             warnings=self.interpretation_notes(observable),
         )
 
-    def with_protocol(self, **changes) -> "GaugeITEExperiment":
-        """Create a related experiment without mutating this one."""
+    def with_protocol(self, **changes: Any) -> "GaugeITEExperiment":
+        """Create a related experiment without mutating this one.
+
+        The new experiment shares this one's executor and execution settings. A
+        heavy-hex experiment is rebuilt with :func:`build_heavy_hex_bundle` on the
+        same embedding and gate order. That circuit is always one ``exact_kraus``
+        step with ``coherent_reuse``, so only ``beta``, ``input_mode`` and
+        ``basis_bits`` can change: a change to ``steps``, ``angle_mapping`` or
+        ``architecture`` raises ``ValueError``.
+        """
 
         updated = replace(self.protocol, **changes)
         if self._bundle is not None and self._bundle.kind == "heavy_hex":
+            fixed = [
+                name
+                for name in ("steps", "angle_mapping", "architecture")
+                if getattr(updated, name) != getattr(self.protocol, name)
+            ]
+            if fixed:
+                raise ValueError(
+                    "A heavy-hex circuit is one exact_kraus step with coherent_reuse; "
+                    "with_protocol can change only beta, input_mode and basis_bits, "
+                    f"not {', '.join(fixed)}."
+                )
             from .heavy_hex import build_heavy_hex_bundle, embedding_from_bundle
 
             rebuilt = build_heavy_hex_bundle(
@@ -246,12 +265,12 @@ class GaugeITEExperiment:
                 basis_bits=updated.basis_bits,
                 gate_order=(self._bundle.circuit.metadata or {}).get("gate_order", "pinned"),
             )
-            return GaugeITEExperiment.from_bundle(rebuilt, executor=self.executor)
-        return GaugeITEExperiment(
-            self.spec,
-            updated,
-            executor=self.executor,
-        )
+            derived = GaugeITEExperiment.from_bundle(rebuilt, executor=self.executor)
+        else:
+            derived = GaugeITEExperiment(self.spec, updated, executor=self.executor)
+        # The executor already carries these settings; keep the record of them too.
+        derived.execution_config = self.execution_config
+        return derived
 
 
 __all__ = ["ExperimentResult", "GaugeITEExperiment"]

@@ -9,6 +9,7 @@ from statistics import median
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 import warnings
 
+from .._compat import PatchPoints
 from ..models import TFIMSpec
 from ..topology import GraphLattice, complete_cycle_basis, edge_cycle_from_walk
 from .target import (
@@ -20,6 +21,9 @@ from .target import (
     qubit_error_scores,
 )
 
+# Replaceable as ``heavy_hex.faulty_components`` (the module before the refactor) or here.
+_patch_points = PatchPoints(__name__, faulty_components)
+
 if TYPE_CHECKING:
     from ..circuits import CircuitBundle
 
@@ -27,30 +31,27 @@ EMBEDDING_FORMAT = "heavy_hex_embedding/v1"
 OBJECTIVES = ("cycles",)
 
 
-def _validate_embedding_edges(
-    num_spins: int, edges: tuple[tuple[int, int], ...], bonds: tuple[int, ...]
-) -> None:
-    if num_spins == 0:
-        raise ValueError("An embedding needs at least one spin.")
-    if len(bonds) != len(edges):
-        raise ValueError("bond_ancillas must contain one qubit per edge.")
-    for u, v in edges:
-        if not 0 <= u < v < num_spins:
-            raise ValueError(f"Edge {(u, v)} must satisfy 0 <= u < v < {num_spins}.")
-    if len(set(edges)) != len(edges):
-        raise ValueError("edges must be distinct.")
-
-
-def _validate_embedding_qubits(
+def _validate_embedding(
     spins: tuple[int, ...],
     edges: tuple[tuple[int, int], ...],
     bonds: tuple[int, ...],
     fields: tuple[int | None, ...],
     reuse: tuple[int | None, ...],
 ) -> None:
+    """Raise ``ValueError`` for the first problem, sizes before contents."""
+
     n = len(spins)
+    if n == 0:
+        raise ValueError("An embedding needs at least one spin.")
+    if len(bonds) != len(edges):
+        raise ValueError("bond_ancillas must contain one qubit per edge.")
     if len(fields) != n or len(reuse) != n:
         raise ValueError("field_ancillas and field_reuse_bonds need one entry per spin.")
+    for u, v in edges:
+        if not 0 <= u < v < n:
+            raise ValueError(f"Edge {(u, v)} must satisfy 0 <= u < v < {n}.")
+    if len(set(edges)) != len(edges):
+        raise ValueError("edges must be distinct.")
     physical = [*spins, *bonds, *(q for q in fields if q is not None)]
     if len(set(physical)) != len(physical) or any(q < 0 for q in physical):
         raise ValueError("Spins, bond ancillas and field ancillas must be distinct qubits.")
@@ -94,8 +95,7 @@ class HoneycombEmbedding:
         fields = tuple(None if q is None else int(q) for q in self.field_ancillas)
         reuse = tuple(None if b is None else int(b) for b in self.field_reuse_bonds)
         cycles = tuple(tuple(int(index) for index in cycle) for cycle in self.cycles)
-        _validate_embedding_edges(len(spins), edges, bonds)
-        _validate_embedding_qubits(spins, edges, bonds, fields, reuse)
+        _validate_embedding(spins, edges, bonds, fields, reuse)
         object.__setattr__(self, "spin_qubits", spins)
         object.__setattr__(self, "edges", edges)
         object.__setattr__(self, "bond_ancillas", bonds)
@@ -569,7 +569,7 @@ def _resolve_graph_inputs(
     if faulty_couplers is None:
         faulty_couplers = ()
         if is_backend:
-            faulty_qubits, faulty_couplers = faulty_components(edges)
+            faulty_qubits, faulty_couplers = _patch_points("faulty_components")(edges)
             excluded |= set(faulty_qubits)
     return coupling, excluded, faulty_couplers, backend_name
 

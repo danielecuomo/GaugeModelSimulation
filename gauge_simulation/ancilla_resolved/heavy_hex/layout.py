@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Sequence
 
+from .._compat import PatchPoints
 from ..circuits import CircuitBundle
 from .circuit import logical_two_qubit_pairs
 from .embedding import HoneycombEmbedding
@@ -15,6 +16,9 @@ from .target import (
     coupling_edges_from_backend,
     faulty_components,
 )
+
+# Replaceable as ``heavy_hex.faulty_components`` (the module before the refactor) or here.
+_patch_points = PatchPoints(__name__, faulty_components)
 
 
 def _layout_targets(
@@ -115,7 +119,9 @@ def check_layout_on_backend(
         for qubit in used
         if not 0 <= qubit < int(num_qubits)
     ]
-    flagged, broken = faulty_components(backend, max_readout_error=math.inf)
+    flagged, broken = _patch_points("faulty_components")(
+        backend, max_readout_error=math.inf
+    )
     problems.extend(_check_interaction_edges(pairs, coupling, broken, name))
     faulty_used = sorted(set(used) & set(flagged))
     if faulty_used:

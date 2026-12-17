@@ -23,9 +23,14 @@ from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, runs
 from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
 from gauge_simulation.ancilla_resolved.executors import (
     AerExecutor,
+    BackendExecutor,
     ExecutionJob,
     IBMRuntimeExecutor,
     IonQExecutor,
+)
+from gauge_simulation.ancilla_resolved.executors.factory import (
+    executor_class_for_provider,
+    executor_for_manifest,
 )
 from gauge_simulation.ancilla_resolved.measurements import conditioned_energy_from_counts
 from gauge_simulation.ancilla_resolved.runs import (
@@ -39,6 +44,7 @@ from gauge_simulation.ancilla_resolved.runs import (
     load_run,
     rebuild_bundle,
     record_jobs,
+    refresh_status,
     submit_run,
 )
 
@@ -440,3 +446,119 @@ def test_analyse_run_adds_readout_mitigation_from_the_calibration(tmp_path) -> N
     assert analyse_run(load_run(run.path), bundle=bundle, readout=None, write=False)[
         "summary"
     ].get("readout_mitigation") is None
+
+
+# ------------------------------------------- executors of another provider, or without hooks
+def _pending_ibm_run(tmp_path):
+    """An IBM run on fake_fez whose two jobs are pending as if on a real QPU."""
+
+    executor = IBMRuntimeExecutor(backend="fake_fez", shots=4, optimization_level=1)
+    run = create_run(_basis_bundle(), executor, root=tmp_path, run_id="ibm", include_calibration=False)
+    run.manifest = replace(run.manifest, local_backend=False)
+    handles = {
+        basis: ExecutionJob(
+            provider="ibm",
+            backend="fake_fez",
+            raw_job=SimpleNamespace(job_id=lambda b=basis: f"job-{b}", status=lambda: "QUEUED"),
+            loader=lambda raw: raw,
+            metadata={"basis": basis, "shots": 4},
+        )
+        for basis in ("z", "x")
+    }
+    return record_jobs(run, handles)
+
+
+def test_fetch_and_refresh_refuse_an_executor_of_another_provider(tmp_path) -> None:
+    run = _pending_ibm_run(tmp_path)
+    message = (
+        "ValueError: Run 'ibm' holds 'ibm' jobs; the executor is for 'aer'. "
+        "Pass an executor for 'ibm', or none to build one from the manifest."
+    )
+    spy = SimpleNamespace(provider="aer", retrieve_job=mock.Mock(), fetch_job_record=mock.Mock())
+    assert refresh_status(load_run(run.path), executor=spy) == {"z": "QUEUED", "x": "QUEUED"}
+    assert fetch_results(load_run(run.path), executor=spy) == {}
+    spy.retrieve_job.assert_not_called()
+    spy.fetch_job_record.assert_not_called()
+    records = load_run(run.path).manifest.jobs
+    assert [(r.status, r.metadata["error"]) for r in records] == [("RETRIEVE_FAILED", message)] * 2
+
+    # AerExecutor has fetch_job_record (it raised "Provider 'ibm' has no job retrieval").
+    assert fetch_results(load_run(run.path), executor=AerExecutor(shots=4)) == {}
+    assert {r.metadata["error"] for r in load_run(run.path).manifest.jobs} == {message}
+
+    # An object without ``provider`` is decoded by the run's provider; the errors clear.
+    queue = {"job-z": _RuntimeJob("DONE", ["00000"] * 4), "job-x": _RuntimeJob("DONE", ["00000"] * 4)}
+    fetched = fetch_results(load_run(run.path), executor=SimpleNamespace(retrieve_job=queue.get))
+    assert set(fetched) == {"z", "x"}
+    records = load_run(run.path).manifest.jobs
+    assert all(r.status == "DONE" and "error" not in r.metadata for r in records)
+
+
+@pytest.mark.parametrize(
+    ("attributes", "local_backend", "provider_options"),
+    [
+        ({"provider": "aer"}, True, {}),
+        ({"provider": "planted"}, True, {}),
+        ({"provider": "ionq"}, False, {}),
+        ({"provider": "ionq", "remote": False, "noise_model": "aria-1"}, True, {"noise_model": "aria-1"}),
+        ({"provider": "ibm", "seed_transpiler": 7}, False, {"seed_transpiler": 7}),
+        ({"provider": "quantinuum", "noise_model": "aria-1"}, False, {}),
+        ({}, False, {}),
+    ],
+    ids=["aer", "planted", "ionq", "ionq-local", "ibm", "quantinuum", "no-provider"],
+)
+def test_executors_without_run_hooks_are_recorded_as_before_the_hooks(
+    tmp_path, attributes, local_backend, provider_options
+) -> None:
+    executor = SimpleNamespace(shots=8, **attributes)
+    run = create_run(_basis_bundle(), executor, bases=("z",), root=tmp_path, run_id="duck")
+    manifest = load_run(run.path).manifest
+    assert manifest.provider == attributes.get("provider", "unknown")
+    assert manifest.local_backend is local_backend
+    assert manifest.provider_options == provider_options
+    assert manifest.calibration is None
+
+
+def test_an_ibm_executor_without_hooks_records_the_plans_like_the_ibm_executor(tmp_path) -> None:
+    bundle = _basis_bundle()
+    executor = IBMRuntimeExecutor(
+        backend="fake_fez", shots=8, optimization_level=1, initial_layout=FEZ_NATIVE_LAYOUT
+    )
+    plans = {"z": executor.compile(bundle, "z")}
+    duck = SimpleNamespace(provider="ibm", shots=8)
+    ducked = create_run(bundle, duck, bases=("z",), plans=plans, root=tmp_path, run_id="duck")
+    real = create_run(bundle, executor, bases=("z",), plans=plans, root=tmp_path, run_id="real")
+    duck_manifest, real_manifest = load_run(ducked.path).manifest, load_run(real.path).manifest
+    assert duck_manifest.local_backend is real_manifest.local_backend is True
+    assert duck_manifest.calibration == real_manifest.calibration
+    assert duck_manifest.calibration["physical_qubits"] == sorted(FEZ_NATIVE_LAYOUT)
+
+
+def test_executor_class_for_provider_matches_the_recorded_name_exactly() -> None:
+    assert executor_class_for_provider("ibm") is IBMRuntimeExecutor
+    assert executor_class_for_provider("ionq") is IonQExecutor
+    for name in ("IBM", " ibm", "Aer", "unknown"):
+        assert executor_class_for_provider(name) is None
+    manifest = SimpleNamespace(provider="IBM", backend="ibm_fez", shots=4, account={})
+    with pytest.raises(ValueError, match="provider 'IBM' cannot be retrieved by job id"):
+        executor_for_manifest(manifest)
+
+
+def test_backend_executors_with_submit_plan_submit_saved_plans_as_compiled() -> None:
+    class PlanExecutor(BackendExecutor):
+        provider = "custom"
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        def submit(self, bundle, basis: str = "ancilla"):
+            self.calls.append(("submit", basis))
+
+        def submit_plan(self, bundle, plan):
+            self.calls.append(("submit_plan", plan.basis))
+
+    executor = PlanExecutor()
+    executor.submit_for_run(None, "z", SimpleNamespace(basis="z"))
+    executor.submit_for_run(None, "x", None)
+    executor.submit_for_run(None, "x", SimpleNamespace(basis="x", instances=()))
+    assert executor.calls == [("submit_plan", "z"), ("submit", "x"), ("submit", "x")]

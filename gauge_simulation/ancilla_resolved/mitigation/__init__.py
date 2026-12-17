@@ -39,6 +39,7 @@ from .correlations import (
     holm_adjusted,
 )
 from .mitigator import ReadoutMitigator, measured_qubits
+from .mitigator import ReadoutSource as ReadoutSource  # type alias, kept out of __all__
 from .models import (
     CALIBRATION_PREPARATIONS,
     SNAPSHOT_FIELDS,

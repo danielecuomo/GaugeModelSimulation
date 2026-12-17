@@ -97,9 +97,10 @@ def test_resource_table_and_elementary_identity() -> None:
 
 
 def test_operator_certification_and_input_state_report() -> None:
-    # Qiskit's PauliEvolutionGate.to_matrix passes CSR into scipy.sparse.linalg.expm.
+    # Qiskit's PauliEvolutionGate.to_matrix passes CSR into scipy.sparse.linalg.expm;
+    # the package silences that warning where it calls Qiskit, so none may escape.
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+        warnings.simplefilter("error", SparseEfficiencyWarning)
         study = operator_certification_study(beta=0.75)
 
     summary = study["summary"].set_index("label")
@@ -279,12 +280,57 @@ def test_cli_paper_parses_defaults_and_config(monkeypatch, tmp_path: Path, capsy
     }
 
 
+def test_cli_paper_config_keeps_defaults_and_rejects_unsupported_keys(
+    monkeypatch, tmp_path: Path, capsys
+) -> None:
+    import inspect
+
+    from gauge_simulation.ancilla_resolved import workflows
+
+    signature = inspect.signature(workflows.reproduce_paper_results)
+    assert cli._PAPER_DEFAULTS == {
+        key: signature.parameters[key].default for key in cli._PAPER_DEFAULTS
+    }
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        cli, "reproduce_paper_results", lambda output_dir, **settings: calls.append(settings)
+    )
+    partial = tmp_path / "partial.json"
+    partial.write_text(json.dumps({"shots": 128, "class_lattice": [2, 3]}), encoding="utf-8")
+    command = ["paper", "--config", str(partial), "--output", str(tmp_path / "out")]
+    assert cli.main([*command, "--seed", "7"]) == 0
+    assert calls[-1] == {
+        "beta_values": (0.0, 0.25, 0.5, 0.75, 1.0),
+        "selected_beta": 0.75,
+        "shots": 128,
+        "seed": 7,
+    }
+    capsys.readouterr()
+
+    for config, message in (
+        ({"shot": 10}, "unknown key(s) shot"),
+        ({"class_lattice": [3, 3]}, "class_lattice must be [2, 3]"),
+        ({"boundary": "periodic"}, 'boundary must be "open"'),
+        ({"beta_values": 0.5}, "invalid beta_values 0.5"),
+        ({"beta_values": "0.5"}, "invalid beta_values '0.5'"),
+        ({"beta_values": []}, "invalid beta_values []"),
+        ({"shots": "many"}, "invalid shots 'many'"),
+        ([0.5, 1.0], "must be a JSON object"),
+    ):
+        partial.write_text(json.dumps(config), encoding="utf-8")
+        with pytest.raises(SystemExit) as raised:
+            cli.main(command)
+        assert raised.value.code == 2
+        assert message in capsys.readouterr().err
+    assert len(calls) == 1
+
+
 @pytest.mark.slow
-def test_reproduce_paper_results_pins_all_17_tables_and_figures(tmp_path: Path) -> None:
+def test_reproduce_paper_results_writes_17_tables_and_pins_headline_values(tmp_path: Path) -> None:
     matplotlib.use("Agg", force=True)
     config = json.loads(PAPER_CONFIG.read_text(encoding="utf-8"))
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+        warnings.simplefilter("error", SparseEfficiencyWarning)  # gauge-ite paper prints none
         reproduce_paper_results(
             tmp_path,
             beta_values=config["beta_values"],

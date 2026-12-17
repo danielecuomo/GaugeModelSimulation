@@ -155,8 +155,10 @@ rehearsal of the hardware pilot on a local noise model. Nothing in them contacts
 ## Paper-2 reproduction
 
 The numerical tables, plots, and walkthrough for *Quenched Thermodynamics from
-Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo) are included directly
-in the package:
+Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo) can be regenerated from
+this repository. The workflow is part of the package (`gauge-ite paper`,
+`reproduce_paper_results`); the notebooks, `paper/` and the docs below are in the
+repository only:
 
 ```bash
 gauge-ite paper --output artifacts/paper

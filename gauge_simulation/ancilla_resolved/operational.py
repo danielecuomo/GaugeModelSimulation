@@ -5,11 +5,13 @@ from __future__ import annotations
 from itertools import product
 from math import sqrt
 from typing import Mapping, Sequence
+import warnings
 
 import numpy as np
 import pandas as pd
 from qiskit.quantum_info import Statevector
 from scipy.linalg import expm
+from scipy.sparse import SparseEfficiencyWarning
 
 from .branches import BranchRecord, record_from_bits, record_from_signs
 from .circuits import build_tfim_circuit
@@ -292,7 +294,10 @@ def extract_all_coherent_kraus(
             basis_bits=bits,
         )
         circuit = build_tfim_circuit(spec, protocol).circuit
-        state = np.asarray(Statevector.from_instruction(circuit).data)
+        with warnings.catch_warnings():
+            # Qiskit's PauliEvolutionGate.to_matrix passes CSR into scipy.sparse.linalg.expm.
+            warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+            state = np.asarray(Statevector.from_instruction(circuit).data)
         block = state.reshape((record_dimension, system_dimension))
         operators[:, :, input_index] = block
 

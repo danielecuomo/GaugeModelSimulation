@@ -272,11 +272,23 @@ def _aligned_table(headers: Sequence[str], rows: Sequence[Sequence[Any]]) -> str
     return "\n".join([head, sep, *body])
 
 
+def _dry_run_backend(report: Mapping[str, Any]) -> str:
+    """The requested backend, then the one the plans were compiled for if it differs."""
+
+    requested = str(report["backend"])
+    compiled = sorted(
+        {str(plan["backend"]) for plan in report["plans"].values() if plan.get("backend")}
+    )
+    if not compiled or compiled == [requested]:
+        return requested
+    return f"{requested} -> {', '.join(compiled)}"
+
+
 def format_dry_run_report(report: Mapping[str, Any]) -> str:
     """Human-readable summary of ``gauge-ite run --dry-run``."""
 
     lines = [
-        f"Dry run — {report['provider']} / {report['backend']} "
+        f"Dry run — {report['provider']} / {_dry_run_backend(report)} "
         f"({report['lattice']}, observable={report['observable']}, shots={report['shots']})",
     ]
     rows = []

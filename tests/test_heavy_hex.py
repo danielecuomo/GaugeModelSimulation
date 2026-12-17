@@ -800,3 +800,51 @@ def test_static_input_structure_and_validation() -> None:
         build_heavy_hex_bundle(embedding, spec, 1.0, "zero", basis_bits=bits)
     with pytest.raises(ValueError, match="6 values"):
         build_heavy_hex_bundle(embedding, spec, 1.0, "basis", basis_bits=(1, 0))
+
+
+_TWO_SPINS = {
+    "spin_qubits": (0, 1),
+    "edges": ((0, 1),),
+    "bond_ancillas": (5,),
+    "field_ancillas": (6, None),
+    "field_reuse_bonds": (None, 0),
+    "cycles": (),
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"spin_qubits": (), "edges": ((1, 0),)}, "An embedding needs at least one spin."),
+        ({"bond_ancillas": (), "edges": ((1, 0),)}, "bond_ancillas must contain one qubit per edge."),
+        (
+            {"edges": ((1, 0),), "field_ancillas": (6,)},
+            "field_ancillas and field_reuse_bonds need one entry per spin.",
+        ),
+        ({"edges": ((1, 0),), "bond_ancillas": (1,)}, "Edge (1, 0) must satisfy 0 <= u < v < 2."),
+        (
+            {"edges": ((0, 1), (0, 1)), "bond_ancillas": (5, 1)},
+            "edges must be distinct.",
+        ),
+        (
+            {"bond_ancillas": (1,), "field_ancillas": (6, 6)},
+            "Spins, bond ancillas and field ancillas must be distinct qubits.",
+        ),
+        (
+            {"field_ancillas": (6, 7), "field_reuse_bonds": (None, 3)},
+            "Spin 1 needs exactly one of a field ancilla or a reused bond.",
+        ),
+        (
+            {"field_reuse_bonds": (None, 3), "cycles": ((0,),)},
+            "Spin 1 reuses bond 3, which is not incident to it.",
+        ),
+    ],
+    ids=["no-spins", "bonds", "fields", "edge", "distinct-edges", "qubits", "field", "reuse"],
+)
+def test_honeycomb_embedding_reports_the_first_problem_sizes_first(changes, message) -> None:
+    """Each case also breaks a check that comes later, which must not be reported."""
+
+    assert HoneycombEmbedding(**_TWO_SPINS).num_qubits == 4
+    with pytest.raises(ValueError) as error:
+        HoneycombEmbedding(**{**_TWO_SPINS, **changes})
+    assert str(error.value) == message

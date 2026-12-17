@@ -103,14 +103,14 @@ def test_cli_text_format_for_dry_run_heavy_hex_and_jobs(tmp_path, capsys) -> Non
             == 0
         )
     ibm_dry = capsys.readouterr().out
-    assert "Dry run — ibm / fake_fez" in ibm_dry and "swaps" in ibm_dry
+    assert "Dry run — ibm / fake_fez (1x2" in ibm_dry and "swaps" in ibm_dry
 
     assert (
         main(["run", "--provider", "ionq", "--rows", "2", "--cols", "2", "--dry-run", "--format", "text"])
         == 0
     )
     ionq_dry = capsys.readouterr().out
-    assert "Dry run — ionq / auto" in ionq_dry and "instances" in ionq_dry
+    assert "Dry run — ionq / auto -> simulator (2x2" in ionq_dry and "instances" in ionq_dry
 
     # Save + submit on planted (fast local run) and inspect jobs status & analyse in text mode.
     bundle = HoneycombEmbedding.from_backend(FakeFez(), 6).bundle(1.0)
