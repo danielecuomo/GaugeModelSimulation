@@ -1,4 +1,4 @@
-"""Publication-oriented plots with plain labels for the paper-2 studies."""
+"""Publication-oriented plots with plain labels for Adisa & Cuomo (2026)."""
 
 from __future__ import annotations
 

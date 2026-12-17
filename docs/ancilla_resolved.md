@@ -214,7 +214,7 @@ clarify the workflow:
 | Execution | `executors/` (`base.py`, `aer.py`, `ibm/`, `ionq.py`, `quantinuum.py`, `factory.py`), `backends/` | Polymorphic `BackendExecutor` interface with offline dry runs, submission locks and local device-like emulation |
 | Run lifecycle | `runs/` (`manifest.py`, `lifecycle.py`, `analysis.py`, `batch.py`) | Provider-agnostic reproducible run directories (`Run`, `RunManifest`) and experiment-file runner |
 | Physics & mitigation | `branches.py`, `measurements.py`, `planted.py`, `mitigation/` (`models.py`, `correlations.py`, `mitigator.py`), `thermodynamics.py`, `operational.py` | Count decoding, correlator/flux/energy estimators, exact planted reference, readout mitigation and ED thermodynamics |
-| Facades, paper & UI | `experiments.py`, `workflows.py`, `paper.py`, `plotting.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, paper-2 table/figure reproduction (`reproduce_paper_results`, `gauge-ite paper`), Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
+| Facades, paper & UI | `experiments.py`, `workflows.py`, `paper.py`, `plotting.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, Adisa & Cuomo (2026) table/figure reproduction (`reproduce_paper_results`, `gauge-ite paper`), Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
 
 All subpackages (`circuits/`, `heavy_hex/`, `executors/ibm/`, `mitigation/`,
 `runs/`) re-export their public symbols from `__init__.py`, and optional

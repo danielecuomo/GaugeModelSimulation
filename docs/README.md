@@ -22,9 +22,9 @@ see [`notebooks/tutorials/basics/`](../notebooks/tutorials/basics),
 | [physics.md](physics.md) | Planted one-step reference model, heavy-hex primitives, gate orders, and readout mitigation |
 | [hardware.md](hardware.md) | IBM heavy-hex and IonQ runbook, safety rules, run directories, CLI, and method API |
 
-## Paper 2 & output schemas
+## Adisa & Cuomo (2026) & output schemas
 
 | Document | Contents |
 |---|---|
-| [paper_code_map.md](paper_code_map.md) | Mapping from paper-2 results to package functions, CSV tables, and figures |
+| [paper_code_map.md](paper_code_map.md) | Mapping from Adisa & Cuomo (2026) results to package functions, CSV tables, and figures |
 | [data_dictionary.md](data_dictionary.md) | Column definitions for `gauge-ite run --save`, `classify`, and paper tables |

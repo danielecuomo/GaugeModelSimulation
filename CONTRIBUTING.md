@@ -41,8 +41,8 @@ python -m pytest -q
 ```
 
 If you change numerical physics, heavy-hex circuits, readout mitigation, the
-paper-2 workflow, or notebooks, also run the slow suite (numerical sweeps,
-paper-2 table check, and quick notebook re-executions):
+Adisa & Cuomo (2026) workflow, or notebooks, also run the slow suite (numerical
+sweeps, paper table check, and quick notebook re-executions):
 
 ```bash
 python -m pytest -m slow -q
@@ -73,7 +73,7 @@ Static checks in `tests/test_notebooks.py` enforce:
 - **Legacy API:** keep `gauge_simulation.core`, `hamiltonian`, `models`,
   `plotting`, and `legacy` working so the published notebooks in
   `notebooks/cuomo_2026/` remain reproducible.
-- **Paper-2 API:** preserve the public helpers used by
+- **Adisa & Cuomo (2026) API:** preserve the public helpers used by
   `gauge_simulation.ancilla_resolved.paper` and the `gauge-ite run --save`
   folder layout documented in [docs/data_dictionary.md](docs/data_dictionary.md).
 - **Optional providers:** keep `qiskit-ibm-runtime` and `qiskit-ionq` loaded

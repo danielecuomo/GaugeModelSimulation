@@ -328,7 +328,8 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
 ## Experiment files and the runner
 
 `scripts/configs/*.json` describe a batch of runs, one run directory per
-(patch, beta):
+(patch, beta). `scripts/run_experiment.py` accepts either a path or a bare
+filename from `scripts/configs/`, regardless of the current working directory:
 
 ```bash
 python scripts/run_experiment.py scripts/configs/pilot_heavy_hex_fez.json --output-root runs

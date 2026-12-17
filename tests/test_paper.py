@@ -1,4 +1,4 @@
-"""Unit and regression tests for the paper-2 reproduction workflow (17 tables and 6 figures)."""
+"""Unit and regression tests for Adisa & Cuomo (2026) reproduction (17 tables and 6 figures)."""
 
 from __future__ import annotations
 
@@ -355,7 +355,7 @@ def test_reproduce_paper_results_writes_17_tables_and_pins_headline_values(tmp_p
     for filename in expected_figures:
         assert (figures_dir / filename).stat().st_size > 1000
 
-    # Pin headline paper-2 invariants across the saved tables.
+    # Pin headline Adisa & Cuomo (2026) invariants across the saved tables.
     diag = tables["probability_diagnostics.csv"].set_index("beta")
     assert diag.loc[0.75, "total_variation_to_annealed"] == pytest.approx(0.012476, abs=1e-6)
     assert diag.loc[0.75, "total_variation_to_uniform"] == pytest.approx(0.044710, abs=1e-6)

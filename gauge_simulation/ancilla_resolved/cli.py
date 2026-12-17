@@ -890,7 +890,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     paper = subparsers.add_parser(
         "paper",
-        help="Regenerate the paper-2 numerical tables and principal figures.",
+        help="Regenerate the Adisa & Cuomo (2026) numerical tables and principal figures.",
     )
     paper.add_argument(
         "--config",

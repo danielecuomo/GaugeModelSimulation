@@ -2,8 +2,8 @@
 
 These notebooks and the fixed configuration accompany *Quenched Thermodynamics
 from Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo,
-[arXiv:2610.38707](https://arxiv.org/abs/2610.38707)), ported from the paper-2
-companion release into `gauge_simulation.ancilla_resolved`. All three notebooks
+[arXiv:2610.38707](https://arxiv.org/abs/2610.38707)) and use
+`gauge_simulation.ancilla_resolved`. All three notebooks
 are stored **with their outputs**, each executed top to bottom in one fresh
 kernel so they can be read directly on GitHub without running anything.
 

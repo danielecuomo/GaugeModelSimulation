@@ -488,7 +488,7 @@ def reproduce_paper_results(
     shots: int = 4096,
     seed: int = 2026,
 ) -> dict[str, object]:
-    """Regenerate every table and principal figure used by paper 2."""
+    """Regenerate every table and principal figure for Adisa & Cuomo (2026)."""
 
     import matplotlib.pyplot as plt
 
