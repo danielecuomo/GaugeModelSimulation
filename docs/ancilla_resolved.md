@@ -241,8 +241,8 @@ Interpretation: one-step sign-configured product formula
 
 ## Notebooks
 
-The notebooks in `notebooks/tutorials/basics/` (`01–06`), stored with their outputs, cover
-the main workflows:
+[`notebooks/tutorials/00_basic_tutorial.ipynb`](../notebooks/tutorials/00_basic_tutorial.ipynb),
+stored with its outputs, walks through the core workflows in one notebook:
 
 - basic energy and ground-state information;
 - circuit inspection;
@@ -251,7 +251,8 @@ the main workflows:
 - quenched free-energy reconstruction; and
 - simulator or hardware backend selection.
 
-`notebooks/tutorials/hardware/` builds up the hardware workflow step by step,
+Tutorials `01–08` in [`notebooks/tutorials/`](../notebooks/tutorials/README.md)
+then build up the workflow step by step,
 from the one-step instrument to a rehearsal of the hardware pilot.
 
 `notebooks/paper_2_adisa_2026_quenched/` contains the executed quickstart, 47-cell teaching

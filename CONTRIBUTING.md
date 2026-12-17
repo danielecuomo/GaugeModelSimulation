@@ -50,8 +50,8 @@ python -m pytest -m slow -q
 
 ## Notebooks
 
-Stored notebooks in `notebooks/tutorials/basics/`,
-`notebooks/tutorials/hardware/`, and `notebooks/paper_2_adisa_2026_quenched/` are kept **with their
+Stored notebooks in `notebooks/tutorials/` and
+`notebooks/paper_2_adisa_2026_quenched/` are kept **with their
 outputs** so they can be read on GitHub without executing them. After editing a notebook, re-execute it cleanly from top
 to bottom in a fresh kernel:
 

@@ -1,4 +1,4 @@
-"""Static checks of the executed notebooks (tutorials/basics, tutorials/hardware, paper_2_adisa_2026_quenched).
+"""Static checks of the executed notebooks (tutorials and paper_2_adisa_2026_quenched).
 
 The notebooks are stored with their outputs; these tests do not run them
 (``scripts/execute_notebooks.py`` does, in minutes). They check that every
@@ -18,14 +18,9 @@ import nbformat
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-RECIPES = ROOT / "notebooks" / "tutorials" / "basics"
-TUTORIALS = ROOT / "notebooks" / "tutorials" / "hardware"
+TUTORIALS = ROOT / "notebooks" / "tutorials"
 PAPER = ROOT / "notebooks" / "paper_2_adisa_2026_quenched"
-NOTEBOOKS = (
-    sorted(RECIPES.glob("*.ipynb"))
-    + sorted(TUTORIALS.glob("*.ipynb"))
-    + sorted(PAPER.glob("*.ipynb"))
-)
+NOTEBOOKS = sorted(TUTORIALS.glob("*.ipynb")) + sorted(PAPER.glob("*.ipynb"))
 #: Output text that would leak this machine's layout or a failed run into the repository.
 FORBIDDEN_OUTPUT = re.compile(r"/home/|/tmp/|/root/|/Users/|Traceback \(most recent call last\)")
 #: A literal value (16+ characters, not a "..." placeholder) given to a credential-like name.
@@ -53,15 +48,11 @@ def _ids(paths: list[Path]) -> list[str]:
 
 
 def test_the_series_are_complete_and_indexed() -> None:
-    recipes = [path.name for path in sorted(RECIPES.glob("*.ipynb"))]
-    assert [name[:3] for name in recipes] == [f"{index:02d}_" for index in range(1, 7)], recipes
     tutorials = [path.name for path in sorted(TUTORIALS.glob("*.ipynb"))]
-    assert [name[:3] for name in tutorials] == [f"{index:02d}_" for index in range(1, 9)], tutorials
+    assert [name[:3] for name in tutorials] == [f"{index:02d}_" for index in range(0, 9)], tutorials
     readme = (TUTORIALS / "README.md").read_text(encoding="utf-8")
     for name in tutorials:
-        assert f"]({name})" in readme, (
-            f"{name} is not linked from notebooks/tutorials/hardware/README.md"
-        )
+        assert f"]({name})" in readme, f"{name} is not linked from notebooks/tutorials/README.md"
     paper_notebooks = [path.name for path in sorted(PAPER.glob("*.ipynb"))]
     assert paper_notebooks == [
         "paper_reproduction.ipynb",
@@ -104,9 +95,10 @@ def test_notebook_holds_no_credentials(path: Path) -> None:
 
 #: Notebooks quick enough for the slow suite (about 2.5 minutes together). Tutorials 5, 6
 #: and 8 (1, 6.5 and 2 minutes) are re-executed with ``scripts/execute_notebooks.py``.
-QUICK = sorted(RECIPES.glob("*.ipynb")) + [
+QUICK = [
     TUTORIALS / name
     for name in (
+        "00_basic_tutorial.ipynb",
         "01_one_step_instrument.ipynb",
         "02_small_lattice_end_to_end.ipynb",
         "03_planted_reference_model.ipynb",

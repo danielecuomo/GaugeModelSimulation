@@ -1,8 +1,7 @@
 # Documentation index
 
 Reference guides for `gauge_simulation.ancilla_resolved` (for runnable examples,
-see [`notebooks/tutorials/basics/`](../notebooks/tutorials/basics),
-[`notebooks/tutorials/hardware/`](../notebooks/tutorials/hardware/README.md), and
+see [`notebooks/tutorials/`](../notebooks/tutorials/README.md) and
 [`notebooks/paper_2_adisa_2026_quenched/`](../notebooks/paper_2_adisa_2026_quenched/README.md)).
 
 ## Getting started & concepts

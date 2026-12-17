@@ -478,7 +478,7 @@ generic logical circuit and the heavy-hex circuit agree on the direct energy,
 the class probabilities and the class-resolved energies (largest $|z|=2.61$
 among 15 quantities, a class-resolved energy at $\beta=0.5$).
 
-**Noisy rehearsal.** `notebooks/tutorials/hardware/08_pilot_rehearsal.ipynb` runs the
+**Noisy rehearsal.** `notebooks/tutorials/08_pilot_rehearsal.ipynb` runs the
 same patches with the FakeFez noise model (stored execution: 2000 shots per
 basis, seeded, pinned gate order). The noise biases the energy towards zero. At
 $\beta=1$, 14 spins give $-10.73\pm0.09$ against $-11.908$, and
