@@ -13,15 +13,13 @@ directly.
 
 ## Reproducing the tables and figures
 
-Run either the installed CLI or the compatibility wrapper from the repository
-root (both validate `--config` against the fixed paper settings):
+Run the installed CLI from the repository root (it validates `--config` against
+the fixed paper settings):
 
 ```bash
 gauge-ite paper --output artifacts/paper
 # or with the explicit config file:
 gauge-ite paper --config notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json --output artifacts/paper
-# or via the script wrapper:
-python scripts/reproduce_paper.py --output artifacts/paper
 ```
 
 Outputs are written under `artifacts/paper/` (gitignored):

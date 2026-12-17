@@ -15,13 +15,11 @@ from gauge_simulation.ancilla_resolved.executors import AerExecutor, BackendExec
 from gauge_simulation.ancilla_resolved.experiments import GaugeITEExperiment
 from gauge_simulation.ancilla_resolved.measurements import (
     conditioned_energy_from_counts,
-    joint_count_table,
-)
-from gauge_simulation.ancilla_resolved.models import TFIMSpec
-from gauge_simulation.ancilla_resolved.planted import (
     direct_energy_from_counts,
+    joint_count_table,
     term_correlators_from_counts,
 )
+from gauge_simulation.ancilla_resolved.models import TFIMSpec
 from gauge_simulation.ancilla_resolved.protocols import ITEProtocol
 from gauge_simulation.ancilla_resolved.runs import Run, analyse_run, load_run, refresh_status
 

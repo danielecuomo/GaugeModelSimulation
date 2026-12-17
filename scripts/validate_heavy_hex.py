@@ -47,9 +47,11 @@ from gauge_simulation.ancilla_resolved.heavy_hex import (
     embed_honeycomb,
     qubit_error_scores,
 )
-from gauge_simulation.ancilla_resolved.measurements import conditioned_energy_from_counts
-from gauge_simulation.ancilla_resolved.planted import (
+from gauge_simulation.ancilla_resolved.measurements import (
+    conditioned_energy_from_counts,
     direct_energy_from_counts,
+)
+from gauge_simulation.ancilla_resolved.planted import (
     native_class_probabilities,
     planted_comparison,
 )

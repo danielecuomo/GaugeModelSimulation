@@ -9,7 +9,6 @@ import warnings
 from qiskit import QuantumCircuit
 from scipy.sparse import SparseEfficiencyWarning
 
-from ..._compat import PatchPoints
 from ...circuits import CircuitBundle, add_final_measurements
 from ...execution import CircuitExecution
 from ...mitigation import CALIBRATION_PREPARATIONS, measured_qubits
@@ -58,14 +57,6 @@ _LOCK_MESSAGE = (
 
 #: Default wait (seconds) of :meth:`IBMRuntimeExecutor.server_dry_run` for its job.
 SERVER_DRY_RUN_TIMEOUT = 600.0
-
-
-# Replaceable as ``executors.ibm.<name>`` (the module before the refactor) or here.
-_patch_points = PatchPoints(__name__, calibration_snapshot, fake_backend, is_local_backend)
-
-
-def _is_local_backend(backend: Any) -> bool:
-    return bool(_patch_points("is_local_backend")(backend))
 
 
 class IBMRuntimeExecutor(BackendExecutor):
@@ -210,7 +201,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 from ...backends.emulator import DeviceLikeEmulator
 
                 if device_name.lower().startswith("fake_"):
-                    device = _patch_points("fake_backend")(device_name)
+                    device = fake_backend(device_name)
                 else:
                     kwargs = {"instance": self.instance} if self.instance else {}
                     device = self.service.backend(device_name, **kwargs)
@@ -218,7 +209,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             return self._fake_backends[key]
         if key.startswith("fake_"):
             if key not in self._fake_backends:
-                self._fake_backends[key] = _patch_points("fake_backend")(key)
+                self._fake_backends[key] = fake_backend(key)
             return self._fake_backends[key]
         if key == "auto":
             raise ValueError(
@@ -378,7 +369,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "seed_transpiler": self.seed_transpiler,
                 "bundle_kind": getattr(bundle, "kind", "generic"),
                 "layout_backend": getattr(bundle, "layout_backend", None),
-                "local_backend": _is_local_backend(backend),
+                "local_backend": is_local_backend(backend),
                 "qpu_time_estimate": qpu_time_estimate(compiled, backend, self.shots),
                 **extra,
             },
@@ -524,7 +515,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             )
         backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
         name = backend_name(backend)
-        if _is_local_backend(backend):
+        if is_local_backend(backend):
             raise ValueError(
                 f"Server dry runs need an IBM device backend; {name!r} runs locally, where "
                 "Runtime ignores dry_run. Name the device (e.g. 'ibm_fez') with a saved profile."
@@ -623,7 +614,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             {int(qubit) for plan in plans.values() for qubit in getattr(plan, "physical_qubits", ())}
         )
         try:
-            return _patch_points("calibration_snapshot")(backend, qubits)
+            return calibration_snapshot(backend, qubits)
         except Exception as exc:  # noqa: BLE001 - calibration is informative, never fatal
             return {"error": f"{type(exc).__name__}: {exc}"}
 

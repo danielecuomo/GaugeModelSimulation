@@ -456,7 +456,7 @@ QPY file per basis.
 | `input_strategy` | e.g. `measure_plus`, `random_basis`, `purification` |
 | `model` | lattice (description, label, edges), `gamma`, `eta`, compiled bond signs, `spec` |
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
-| `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` (absent in older runs, which used `compact`) |
+| `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the used qubits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
 | `jobs` | per basis: `job_ids`, `status`, `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors, the `readout_calibration` pubs and qubits) |

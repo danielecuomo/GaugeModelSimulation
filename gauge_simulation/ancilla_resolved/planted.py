@@ -624,7 +624,7 @@ class PlantedExecutor(BackendExecutor):
 
 # --------------------------------------------------------------------------
 # Comparing measured counts with the planted predictions
-# (General count estimators live in ``measurements.py`` and are re-exported here.)
+# (General count estimators live in ``measurements.py``.)
 
 
 def planted_comparison(
@@ -695,8 +695,6 @@ __all__ = [
     "PLANTED_INPUT_MODES",
     "PlantedExecutor",
     "cycle_flux_expectations",
-    "cycle_fluxes_from_counts",
-    "direct_energy_from_counts",
     "effective_sign_means",
     "format_counts_like_circuit",
     "native_class_probabilities",
@@ -707,5 +705,4 @@ __all__ = [
     "planted_comparison",
     "planted_input_bits",
     "sample_planted_bits",
-    "term_correlators_from_counts",
 ]

@@ -179,11 +179,9 @@ def test_heavy_hex_save_rebuild_and_local_submission(tmp_path, capsys) -> None:
     assert list(rebuilt.physical_layout) == run.manifest.bundle["physical_layout"]
     for basis in ("z", "x"):
         assert add_final_measurements(rebuilt, basis) == run.load_circuits(basis)[0]
-    # Manifests written before the gate order was recorded used the compact order.
-    legacy = {k: v for k, v in run.manifest.bundle.items() if k != "heavy_hex_gate_order"}
-    old = runs.BUNDLE_REBUILDERS["heavy_hex"](rebuilt.spec, rebuilt.protocol, legacy)
-    assert old.circuit.metadata["gate_order"] == "compact"
-    assert "barrier" not in old.circuit.count_ops()
+    incomplete = {k: v for k, v in run.manifest.bundle.items() if k != "heavy_hex_gate_order"}
+    with pytest.raises(ValueError, match="heavy_hex_gate_order"):
+        runs.BUNDLE_REBUILDERS["heavy_hex"](rebuilt.spec, rebuilt.protocol, incomplete)
     with pytest.raises(SystemExit):
         main(["jobs", "status", str(run.path)])
     assert "dry run" in capsys.readouterr().err

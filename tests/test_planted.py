@@ -21,13 +21,14 @@ from gauge_simulation.ancilla_resolved.circuits.primitive import ite_angle
 from gauge_simulation.ancilla_resolved.execution import decode_counts
 from gauge_simulation.ancilla_resolved.measurements import (
     conditioned_energy_from_counts,
+    cycle_fluxes_from_counts,
+    direct_energy_from_counts,
     displayed_bits_little_endian,
+    term_correlators_from_counts,
 )
 from gauge_simulation.ancilla_resolved.models import pauli_term_matrix
 from gauge_simulation.ancilla_resolved.planted import (
     cycle_flux_expectations,
-    cycle_fluxes_from_counts,
-    direct_energy_from_counts,
     native_class_probabilities,
     native_energy,
     nishimori_beta,
@@ -35,7 +36,6 @@ from gauge_simulation.ancilla_resolved.planted import (
     per_term_predictions,
     planted_comparison,
     sample_planted_bits,
-    term_correlators_from_counts,
 )
 from gauge_simulation.ancilla_resolved.thermodynamics import class_prior_from_random_bonds
 from gauge_simulation.ancilla_resolved.topology import honeycomb_patch

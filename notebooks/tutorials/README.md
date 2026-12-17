@@ -4,7 +4,7 @@ Two complementary series for `gauge_simulation.ancilla_resolved`, both stored
 **with their outputs**:
 
 - [`basics/`](basics) — seven short notebooks (`00–06`), one per feature of the
-  extension (legacy-to-extension migration, energy estimation, circuit
+  extension (comparing the original and ancilla-resolved APIs, energy estimation, circuit
   architectures, record classification, class thermodynamics, quenched free
   energy, and backend selection).
 - [`hardware/`](hardware/README.md) — eight sequential notebooks (`01–08`)

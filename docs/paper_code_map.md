@@ -12,8 +12,7 @@
 | Class-conditioned energy | `gauge_simulation.ancilla_resolved.backends.exact_conditioned_energies` | `class_energies_beta_*` |
 | Energy reconstruction | `gauge_simulation.ancilla_resolved.thermodynamics.reconstruction_table` | `energy_reconstruction` |
 
-Run `gauge-ite paper --output artifacts/paper` or
-`python scripts/reproduce_paper.py --output artifacts/paper` (default config:
+Run `gauge-ite paper --output artifacts/paper` (default config:
 [`notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json`](../notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json))
 to rebuild all 17 CSV tables and 6 principal figures (PNG + PDF) with the fixed
 default seed, or open

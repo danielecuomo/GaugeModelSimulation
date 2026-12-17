@@ -161,7 +161,6 @@ below are in the repository only:
 
 ```bash
 gauge-ite paper --output artifacts/paper
-# or: python scripts/reproduce_paper.py --output artifacts/paper
 ```
 
 - **Notebooks & config:** [`notebooks/paper_2_adisa_2026_quenched/`](notebooks/paper_2_adisa_2026_quenched/README.md) — `quickstart.ipynb`,

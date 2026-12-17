@@ -398,7 +398,9 @@ def test_git_info_tolerates_missing_git(tmp_path, monkeypatch) -> None:
     assert git_info(tmp_path) == {"commit": None, "dirty": None}  # not a checkout
     info = git_info()
     assert info["commit"] is None or len(info["commit"]) == 40
-    monkeypatch.setattr(runs.subprocess, "run", mock.Mock(side_effect=FileNotFoundError("git")))
+    monkeypatch.setattr(
+        runs.manifest.subprocess, "run", mock.Mock(side_effect=FileNotFoundError("git"))
+    )
     assert git_info() == {"commit": None, "dirty": None}
 
 
@@ -492,46 +494,6 @@ def test_fetch_and_refresh_refuse_an_executor_of_another_provider(tmp_path) -> N
     assert set(fetched) == {"z", "x"}
     records = load_run(run.path).manifest.jobs
     assert all(r.status == "DONE" and "error" not in r.metadata for r in records)
-
-
-@pytest.mark.parametrize(
-    ("attributes", "local_backend", "provider_options"),
-    [
-        ({"provider": "aer"}, True, {}),
-        ({"provider": "planted"}, True, {}),
-        ({"provider": "ionq"}, False, {}),
-        ({"provider": "ionq", "remote": False, "noise_model": "aria-1"}, True, {"noise_model": "aria-1"}),
-        ({"provider": "ibm", "seed_transpiler": 7}, False, {"seed_transpiler": 7}),
-        ({"provider": "quantinuum", "noise_model": "aria-1"}, False, {}),
-        ({}, False, {}),
-    ],
-    ids=["aer", "planted", "ionq", "ionq-local", "ibm", "quantinuum", "no-provider"],
-)
-def test_executors_without_run_hooks_are_recorded_as_before_the_hooks(
-    tmp_path, attributes, local_backend, provider_options
-) -> None:
-    executor = SimpleNamespace(shots=8, **attributes)
-    run = create_run(_basis_bundle(), executor, bases=("z",), root=tmp_path, run_id="duck")
-    manifest = load_run(run.path).manifest
-    assert manifest.provider == attributes.get("provider", "unknown")
-    assert manifest.local_backend is local_backend
-    assert manifest.provider_options == provider_options
-    assert manifest.calibration is None
-
-
-def test_an_ibm_executor_without_hooks_records_the_plans_like_the_ibm_executor(tmp_path) -> None:
-    bundle = _basis_bundle()
-    executor = IBMRuntimeExecutor(
-        backend="fake_fez", shots=8, optimization_level=1, initial_layout=FEZ_NATIVE_LAYOUT
-    )
-    plans = {"z": executor.compile(bundle, "z")}
-    duck = SimpleNamespace(provider="ibm", shots=8)
-    ducked = create_run(bundle, duck, bases=("z",), plans=plans, root=tmp_path, run_id="duck")
-    real = create_run(bundle, executor, bases=("z",), plans=plans, root=tmp_path, run_id="real")
-    duck_manifest, real_manifest = load_run(ducked.path).manifest, load_run(real.path).manifest
-    assert duck_manifest.local_backend is real_manifest.local_backend is True
-    assert duck_manifest.calibration == real_manifest.calibration
-    assert duck_manifest.calibration["physical_qubits"] == sorted(FEZ_NATIVE_LAYOUT)
 
 
 def test_executor_class_for_provider_matches_the_recorded_name_exactly() -> None:
