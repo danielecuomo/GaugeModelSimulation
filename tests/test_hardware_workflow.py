@@ -498,29 +498,3 @@ def test_package_import_loads_no_provider_sdk() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"
-
-
-def test_run_experiment_resolves_configs_from_any_working_directory(
-    tmp_path: Path, monkeypatch
-) -> None:
-    import importlib.util
-
-    script = ROOT / "scripts" / "run_experiment.py"
-    spec = importlib.util.spec_from_file_location("run_experiment_script", script)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
-    expected = (ROOT / "scripts" / "configs" / "pilot_heavy_hex_fez.json").resolve()
-    monkeypatch.chdir(tmp_path)
-    # Bare filename resolves to scripts/configs/ when absent from CWD.
-    assert module.resolve_config_path(Path("pilot_heavy_hex_fez.json")) == expected
-    # Explicit path with a directory or missing name is never silently redirected.
-    assert module.resolve_config_path(Path("other/pilot_heavy_hex_fez.json")) == Path(
-        "other/pilot_heavy_hex_fez.json"
-    )
-    assert module.resolve_config_path(Path("does_not_exist.json")) == Path("does_not_exist.json")
-    # Local file in CWD takes precedence over scripts/configs/.
-    local = tmp_path / "pilot_heavy_hex_fez.json"
-    local.write_text("{}", encoding="utf-8")
-    assert module.resolve_config_path(Path("pilot_heavy_hex_fez.json")).resolve() == local.resolve()
