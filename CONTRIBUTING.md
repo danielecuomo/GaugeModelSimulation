@@ -52,10 +52,14 @@ sweeps, paper table check, and quick notebook re-executions):
 python -m pytest -m slow -q
 ```
 
-The slow suite takes about 7 minutes and 2 GB of RAM. CI runs the fast suite on
-Python 3.11–3.14 for every pull request and for pushes to `main` and
-`hardware_run`. Anyone with write access can also start it on any branch from
-**Actions → tests → Run workflow**, which adds the slow suite (Python 3.13).
+The slow suite takes about 7 minutes and 2 GB of RAM.
+
+CI runs the fast suite on Python 3.11–3.14 for every pull request and for pushes
+to `main`. A branch without a pull request gets no CI run: open a pull request (a
+draft is fine), or, with write access, start the workflow on that branch from
+**Actions → tests → Run workflow**, which also runs the slow suite (Python 3.13).
+Both suites also run every Monday on `main`, to catch new Qiskit and Aer releases
+within the supported version ranges.
 
 ## Notebooks
 
