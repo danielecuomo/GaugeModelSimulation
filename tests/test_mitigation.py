@@ -209,3 +209,28 @@ def test_count_keys_decode_in_classical_bit_order() -> None:
     np.testing.assert_array_equal(  # hex keys fall back to the general decoder
         _little_endian_bit_matrix(["0x3", "0x10"], 5), [[1, 1, 0, 0, 0], [0, 0, 0, 0, 1]]
     )
+
+
+def test_mitigation_keeps_the_public_names_of_the_single_module() -> None:
+    """``mitigation`` was one module before the December refactor; its names still import."""
+
+    import typing
+
+    from gauge_simulation.ancilla_resolved import mitigation
+    from gauge_simulation.ancilla_resolved.mitigation import ReadoutSource
+
+    for name in (
+        "CALIBRATION_PREPARATIONS",
+        "FLIP_CORRELATION_COLUMNS",
+        "SNAPSHOT_FIELDS",
+        "ReadoutCalibration",
+        "ReadoutErrors",
+        "ReadoutMitigator",
+        "ReadoutSource",
+        "calibration_flip_correlations",
+        "holm_adjusted",
+        "is_simulated_backend_name",
+        "measured_qubits",
+    ):
+        assert hasattr(mitigation, name), name
+    assert typing.get_args(ReadoutSource) == (mitigation.ReadoutErrors, mitigation.ReadoutCalibration)

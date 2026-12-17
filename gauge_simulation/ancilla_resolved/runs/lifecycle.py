@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -12,6 +12,7 @@ import uuid
 
 from qiskit import QuantumCircuit, qpy
 
+from .._compat import PatchPoints
 from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
 from ..executors.base import ExecutionJob, check_basis
@@ -32,13 +33,31 @@ from .manifest import (
 )
 
 
+# An executor without the run-lifecycle hooks of BackendExecutor (an object
+# that only sets ``provider``) is recorded as runs recorded it before the hooks.
+_HOOKLESS_OPTION_NAMES: Mapping[str, tuple[str, ...]] = {
+    "ibm": ("initial_layout", "require_swap_free", "seed_transpiler", "readout_calibration"),
+    "ionq": ("noise_model", "error_mitigation", "input_instances", "mixed_input"),
+}
+
+
+def _hook(executor: Any, name: str) -> Callable[..., Any] | None:
+    hook = getattr(executor, name, None)
+    return hook if callable(hook) else None
+
+
+def _provider(executor: Any) -> str:
+    return str(getattr(executor, "provider", ""))
+
+
 def executor_options(executor: Any) -> dict[str, Any]:
     """Provider-specific executor settings worth recording (never credentials)."""
 
-    run_options = getattr(executor, "run_options", None)
-    if callable(run_options):
+    run_options = _hook(executor, "run_options")
+    if run_options is not None:
         return _clean(run_options())
-    return {}
+    names = _HOOKLESS_OPTION_NAMES.get(_provider(executor), ())
+    return _clean({name: getattr(executor, name) for name in names if hasattr(executor, name)})
 
 
 # ------------------------------------------------------------ plan helpers
@@ -62,16 +81,29 @@ def _save_circuits(path: Path, circuits: Sequence[QuantumCircuit]) -> None:
 
 
 def _local_backend(executor: Any, plans: Mapping[str, Any]) -> bool:
-    is_local = getattr(executor, "is_local_run", None)
-    if callable(is_local):
-        return bool(is_local(plans))
+    is_local_run = _hook(executor, "is_local_run")
+    if is_local_run is not None:
+        return bool(is_local_run(plans))
+    provider = _provider(executor)
+    if provider in ("aer", "planted"):
+        return True
+    if provider == "ionq":
+        return not bool(getattr(executor, "remote", True))
+    if provider == "ibm":
+        from ..executors.ibm import IBMRuntimeExecutor
+
+        return IBMRuntimeExecutor.is_local_run(executor, plans)  # reads only the plans
     return False
 
 
 def _calibration(executor: Any, plans: Mapping[str, Any]) -> dict[str, Any] | None:
-    snapshot = getattr(executor, "run_calibration", None)
-    if callable(snapshot):
-        return snapshot(plans)
+    run_calibration = _hook(executor, "run_calibration")
+    if run_calibration is not None:
+        return run_calibration(plans)
+    if _provider(executor) == "ibm":
+        from ..executors.ibm import IBMRuntimeExecutor
+
+        return IBMRuntimeExecutor.run_calibration(executor, plans)  # reads only the plans
     return None
 
 
@@ -375,11 +407,31 @@ def _in_memory_result(run: Run, handle: ExecutionJob):
     return DONE, execution, execution.metadata.get("usage_seconds")
 
 
-def _retrieved_result(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle):
-    """(status, execution or None, usage seconds), retrieved from the provider by job id."""
+def _retriever(run: Run, executor: Any) -> Any:
+    """``executor``, checked against the run's provider, or one built from the manifest."""
 
-    fetch = getattr(executor, "fetch_job_record", None)
-    if callable(fetch):
+    if executor is None:
+        return _patch_points("executor_for_run")(run.manifest)
+    provider = getattr(executor, "provider", None)
+    if provider is not None and provider != run.manifest.provider:
+        raise ValueError(
+            f"Run {run.run_id!r} holds {run.manifest.provider!r} jobs; the executor is for "
+            f"{provider!r}. Pass an executor for {run.manifest.provider!r}, or none to build "
+            "one from the manifest."
+        )
+    return executor
+
+
+def _retrieved_result(run: Run, record: JobRecord, executor: Any, bundle: CircuitBundle):
+    """(status, execution or None, usage seconds), retrieved from the provider by job id.
+
+    The executor's ``fetch_job_record`` decodes the jobs; an object without it
+    (any object with ``retrieve_job``) is used by the built-in executor class
+    of the run's provider.
+    """
+
+    fetch = _hook(executor, "fetch_job_record")
+    if fetch is not None:
         return fetch(run, record, bundle)
     from ..executors.factory import executor_class_for_provider
 
@@ -418,8 +470,9 @@ def fetch_results(
     fake IBM backends, IonQ stand-ins) or are retrieved by job id through
     ``executor.retrieve_job`` (IBM Runtime, IonQ).  Without ``executor`` one
     is built from the manifest (profile/instance names, backend); retrieval
-    contacts the provider.  Unfinished jobs keep their reported status;
-    retrieval errors set ``RETRIEVE_FAILED`` with the message in
+    contacts the provider.  An executor whose ``provider`` is not the run's
+    is refused, as a retrieval error.  Unfinished jobs keep their reported
+    status; retrieval errors set ``RETRIEVE_FAILED`` with the message in
     ``metadata["error"]``.  Records already ``DONE`` with stored counts are
     skipped unless ``refetch``.  Returns the executions fetched by this call.
     """
@@ -437,7 +490,7 @@ def fetch_results(
             if record.basis in jobs:
                 status, execution, usage = _in_memory_result(run, jobs[record.basis])
             else:
-                executor = executor or executor_for_run(run.manifest)
+                executor = _retriever(run, executor)
                 status, execution, usage = _retrieved_result(run, record, executor, bundle)
         except Exception as exc:  # noqa: BLE001 - keep other bases fetchable
             updated[record.basis] = replace(
@@ -460,8 +513,9 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
     """Ask the provider for the status of every unfinished job; update the manifest.
 
     Local runs keep their recorded status (their jobs lived in the submitting
-    session).  Query errors keep the old status and store the message in
-    ``metadata["error"]``.  Returns ``{basis: status}``.
+    session).  Query errors, and an executor whose ``provider`` is not the
+    run's, keep the old status and store the message in ``metadata["error"]``.
+    Returns ``{basis: status}``.
     """
 
     run = _as_run(run)
@@ -471,7 +525,7 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
             updated.append(record)
             continue
         try:
-            executor = executor or executor_for_run(run.manifest)
+            executor = _retriever(run, executor)
             raw_jobs = [executor.retrieve_job(job_id) for job_id in record.job_ids]
             status = ExecutionJob(
                 provider=run.manifest.provider,
@@ -485,3 +539,15 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
     run.manifest = replace(run.manifest, jobs=tuple(updated))
     run.save()
     return {record.basis: record.status for record in run.manifest.jobs}
+
+
+# Replaceable as ``runs.<name>`` (the module before the refactor) or here.
+_patch_points = PatchPoints(
+    __name__,
+    create_run,
+    executor_for_run,
+    fetch_results,
+    load_run,
+    refresh_status,
+    submit_run,
+)

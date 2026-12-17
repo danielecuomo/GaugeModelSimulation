@@ -397,8 +397,16 @@ class BackendExecutor(ABC):
     def submit_for_run(
         self, bundle: CircuitBundle, basis: str, plan: Any = None
     ) -> ExecutionJob:
-        """Submit one basis of a saved run (default: resubmit via :meth:`submit`)."""
+        """Submit one basis of a saved run.
 
+        Default: a saved single-circuit ``plan`` is submitted as compiled when
+        the executor has ``submit_plan(bundle, plan)``; otherwise the basis is
+        resubmitted via :meth:`submit`.
+        """
+
+        submit_plan = getattr(self, "submit_plan", None)
+        if plan is not None and callable(submit_plan) and getattr(plan, "instances", None) is None:
+            return submit_plan(bundle, plan)
         return self.submit(bundle, basis=basis)
 
     @classmethod

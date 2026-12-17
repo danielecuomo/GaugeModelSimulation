@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-import sys
 from typing import Any
 import warnings
 
 from qiskit import QuantumCircuit
 from scipy.sparse import SparseEfficiencyWarning
 
+from ..._compat import PatchPoints
 from ...circuits import CircuitBundle, add_final_measurements
 from ...execution import CircuitExecution
 from ...mitigation import CALIBRATION_PREPARATIONS, measured_qubits
@@ -34,7 +34,7 @@ from .backends import (
     check_native_layout,
     coupling_edges,
     fake_backend,
-    is_local_backend as _default_is_local_backend,
+    is_local_backend,
     parse_emulator_name,
     plan_qpu_seconds,
     qpu_time_estimate,
@@ -60,12 +60,12 @@ _LOCK_MESSAGE = (
 SERVER_DRY_RUN_TIMEOUT = 600.0
 
 
-def _is_local_backend(backend: Any) -> bool:
-    """Look up ``is_local_backend`` on the parent package so patches apply."""
+# Replaceable as ``executors.ibm.<name>`` (the module before the refactor) or here.
+_patch_points = PatchPoints(__name__, calibration_snapshot, fake_backend, is_local_backend)
 
-    package = sys.modules.get(__package__ or '')
-    fn = getattr(package, 'is_local_backend', _default_is_local_backend)
-    return bool(fn(backend))
+
+def _is_local_backend(backend: Any) -> bool:
+    return bool(_patch_points("is_local_backend")(backend))
 
 
 class IBMRuntimeExecutor(BackendExecutor):
@@ -210,7 +210,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 from ...backends.emulator import DeviceLikeEmulator
 
                 if device_name.lower().startswith("fake_"):
-                    device = fake_backend(device_name)
+                    device = _patch_points("fake_backend")(device_name)
                 else:
                     kwargs = {"instance": self.instance} if self.instance else {}
                     device = self.service.backend(device_name, **kwargs)
@@ -218,7 +218,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             return self._fake_backends[key]
         if key.startswith("fake_"):
             if key not in self._fake_backends:
-                self._fake_backends[key] = fake_backend(key)
+                self._fake_backends[key] = _patch_points("fake_backend")(key)
             return self._fake_backends[key]
         if key == "auto":
             raise ValueError(
@@ -623,7 +623,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             {int(qubit) for plan in plans.values() for qubit in getattr(plan, "physical_qubits", ())}
         )
         try:
-            return calibration_snapshot(backend, qubits)
+            return _patch_points("calibration_snapshot")(backend, qubits)
         except Exception as exc:  # noqa: BLE001 - calibration is informative, never fatal
             return {"error": f"{type(exc).__name__}: {exc}"}
 

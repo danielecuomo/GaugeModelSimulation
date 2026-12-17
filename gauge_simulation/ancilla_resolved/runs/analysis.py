@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from qiskit import QuantumCircuit
 
+from .._compat import PatchPoints
 from ..circuits import CircuitBundle
 from ..execution import decode_counts
 from ..measurements import conditioned_energy_from_counts
@@ -384,3 +385,7 @@ def _calibration_summary(table: pd.DataFrame) -> dict[str, Any]:
                 "qubit": int(table.loc[row, "qubit"]),
             }
     return summary
+
+
+# Replaceable as ``runs.analyse_run`` (the module before the refactor) or here.
+_patch_points = PatchPoints(__name__, analyse_run)

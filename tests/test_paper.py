@@ -97,9 +97,10 @@ def test_resource_table_and_elementary_identity() -> None:
 
 
 def test_operator_certification_and_input_state_report() -> None:
-    # Qiskit's PauliEvolutionGate.to_matrix passes CSR into scipy.sparse.linalg.expm.
+    # Qiskit's PauliEvolutionGate.to_matrix passes CSR into scipy.sparse.linalg.expm;
+    # the package silences that warning where it calls Qiskit, so none may escape.
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+        warnings.simplefilter("error", SparseEfficiencyWarning)
         study = operator_certification_study(beta=0.75)
 
     summary = study["summary"].set_index("label")
@@ -329,7 +330,7 @@ def test_reproduce_paper_results_writes_17_tables_and_pins_headline_values(tmp_p
     matplotlib.use("Agg", force=True)
     config = json.loads(PAPER_CONFIG.read_text(encoding="utf-8"))
     with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+        warnings.simplefilter("error", SparseEfficiencyWarning)  # gauge-ite paper prints none
         reproduce_paper_results(
             tmp_path,
             beta_values=config["beta_values"],
