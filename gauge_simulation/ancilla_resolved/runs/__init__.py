@@ -20,8 +20,6 @@ from this package.
 
 from __future__ import annotations
 
-import subprocess  # re-exported for callers/tests inspecting runs.subprocess
-
 from ._json import REDACTED, json_safe, redact_secrets
 from .analysis import FLIP_CORRELATION_ALPHA, READOUT_CHOICES, analyse_run
 from .batch import run_experiment_file, run_preflight
@@ -84,6 +82,5 @@ __all__ = [
     "run_preflight",
     "spec_from_model",
     "submit_run",
-    "subprocess",
     "write_counts",
 ]

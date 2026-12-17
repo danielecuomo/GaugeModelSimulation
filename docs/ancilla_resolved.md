@@ -13,7 +13,7 @@ The package supports:
 - gauge-class classification from cycle or plaquette fluxes;
 - class probabilities and class-conditioned energies;
 - exact-diagonalization references and quenched free-energy reconstruction;
-- local Aer simulation and optional IBM Quantum execution.
+- local Aer simulation, optional IBM Quantum Runtime and IonQ execution, and reproducible run directories.
 
 ## Installation
 
@@ -23,7 +23,8 @@ Clone the repository and install the unified package:
 python -m pip install -e .
 ```
 
-Aer and IBM Runtime support are installed with the package.
+Aer and IBM Runtime support are installed with the package. Install the optional
+`ionq` extra (`python -m pip install -e ".[ionq]"`) for IonQ support.
 
 ## Basic simulation
 
@@ -178,10 +179,70 @@ gauge-ite run --provider ibm --profile default --backend auto \
 The `--submit` flag is required before a real hardware job is sent. API tokens
 are stored by Qiskit Runtime and are never placed in the source code.
 
+## Hardware runs, saved outputs, and method style
+
+For SWAP-free IBM heavy-hex embeddings, **IonQ** execution (via `IonQExecutor`
+and `IONQ_API_KEY`), offline dry runs, budget checks, and readout mitigation,
+see the [hardware runbook](hardware.md).
+
+Two on-disk output formats coexist by design:
+
+- **`gauge-ite run --save`** (and `save_experiment` / `run_and_save`) writes the
+  flat output folder documented in the [data dictionary](data_dictionary.md).
+- **`create_run` / `Run.create`** (also `gauge-ite heavy-hex --save` and
+  `tools/run_experiment.py`) writes a structured `runs/<run_id>/` directory
+  with manifest, calibration snapshot, compiled circuits, and remote job IDs for
+  resumable fetching and analysis (documented in [hardware.md](hardware.md)).
+
+Every run and bundle step is available both as a module function and as a
+method on `HoneycombEmbedding`, `CircuitBundle`, `GaugeITEExperiment`, `Run`,
+and `ExperimentResult`; see [Method style](hardware.md#method-style) for the
+mapping.
+
+## Comparing with the legacy API
+
+The original API from Cuomo & van Leeuwen (2026) (`gauge_simulation.models`,
+`gauge_simulation.plotting`, `gauge_simulation.core`, also re-exported as
+`gauge_simulation.legacy`) remains intact for the published notebooks and for
+the **XY** model (which `ancilla_resolved` does not implement). On the uniform
+clean TFIM, both APIs produce the same exact ground energy (verified by
+`tests/test_integration.py`):
+
+```python
+from gauge_simulation import models
+from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, clean_ground_energy
+from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
+
+# Legacy API (Cuomo & van Leeuwen, 2026)
+legacy_model = models.build_hamiltonian("tfim", [1, 2], trotter_steps=1)
+print(f"Legacy exact ground energy: {legacy_model.exact_ground_state():.8f}")
+
+# Ancilla-resolved API (explicit specification and protocol)
+spec = TFIMSpec.rectangular(rows=1, cols=2)
+protocol = ITEProtocol(
+    beta=0.75,
+    steps=1,
+    angle_mapping="linear",        # historical angle convention
+    architecture="coherent_reuse", # historical ancilla schedule
+    input_mode="purification",     # historical input preparation
+)
+bundle = build_tfim_circuit(spec, protocol)
+print(f"Extension exact ground energy: {clean_ground_energy(spec):.8f}")
+print(f"Extension circuit qubits: {bundle.circuit.num_qubits}")
+print(f"Interpretation: {bundle.interpretation}")
+```
+
+```text
+Legacy exact ground energy: -1.75620368
+Extension exact ground energy: -1.75620368
+Extension circuit qubits: 7
+Interpretation: one-step sign-configured product formula
+```
+
 ## Notebooks
 
-The notebooks in `notebooks/tutorials/basics/`, stored with their outputs, cover
-the main workflows:
+[`notebooks/tutorials/00_basic_tutorial.ipynb`](../notebooks/tutorials/00_basic_tutorial.ipynb),
+stored with its outputs, walks through the core workflows in one notebook:
 
 - basic energy and ground-state information;
 - circuit inspection;
@@ -190,13 +251,14 @@ the main workflows:
 - quenched free-energy reconstruction; and
 - simulator or hardware backend selection.
 
-`notebooks/tutorials/hardware/` builds up the hardware workflow step by step,
+Tutorials `01–08` in [`notebooks/tutorials/`](../notebooks/tutorials/README.md)
+then build up the workflow step by step,
 from the one-step instrument to a rehearsal of the hardware pilot.
 
 `notebooks/paper_2_adisa_2026_quenched/` contains the executed quickstart, 47-cell teaching
 walkthrough, reproduction notebook, and `configs/paper_2x3.json` for Adisa &
-Cuomo (2026, arXiv:2610.38707), matching `gauge-ite paper` and
-`scripts/reproduce_paper.py`. Additional reference pages live in `docs/`:
+Cuomo (2026, arXiv:2610.38707), matching `gauge-ite paper`. Additional
+reference pages live in `docs/`:
 [concepts](concepts.md), [circuit architectures](circuit_architectures.md),
 [gauge classes](gauge_classes.md), [data dictionary](data_dictionary.md), and
 [paper-to-code map](paper_code_map.md).

@@ -2,12 +2,12 @@
 
 Usage (from the repository root)::
 
-    python scripts/device_like_emulator.py                    # 20000 shots/basis, ~3 min
-    python scripts/device_like_emulator.py --quick            # 4000 shots, 4 inputs, ~1 min
-    python scripts/device_like_emulator.py --no-idle-noise    # Aer gate errors + asymmetric readout only
-    python scripts/device_like_emulator.py --scheduling asap  # idle time as soon as possible
-    python scripts/device_like_emulator.py --gate-order compact  # no barriers, fewest CZ layers
-    python scripts/device_like_emulator.py --terms --output emulator.csv
+    python tools/device_like_emulator.py                    # 20000 shots/basis, ~3 min
+    python tools/device_like_emulator.py --quick            # 4000 shots, 4 inputs, ~1 min
+    python tools/device_like_emulator.py --no-idle-noise    # Aer gate errors + asymmetric readout only
+    python tools/device_like_emulator.py --scheduling asap  # idle time as soon as possible
+    python tools/device_like_emulator.py --gate-order compact  # no barriers, fewest CZ layers
+    python tools/device_like_emulator.py --terms --output emulator.csv
 
 A honeycomb patch is placed on a fake IBM device (FakeFez by default) with the
 calibration-aware embedding of the pilot, and the pilot circuit (pinned gate
@@ -52,7 +52,7 @@ from gauge_simulation.ancilla_resolved.mitigation import ReadoutMitigator
 from gauge_simulation.ancilla_resolved.planted import native_energy
 
 BASES = ("z", "x")
-CONTROL_BITS = (1, 0, 0, 1, 0, 0)  # scripts/configs/pilot_heavy_hex_fez_static_control.json
+CONTROL_BITS = (1, 0, 0, 1, 0, 0)  # tools/configs/pilot_heavy_hex_fez_static_control.json
 
 
 @dataclass(frozen=True)

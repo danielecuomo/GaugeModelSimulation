@@ -46,11 +46,11 @@ from gauge_simulation.ancilla_resolved.heavy_hex import (
 )
 from gauge_simulation.ancilla_resolved.measurements import (
     conditioned_energy_from_counts,
+    direct_energy_from_counts,
     displayed_bits_little_endian,
 )
 from gauge_simulation.ancilla_resolved.planted import (
     cycle_flux_expectations,
-    direct_energy_from_counts,
     native_class_probabilities,
     native_energy,
     per_term_predictions,

@@ -382,7 +382,7 @@ class ReadoutMitigator:
     def cycle_fluxes(
         self, counts: Mapping[str, float], basis: str = "ancilla", *, mitigate: bool = True
     ) -> pd.DataFrame:
-        """Basis-cycle fluxes of the effective signs (columns as ``planted.cycle_fluxes_from_counts``)."""
+        """Basis-cycle fluxes of the effective signs (columns as ``measurements.cycle_fluxes_from_counts``)."""
 
         lattice = self.bundle.spec.lattice
         monomials, weights, signs, combined = self._flux_monomials(counts, basis, mitigate)

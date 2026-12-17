@@ -259,23 +259,21 @@ class Run:
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
     # Method form of the run lifecycle. Each method calls the module function of the
-    # same step, which stays the implementation and keeps working on its own. A
-    # replacement of that function on ``runs`` or on its module (``mock.patch``)
-    # reaches the method; see ``_compat.PatchPoints``.
+    # same step, which stays the implementation and keeps working on its own.
 
     @classmethod
     def create(cls, bundle: CircuitBundle, executor: Any, **options: Any) -> Run:
         """Compile every basis offline and write a new run directory; see :func:`create_run`."""
-        from .lifecycle import _patch_points
+        from .lifecycle import create_run
 
-        return _patch_points("create_run")(bundle, executor, **options)
+        return create_run(bundle, executor, **options)
 
     @classmethod
     def load(cls, path: str | Path) -> Run:
         """Read a run directory or its ``manifest.json``; see :func:`load_run`."""
-        from .lifecycle import _patch_points
+        from .lifecycle import load_run
 
-        return _patch_points("load_run")(path)
+        return load_run(path)
 
     def rebuild_bundle(self) -> CircuitBundle:
         """Rebuild the circuit bundle from the manifest; see :func:`rebuild_bundle`."""
@@ -288,28 +286,27 @@ class Run:
 
         ``bundle`` defaults to the one rebuilt from the manifest.
         """
-        from .lifecycle import _patch_points
+        from .lifecycle import submit_run
 
-        submit_run = _patch_points("submit_run")
         return submit_run(self, executor, bundle if bundle is not None else rebuild_bundle(self))
 
     def refresh(self, *, executor: Any = None) -> dict[str, str]:
         """Ask the provider for the status of unfinished jobs; see :func:`refresh_status`."""
-        from .lifecycle import _patch_points
+        from .lifecycle import refresh_status
 
-        return _patch_points("refresh_status")(self, executor=executor)
+        return refresh_status(self, executor=executor)
 
     def fetch(self, **options: Any) -> dict[str, CircuitExecution]:
         """Collect finished jobs and store their counts; see :func:`fetch_results`."""
-        from .lifecycle import _patch_points
+        from .lifecycle import fetch_results
 
-        return _patch_points("fetch_results")(self, **options)
+        return fetch_results(self, **options)
 
     def analyse(self, **options: Any) -> dict[str, Any]:
         """Decode the stored counts and estimate class energies; see :func:`analyse_run`."""
-        from .analysis import _patch_points
+        from .analysis import analyse_run
 
-        return _patch_points("analyse_run")(self, **options)
+        return analyse_run(self, **options)
 
     def status_table(self):
         """Per-basis status table (DataFrame) for notebooks and inspection."""
@@ -476,10 +473,7 @@ def _rebuild_generic(
 def _rebuild_heavy_hex(
     spec: TFIMSpec, protocol: ITEProtocol, bundle_info: Mapping[str, Any]
 ) -> CircuitBundle:
-    """Rebuild from the embedding JSON and gate order that ``build_heavy_hex_bundle`` stores.
-
-    Manifests without ``heavy_hex_gate_order`` predate the option and used ``"compact"``.
-    """
+    """Rebuild from the embedding JSON and gate order that ``build_heavy_hex_bundle`` stores."""
 
     from ..heavy_hex import HoneycombEmbedding
     from ..workflows import heavy_hex_bundle
@@ -489,6 +483,11 @@ def _rebuild_heavy_hex(
         raise ValueError(
             "The manifest's bundle section has no heavy_hex_embedding; pass bundle= explicitly."
         )
+    gate_order = bundle_info.get("heavy_hex_gate_order")
+    if gate_order is None:
+        raise ValueError(
+            "The manifest's bundle section has no heavy_hex_gate_order; pass bundle= explicitly."
+        )
     basis_bits = protocol.basis_bits if protocol.input_mode == "basis" else None
     return heavy_hex_bundle(
         HoneycombEmbedding.from_dict(data),
@@ -496,7 +495,7 @@ def _rebuild_heavy_hex(
         protocol.beta,
         protocol.input_mode,
         basis_bits,
-        gate_order=bundle_info.get("heavy_hex_gate_order", "compact"),
+        gate_order=gate_order,
     )
 
 

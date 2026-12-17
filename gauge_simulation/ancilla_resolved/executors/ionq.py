@@ -77,8 +77,6 @@ IONQ_NOISE_MODEL_VARIANTS: Mapping[str, tuple[str, ...]] = {
 }
 #: Names IonQ documents as legacy (device retired, noise model kept).
 LEGACY_NOISE_MODELS = ("aria-2",)
-#: Kept for compatibility: every listed name is now documented by IonQ.
-UNVERIFIED_NOISE_MODELS: tuple[str, ...] = ()
 
 #: Basis of the offline all-to-all dry run (two-qubit gate = CNOT).
 GENERIC_ALL_TO_ALL_BASIS = ("rz", "sx", "x", "cx")
@@ -759,5 +757,4 @@ __all__ = [
     "job_groups_for",
     "normalize_backend_name",
     "supported_noise_models",
-    "UNVERIFIED_NOISE_MODELS",
 ]

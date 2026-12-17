@@ -34,7 +34,7 @@ python -m pip install -e ".[dev,notebook]"
 
 ```bash
 # Lint (same scope as CI)
-ruff check gauge_simulation/ancilla_resolved tests scripts --select F
+ruff check gauge_simulation/ancilla_resolved tests tools --select F
 
 # Fast test suite (runs in ~1 min; excludes slow and hardware markers by default)
 python -m pytest -q
@@ -50,13 +50,13 @@ python -m pytest -m slow -q
 
 ## Notebooks
 
-Stored notebooks in `notebooks/tutorials/basics/`,
-`notebooks/tutorials/hardware/`, and `notebooks/paper_2_adisa_2026_quenched/` are kept **with their
+Stored notebooks in `notebooks/tutorials/` and
+`notebooks/paper_2_adisa_2026_quenched/` are kept **with their
 outputs** so they can be read on GitHub without executing them. After editing a notebook, re-execute it cleanly from top
 to bottom in a fresh kernel:
 
 ```bash
-python scripts/execute_notebooks.py path/to/notebook.ipynb
+python tools/execute_notebooks.py path/to/notebook.ipynb
 ```
 
 Static checks in `tests/test_notebooks.py` enforce:

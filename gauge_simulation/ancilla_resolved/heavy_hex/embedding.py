@@ -9,7 +9,6 @@ from statistics import median
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 import warnings
 
-from .._compat import PatchPoints
 from ..models import TFIMSpec
 from ..topology import GraphLattice, complete_cycle_basis, edge_cycle_from_walk
 from .target import (
@@ -20,9 +19,6 @@ from .target import (
     faulty_components,
     qubit_error_scores,
 )
-
-# Replaceable as ``heavy_hex.faulty_components`` (the module before the refactor) or here.
-_patch_points = PatchPoints(__name__, faulty_components)
 
 if TYPE_CHECKING:
     from ..circuits import CircuitBundle
@@ -569,7 +565,7 @@ def _resolve_graph_inputs(
     if faulty_couplers is None:
         faulty_couplers = ()
         if is_backend:
-            faulty_qubits, faulty_couplers = _patch_points("faulty_components")(edges)
+            faulty_qubits, faulty_couplers = faulty_components(edges)
             excluded |= set(faulty_qubits)
     return coupling, excluded, faulty_couplers, backend_name
 

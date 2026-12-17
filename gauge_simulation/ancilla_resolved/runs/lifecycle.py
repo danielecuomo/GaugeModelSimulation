@@ -12,7 +12,6 @@ import uuid
 
 from qiskit import QuantumCircuit, qpy
 
-from .._compat import PatchPoints
 from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
 from ..executors.base import ExecutionJob, check_basis
@@ -33,31 +32,16 @@ from .manifest import (
 )
 
 
-# An executor without the run-lifecycle hooks of BackendExecutor (an object
-# that only sets ``provider``) is recorded as runs recorded it before the hooks.
-_HOOKLESS_OPTION_NAMES: Mapping[str, tuple[str, ...]] = {
-    "ibm": ("initial_layout", "require_swap_free", "seed_transpiler", "readout_calibration"),
-    "ionq": ("noise_model", "error_mitigation", "input_instances", "mixed_input"),
-}
-
-
 def _hook(executor: Any, name: str) -> Callable[..., Any] | None:
     hook = getattr(executor, name, None)
     return hook if callable(hook) else None
-
-
-def _provider(executor: Any) -> str:
-    return str(getattr(executor, "provider", ""))
 
 
 def executor_options(executor: Any) -> dict[str, Any]:
     """Provider-specific executor settings worth recording (never credentials)."""
 
     run_options = _hook(executor, "run_options")
-    if run_options is not None:
-        return _clean(run_options())
-    names = _HOOKLESS_OPTION_NAMES.get(_provider(executor), ())
-    return _clean({name: getattr(executor, name) for name in names if hasattr(executor, name)})
+    return _clean(run_options()) if run_options is not None else {}
 
 
 # ------------------------------------------------------------ plan helpers
@@ -82,29 +66,12 @@ def _save_circuits(path: Path, circuits: Sequence[QuantumCircuit]) -> None:
 
 def _local_backend(executor: Any, plans: Mapping[str, Any]) -> bool:
     is_local_run = _hook(executor, "is_local_run")
-    if is_local_run is not None:
-        return bool(is_local_run(plans))
-    provider = _provider(executor)
-    if provider in ("aer", "planted"):
-        return True
-    if provider == "ionq":
-        return not bool(getattr(executor, "remote", True))
-    if provider == "ibm":
-        from ..executors.ibm import IBMRuntimeExecutor
-
-        return IBMRuntimeExecutor.is_local_run(executor, plans)  # reads only the plans
-    return False
+    return bool(is_local_run(plans)) if is_local_run is not None else False
 
 
 def _calibration(executor: Any, plans: Mapping[str, Any]) -> dict[str, Any] | None:
     run_calibration = _hook(executor, "run_calibration")
-    if run_calibration is not None:
-        return run_calibration(plans)
-    if _provider(executor) == "ibm":
-        from ..executors.ibm import IBMRuntimeExecutor
-
-        return IBMRuntimeExecutor.run_calibration(executor, plans)  # reads only the plans
-    return None
+    return run_calibration(plans) if run_calibration is not None else None
 
 
 def _default_run_id(provider: str, backend: str, bundle: CircuitBundle) -> str:
@@ -184,7 +151,7 @@ def _bundle_info(bundle: CircuitBundle) -> dict[str, Any]:
     embedding = metadata.get("heavy_hex_embedding")
     if embedding is not None:
         info["heavy_hex_embedding"] = embedding
-        info["heavy_hex_gate_order"] = metadata.get("gate_order", "compact")
+        info["heavy_hex_gate_order"] = metadata["gate_order"]
     return info
 
 
@@ -411,7 +378,7 @@ def _retriever(run: Run, executor: Any) -> Any:
     """``executor``, checked against the run's provider, or one built from the manifest."""
 
     if executor is None:
-        return _patch_points("executor_for_run")(run.manifest)
+        return executor_for_run(run.manifest)
     provider = getattr(executor, "provider", None)
     if provider is not None and provider != run.manifest.provider:
         raise ValueError(
@@ -539,15 +506,3 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
     run.manifest = replace(run.manifest, jobs=tuple(updated))
     run.save()
     return {record.basis: record.status for record in run.manifest.jobs}
-
-
-# Replaceable as ``runs.<name>`` (the module before the refactor) or here.
-_patch_points = PatchPoints(
-    __name__,
-    create_run,
-    executor_for_run,
-    fetch_results,
-    load_run,
-    refresh_status,
-    submit_run,
-)

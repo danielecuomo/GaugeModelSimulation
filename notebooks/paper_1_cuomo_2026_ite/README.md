@@ -25,5 +25,6 @@ They use the legacy object-oriented TFIM/XY API (`gauge_simulation.models`,
   derivations.
 
 For the newer ancilla-resolved extension, see
-[`../tutorials/`](../tutorials/README.md) and
+[comparing with the legacy API](../../docs/ancilla_resolved.md#comparing-with-the-legacy-api),
+[`../tutorials/`](../tutorials/README.md), and
 [`../paper_2_adisa_2026_quenched/`](../paper_2_adisa_2026_quenched/README.md).
