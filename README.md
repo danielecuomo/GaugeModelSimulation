@@ -75,14 +75,18 @@ without a Fortran compiler. Use it on Python 3.12 only:
 
 ## Repository layout
 
+Most users only need `gauge_simulation/`, `notebooks/`, and `docs/` (plus the
+installed `gauge-ite` CLI). `scripts/` holds auxiliary maintenance and
+validation tools, and `tests/` is the test suite.
+
 | Path | Contents |
 |---|---|
 | `gauge_simulation/` | The package: the legacy TFIM/XY API and the `ancilla_resolved` extension |
 | `notebooks/tutorials/` | Nine executed tutorials (`00–08`): core API tour (`00`) through offline hardware-pilot rehearsal (`01–08`) |
 | `notebooks/paper_1_cuomo_2026_ite/` | Original legacy TFIM/XY notebooks (Cuomo & van Leeuwen, *Phys. Scr.* 2026) |
 | `notebooks/paper_2_adisa_2026_quenched/` | Quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` (Adisa & Cuomo, arXiv:2610.38707) |
-| `docs/` | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
-| `scripts/` | Notebook execution, the experiment runner, validation studies, and `configs/` (JSON batch-run configs) |
+| [`docs/`](docs/README.md) | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
+| [`scripts/`](scripts/README.md) | Auxiliary maintenance & offline validation scripts (notebook re-execution, doc-benchmark sweeps, plus the `run_experiment.py` JSON batch runner and `configs/`) |
 | `tests/` | The test suite: `python -m pytest` |
 
 The notebooks in `tutorials/` and `paper_2_adisa_2026_quenched/` are stored with their outputs, so they

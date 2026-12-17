@@ -43,4 +43,4 @@ in the background (`... > execute.log 2>&1 &`).
 - [Comparing with the legacy API](../../docs/ancilla_resolved.md#comparing-with-the-legacy-api):
   side-by-side snippet of the original Cuomo & van Leeuwen (2026) API and `ancilla_resolved`.
 - [`../../docs/`](../../docs/README.md): extension guide, conventions, physics derivations, hardware runbook.
-- [`../../scripts/`](../../scripts): experiment runner, validation runs, and studies quoted in the docs.
+- [`../../scripts/`](../../scripts/README.md): auxiliary maintenance tools, JSON batch runner, and offline validation studies quoted in the docs.
