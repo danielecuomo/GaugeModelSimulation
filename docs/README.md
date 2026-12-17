@@ -8,7 +8,7 @@ see [`notebooks/tutorials/`](../notebooks/tutorials/README.md) and
 
 | Document | Contents |
 |---|---|
-| [ancilla_resolved.md](ancilla_resolved.md) | Extension overview, legacy API comparison, basic simulation, CLI, saved outputs, and package architecture |
+| [ancilla_resolved.md](ancilla_resolved.md) | Extension overview, comparison of the two APIs, basic simulation, CLI, saved outputs, and package architecture |
 | [concepts.md](concepts.md) | Plain-language glossary (branches, gauge classes, annealed vs quenched, distances) |
 | [circuit_architectures.md](circuit_architectures.md) | Coherent reuse, fresh trajectory, measure-reset, and persistent records |
 | [gauge_classes.md](gauge_classes.md) | Step-by-step decoding from measured Qiskit bitstrings to flux classes |

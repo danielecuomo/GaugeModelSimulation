@@ -83,9 +83,9 @@ Static checks in `tests/test_notebooks.py` enforce:
 
 ## Conventions & compatibility
 
-- **Legacy API:** keep `gauge_simulation.core`, `hamiltonian`, `models`,
-  `plotting`, and `legacy` working so the published notebooks in
-  `notebooks/paper_1_cuomo_2026_ite/` remain reproducible.
+- **TFIM/XY API:** keep `gauge_simulation.core`, `hamiltonian`, `models`,
+  and `plotting` working, so the notebooks in
+  `notebooks/paper_1_cuomo_2026_ite/` stay reproducible.
 - **Adisa & Cuomo (2026) API:** preserve the public helpers used by
   `gauge_simulation.ancilla_resolved.paper` and the `gauge-ite run --save`
   folder layout documented in [docs/data_dictionary.md](docs/data_dictionary.md).
@@ -103,7 +103,6 @@ Static checks in `tests/test_notebooks.py` enforce:
    `git switch --no-track -c fix/my-change origin/main`).
 2. Keep commits focused and include tests for bug fixes or new behavior.
 3. Add a line to [CHANGELOG.md](CHANGELOG.md) under *Unreleased* for any user-facing
-   change. Changes that can break existing code or change results go under
-   *Breaking changes*, together with what to use instead.
+   change (breaking ones under *Breaking changes*).
 4. Open a pull request against `main` summarizing what changed and which checks
    you ran. Review is routed automatically via `.github/CODEOWNERS` (`@danielecuomo`).

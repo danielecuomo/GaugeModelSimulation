@@ -199,13 +199,12 @@ method on `HoneycombEmbedding`, `CircuitBundle`, `GaugeITEExperiment`, `Run`,
 and `ExperimentResult`; see [Method style](hardware.md#method-style) for the
 mapping.
 
-## Comparing with the legacy API
+## Comparing the two APIs
 
-The original API from Cuomo & van Leeuwen (2026) (`gauge_simulation.models`,
-`gauge_simulation.plotting`, `gauge_simulation.core`, also re-exported as
-`gauge_simulation.legacy`) remains intact for the published notebooks and for
-the **XY** model (which `ancilla_resolved` does not implement). On the uniform
-clean TFIM, both APIs produce the same exact ground energy (verified by
+The TFIM/XY API of Cuomo & van Leeuwen (2026) (`gauge_simulation.models`,
+`gauge_simulation.plotting`, `gauge_simulation.core`) also covers the **XY**
+model, which `ancilla_resolved` does not implement. On the uniform clean TFIM,
+both APIs give the same exact ground energy (checked by
 `tests/test_integration.py`):
 
 ```python
@@ -213,18 +212,18 @@ from gauge_simulation import models
 from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, clean_ground_energy
 from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
 
-# Legacy API (Cuomo & van Leeuwen, 2026)
-legacy_model = models.build_hamiltonian("tfim", [1, 2], trotter_steps=1)
-print(f"Legacy exact ground energy: {legacy_model.exact_ground_state():.8f}")
+# TFIM/XY API (Cuomo & van Leeuwen, 2026)
+model = models.build_hamiltonian("tfim", [1, 2], trotter_steps=1)
+print(f"TFIM/XY exact ground energy: {model.exact_ground_state():.8f}")
 
 # Ancilla-resolved API (explicit specification and protocol)
 spec = TFIMSpec.rectangular(rows=1, cols=2)
 protocol = ITEProtocol(
     beta=0.75,
     steps=1,
-    angle_mapping="linear",        # historical angle convention
-    architecture="coherent_reuse", # historical ancilla schedule
-    input_mode="purification",     # historical input preparation
+    angle_mapping="linear",        # angle convention of the TFIM/XY API
+    architecture="coherent_reuse", # ancilla schedule of the TFIM/XY API
+    input_mode="purification",     # input preparation of the TFIM/XY API
 )
 bundle = build_tfim_circuit(spec, protocol)
 print(f"Extension exact ground energy: {clean_ground_energy(spec):.8f}")
@@ -233,7 +232,7 @@ print(f"Interpretation: {bundle.interpretation}")
 ```
 
 ```text
-Legacy exact ground energy: -1.75620368
+TFIM/XY exact ground energy: -1.75620368
 Extension exact ground energy: -1.75620368
 Extension circuit qubits: 7
 Interpretation: one-step sign-configured product formula
