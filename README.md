@@ -73,6 +73,9 @@ packages for Python 3.13 or later, so pip tries to compile SciPy and fails
 without a Fortran compiler. Use it on Python 3.12 only:
 `pip install -r requirements.txt && pip install -e .`
 
+Upgrading from an earlier version? [CHANGELOG.md](CHANGELOG.md) lists the breaking
+changes and what to use instead.
+
 ## Repository layout
 
 Most users only need `gauge_simulation/`, `notebooks/`, and `docs/` (plus the
@@ -88,6 +91,7 @@ validation scripts, and `tests/` is the test suite.
 | [`docs/`](docs/README.md) | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
 | [`tools/`](tools/README.md) | Auxiliary maintenance & offline validation scripts (notebook re-execution, doc-benchmark sweeps, plus the `run_experiment.py` JSON batch runner and `configs/`) |
 | `tests/` | The test suite: `python -m pytest` |
+| [`CHANGELOG.md`](CHANGELOG.md) | Notable changes, with the breaking ones and what to use instead |
 
 The notebooks in `tutorials/` and `paper_2_adisa_2026_quenched/` are stored with their outputs, so they
 can be read on GitHub without running anything.

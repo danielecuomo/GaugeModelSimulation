@@ -102,5 +102,8 @@ Static checks in `tests/test_notebooks.py` enforce:
 1. Branch from `main` using a descriptive branch name (e.g.
    `git switch --no-track -c fix/my-change origin/main`).
 2. Keep commits focused and include tests for bug fixes or new behavior.
-3. Open a pull request against `main` summarizing what changed and which checks
+3. Add a line to [CHANGELOG.md](CHANGELOG.md) under *Unreleased* for any user-facing
+   change. Changes that can break existing code or change results go under
+   *Breaking changes*, together with what to use instead.
+4. Open a pull request against `main` summarizing what changed and which checks
    you ran. Review is routed automatically via `.github/CODEOWNERS` (`@danielecuomo`).
