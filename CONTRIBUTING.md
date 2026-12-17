@@ -52,6 +52,11 @@ sweeps, paper table check, and quick notebook re-executions):
 python -m pytest -m slow -q
 ```
 
+The slow suite takes about 7 minutes and 2 GB of RAM. CI runs the fast suite on
+Python 3.11–3.14 for every pull request and for pushes to `main` and
+`hardware_run`. Anyone with write access can also start it on any branch from
+**Actions → tests → Run workflow**, which adds the slow suite (Python 3.13).
+
 ## Notebooks
 
 Stored notebooks in `notebooks/tutorials/` and
