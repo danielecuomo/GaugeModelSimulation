@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 import json
 from pathlib import Path
@@ -25,16 +25,22 @@ MANIFEST_NAME = "manifest.json"
 CIRCUIT_STAGES = ("measured", "transpiled", "readout_calibration")
 DONE = "DONE"
 RETRIEVE_FAILED = "RETRIEVE_FAILED"
+#: Status of a basis whose submission stopped part-way: some of its provider jobs
+#: (IonQ groups) were accepted and recorded, the rest were never submitted.
+INCOMPLETE = "INCOMPLETE"
 
 
 @dataclass(frozen=True)
 class JobRecord:
     """Provider job(s) of one measurement basis.
 
-    ``status`` is the provider status (``"QUEUED"``, ``"DONE"``, ...) or
-    ``"RETRIEVE_FAILED"``.  ``counts_path`` is relative to the run directory
-    and set once counts are stored.  ``metadata`` keeps what re-fetching
-    needs (IonQ job grouping, instance shots and basis bits).
+    ``status`` is the provider status (``"QUEUED"``, ``"DONE"``, ...),
+    ``"RETRIEVE_FAILED"``, or ``"INCOMPLETE"`` when the basis's submission
+    stopped part-way (``job_ids`` then holds the jobs that were accepted).
+    ``counts_path`` is relative to the run directory and set once counts are
+    stored.  ``metadata`` keeps what re-fetching needs (IonQ job grouping,
+    instance shots and basis bits) and, after a resubmission, the
+    ``replaced_job_ids`` of the earlier jobs.
     """
 
     basis: str
@@ -206,11 +212,36 @@ class Run:
     def counts_path(self, basis: str) -> Path:
         return self.path / "counts" / f"{check_basis(basis)}.json"
 
-    def load_counts(self, basis: str) -> dict[str, int] | None:
+    def _counts_payload(self, basis: str) -> dict[str, Any] | None:
+        """``counts/<basis>.json``, or ``None`` if missing or written for another job.
+
+        Counts stay tied to the job that produced them: when the basis's record
+        names other job ids (the basis was resubmitted), the stored counts are
+        ignored until the new job's counts are fetched over them.
+        """
+
         path = self.counts_path(basis)
         if not path.exists():
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
+        record = self.manifest.job(basis)
+        stored = {part for part in str(payload.get("job_id") or "").split(",") if part}
+        recorded = {job_id for job_id in (record.job_ids if record else ()) if job_id}
+        if stored and recorded and stored != recorded:
+            return None
+        return payload
+
+    def has_counts(self, basis: str) -> bool:
+        """Whether counts of the basis's recorded job are stored."""
+
+        return self._counts_payload(basis) is not None
+
+    def load_counts(self, basis: str) -> dict[str, int] | None:
+        """Stored counts of the basis's recorded job, else ``None``."""
+
+        payload = self._counts_payload(basis)
+        if payload is None:
+            return None
         return {str(key): int(value) for key, value in payload["counts"].items()}
 
     def load_readout_calibration_counts(self, basis: str) -> dict[str, Any] | None:
@@ -221,10 +252,9 @@ class Run:
         stored with the basis's counts; classical bit ``k`` reads ``qubits[k]``.
         """
 
-        path = self.counts_path(basis)
-        if not path.exists():
+        payload = self._counts_payload(basis)
+        if payload is None:
             return None
-        payload = json.loads(path.read_text(encoding="utf-8"))
         data = (payload.get("metadata") or {}).get("readout_calibration")
         if not data:
             return None
@@ -280,15 +310,20 @@ class Run:
         return rebuild_bundle(self)
 
     def submit(
-        self, executor: Any, bundle: CircuitBundle | None = None
+        self,
+        executor: Any,
+        bundle: CircuitBundle | None = None,
+        *,
+        resubmit: Sequence[str] = (),
     ) -> dict[str, ExecutionJob]:
-        """Submit every basis and record the jobs; see :func:`submit_run`.
+        """Submit the bases without a job and record each job; see :func:`submit_run`.
 
         ``bundle`` defaults to the one rebuilt from the manifest.
         """
         from .lifecycle import submit_run
 
-        return submit_run(self, executor, bundle if bundle is not None else rebuild_bundle(self))
+        bundle = bundle if bundle is not None else rebuild_bundle(self)
+        return submit_run(self, executor, bundle, resubmit=resubmit)
 
     def refresh(self, *, executor: Any = None) -> dict[str, str]:
         """Ask the provider for the status of unfinished jobs; see :func:`refresh_status`."""
@@ -335,7 +370,7 @@ class Run:
                         "status": record.status,
                         "job_ids": ",".join(record.job_ids),
                         "shots": record.shots,
-                        "counts_stored": self.counts_path(basis).exists(),
+                        "counts_stored": self.has_counts(basis),
                         "usage_seconds": record.usage_seconds,
                         "error": record.metadata.get("error"),
                     }

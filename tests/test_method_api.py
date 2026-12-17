@@ -106,7 +106,7 @@ def test_custom_executor_hooks_drive_run_lifecycle_without_provider_branches(tmp
                 loader=lambda raw: raw,
             )
 
-        def submit_for_run(self, bundle, basis: str, plan=None) -> ExecutionJob:
+        def submit_for_run(self, bundle, basis: str, plan=None, *, on_job=None) -> ExecutionJob:
             self.submitted_with_plan.append(basis)
             return self.submit(bundle, basis)
 

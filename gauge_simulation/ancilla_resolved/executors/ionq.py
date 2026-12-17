@@ -29,7 +29,7 @@ submission so no ``pauliexp`` term-ordering convention is relied upon.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 import warnings
@@ -225,6 +225,12 @@ class IonQPlan:
             "problems": list(self.problems),
             "metadata": dict(self.metadata),
         }
+
+
+def _incomplete_submission(raw: Any) -> CircuitExecution:
+    """Loader of a part-submitted basis: its results cannot be decoded."""
+
+    raise ValueError("This basis was only partly submitted; its results cannot be decoded.")
 
 
 def job_groups_for(
@@ -600,7 +606,21 @@ class IonQExecutor(BackendExecutor):
             options["error_mitigation"] = ErrorMitigation[self.error_mitigation.upper()]
         return options
 
-    def submit(self, bundle: CircuitBundle, basis: str = "ancilla") -> ExecutionJob:
+    def submit(
+        self,
+        bundle: CircuitBundle,
+        basis: str = "ancilla",
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
+    ) -> ExecutionJob:
+        """Submit one basis: one provider job per group of input instances.
+
+        ``on_job`` is called after every accepted provider job while groups
+        remain, with an :class:`ExecutionJob` of the jobs accepted so far and
+        the full retrieval metadata, so a caller can save their ids before the
+        next job is submitted (:func:`..runs.submit_run` does).
+        """
+
         basis = check_basis(basis)
         if self.remote and not self.hardware_submission_enabled:
             raise PermissionError(
@@ -616,6 +636,21 @@ class IonQExecutor(BackendExecutor):
         instance_shots = tuple(shots for _, shots in variants)
         bits = tuple(variant.protocol.basis_bits for variant, _ in variants)
         groups = job_groups_for(instance_shots, self.one_job_per_instance(dynamic))
+        label = (
+            backend_name(backend)
+            if not isinstance(self.backend_selection, str)
+            else self.backend_label
+        )
+        job_metadata = {
+            "basis": basis,
+            "job_groups": [list(group) for group in groups],
+            "instance_shots": list(instance_shots),
+            "instance_basis_bits": [
+                None if row is None else "".join(str(bit) for bit in row) for row in bits
+            ],
+            "input_strategy": self.input_strategy(bundle),
+            "dynamic": dynamic,
+        }
         raw_jobs = []
         for job_index, group in enumerate(groups):
             circuits = [transpiled[index] for index in group]
@@ -627,11 +662,17 @@ class IonQExecutor(BackendExecutor):
                     **self._run_options(job_index, basis),
                 )
             )
-        label = (
-            backend_name(backend)
-            if not isinstance(self.backend_selection, str)
-            else self.backend_label
-        )
+            if on_job is not None and len(raw_jobs) < len(groups):
+                on_job(
+                    ExecutionJob(
+                        provider=self.provider,
+                        backend=label,
+                        raw_jobs=raw_jobs,
+                        loader=_incomplete_submission,
+                        job_ids=tuple(raw_job_id(job) or "" for job in raw_jobs),
+                        metadata=job_metadata,
+                    )
+                )
         identifiers = tuple(raw_job_id(job) or "" for job in raw_jobs)
 
         def load(raw) -> CircuitExecution:
@@ -661,17 +702,20 @@ class IonQExecutor(BackendExecutor):
             raw_jobs=raw_jobs,
             loader=load,
             job_ids=identifiers,
-            metadata={
-                "basis": basis,
-                "job_groups": [list(group) for group in groups],
-                "instance_shots": list(instance_shots),
-                "instance_basis_bits": [
-                    None if row is None else "".join(str(bit) for bit in row) for row in bits
-                ],
-                "input_strategy": self.input_strategy(bundle),
-                "dynamic": dynamic,
-            },
+            metadata=job_metadata,
         )
+
+    def submit_for_run(
+        self,
+        bundle: CircuitBundle,
+        basis: str,
+        plan: Any = None,
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
+    ) -> ExecutionJob:
+        """Submit one basis of a saved run (recompiled with the same seeded instances)."""
+
+        return self.submit(bundle, basis, on_job=on_job)
 
     # -------------------------------------------------------------- retrieval
     def retrieve_job(self, job_id: str):

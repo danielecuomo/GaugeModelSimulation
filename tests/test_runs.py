@@ -524,3 +524,151 @@ def test_backend_executors_with_submit_plan_submit_saved_plans_as_compiled() -> 
     executor.submit_for_run(None, "x", None)
     executor.submit_for_run(None, "x", SimpleNamespace(basis="x", instances=()))
     assert executor.calls == [("submit_plan", "z"), ("submit", "x"), ("submit", "x")]
+
+
+# ------------------------------------------------- job recovery (PR #8 review)
+class _SecondSubmissionFails:
+    """IBM-like executor: accepts the Z job, then the connection drops on X."""
+
+    provider = "ibm"
+
+    def __init__(self, prefix: str = "job", fail: bool = True) -> None:
+        self.prefix, self.fail, self.submitted = prefix, fail, []
+
+    def submit_for_run(self, bundle, basis, plan=None, *, on_job=None) -> ExecutionJob:
+        self.submitted.append(basis)
+        if self.fail and basis == "x":
+            raise ConnectionError("connection dropped while submitting x")
+        return ExecutionJob(
+            provider="ibm",
+            backend="fake_fez",
+            raw_job=SimpleNamespace(job_id=lambda: f"{self.prefix}-{basis}", status=lambda: "QUEUED"),
+            loader=lambda raw: raw,
+            metadata={"basis": basis, "shots": 4},
+        )
+
+
+def test_a_failed_second_submission_keeps_the_first_job_retrievable_by_id(tmp_path) -> None:
+    bundle = _basis_bundle()
+    executor = IBMRuntimeExecutor(backend="fake_fez", shots=4, optimization_level=1)
+    run = create_run(bundle, executor, root=tmp_path, run_id="ibm", include_calibration=False)
+    run.manifest = replace(run.manifest, local_backend=False)  # as if sent to a real QPU
+    with pytest.raises(ConnectionError, match="while submitting x"):
+        submit_run(run, _SecondSubmissionFails(), bundle)
+
+    reloaded = load_run(run.path)
+    assert [(r.basis, r.job_ids, r.status) for r in reloaded.manifest.jobs] == [
+        ("z", ("job-z",), "QUEUED")
+    ]
+    queue = {"job-z": _RuntimeJob("DONE", ["01101", "00000", "01101", "10010"])}
+    fetched = fetch_results(reloaded, executor=SimpleNamespace(retrieve_job=queue.get))
+    assert set(fetched) == {"z"} and fetched["z"].job_id == "job-z"
+
+    retry = _SecondSubmissionFails(fail=False)
+    assert set(submit_run(load_run(run.path), retry, bundle)) == {"x"}
+    assert retry.submitted == ["x"]  # the accepted Z job is not paid for twice
+    assert [(r.basis, r.job_ids, r.status) for r in load_run(run.path).manifest.jobs] == [
+        ("z", ("job-z",), "DONE"),
+        ("x", ("job-x",), "QUEUED"),
+    ]
+
+    failed = load_run(run.path)  # a job that failed at the provider is submitted again
+    failed.manifest = replace(
+        failed.manifest,
+        jobs=tuple(replace(r, status="ERROR") if r.basis == "x" else r for r in failed.manifest.jobs),
+    )
+    failed.save()
+    again = _SecondSubmissionFails(prefix="job2", fail=False)
+    submit_run(load_run(run.path), again, bundle)
+    x_record = load_run(run.path).manifest.job("x")
+    assert again.submitted == ["x"] and x_record.job_ids == ("job2-x",)
+    assert x_record.metadata["replaced_job_ids"] == ["job-x"]
+
+
+class _FailingIonQBackend(_KeepingIonQBackend):
+    """Keeps jobs by id like the remote backend, but the n-th submission times out."""
+
+    def __init__(self, fail_on_call: int) -> None:
+        super().__init__()
+        self.fail_on_call, self.calls = fail_on_call, 0
+
+    def run(self, run_input, **options):
+        self.calls += 1
+        if self.calls == self.fail_on_call:
+            raise TimeoutError("IonQ API timed out")
+        return super().run(run_input, **options)
+
+
+def test_ionq_jobs_of_a_basis_are_saved_one_by_one(tmp_path) -> None:
+    backend = _FailingIonQBackend(fail_on_call=2)
+    provider = SimpleNamespace(get_backend=lambda name: backend)
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
+    executor = IonQExecutor(
+        "simulator",
+        shots=50,
+        input_instances=4,
+        noise_model="ideal",
+        submit=True,
+        seed=11,
+        provider=provider,
+    )
+    assert executor.one_job_per_instance(dynamic=False)  # four provider jobs per basis
+    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
+        run = create_run(bundle, executor, root=tmp_path, run_id="ionq")
+    with pytest.raises(TimeoutError, match="timed out"):
+        submit_run(run, executor, bundle)
+
+    record = load_run(run.path).manifest.job("z")
+    assert record.status == "INCOMPLETE" and record.job_ids == ("ionq-1",)
+    assert record.metadata["job_groups"] == [[0], [1], [2], [3]]
+    assert len(record.metadata["instance_basis_bits"]) == 4
+    later = IonQExecutor("simulator", noise_model="ideal", provider=provider)
+    assert later.retrieve_job(record.job_ids[0]) is backend.stored["ionq-1"]
+
+    # A part-submitted basis is neither decoded nor submitted again by accident.
+    assert fetch_results(load_run(run.path), executor=later) == {}
+    assert refresh_status(load_run(run.path), executor=later) == {"z": "INCOMPLETE"}
+    calls = backend.calls
+    with pytest.raises(ValueError, match="only partly submitted.*ionq-1"):
+        submit_run(load_run(run.path), executor, bundle)
+    assert backend.calls == calls
+
+    jobs = submit_run(load_run(run.path), executor, bundle, resubmit=["z"])
+    z_record = load_run(run.path).manifest.job("z")
+    assert z_record.job_ids == jobs["z"].job_ids and len(z_record.job_ids) == 4
+    assert z_record.status == "DONE" and z_record.metadata["replaced_job_ids"] == ["ionq-1"]
+    fetched = fetch_results(load_run(run.path), executor=later)
+    assert fetched["z"].counts == jobs["z"].result().counts
+
+
+def test_counts_of_a_replaced_job_are_not_reused(tmp_path) -> None:
+    run = _pending_ibm_run(tmp_path)
+    first = {"job-z": _RuntimeJob("DONE", ["00000"] * 4), "job-x": _RuntimeJob("DONE", ["00000"] * 4)}
+    fetch_results(load_run(run.path), executor=SimpleNamespace(retrieve_job=first.get))
+    assert load_run(run.path).load_counts("z") == {"00000": 4}
+
+    replacement = ExecutionJob(
+        provider="ibm",
+        backend="fake_fez",
+        raw_job=SimpleNamespace(job_id=lambda: "job-z2", status=lambda: "DONE"),
+        loader=lambda raw: raw,
+        metadata={"basis": "z", "shots": 4},
+    )
+    record_jobs(load_run(run.path), {"z": replacement})  # already DONE when recorded
+    stale = load_run(run.path)
+    assert stale.manifest.job("z").status == "DONE"
+    assert stale.manifest.job("z").metadata["replaced_job_ids"] == ["job-z"]
+    assert stale.load_counts("z") is None and not stale.has_counts("z")
+    assert not stale.status_table().set_index("basis").loc["z", "counts_stored"]
+    assert analyse_run(stale, write=False)["summary"]["bases_available"] == ["x"]
+
+    second = {"job-z2": _RuntimeJob("DONE", ["10010"] * 4)}
+    fetched = fetch_results(load_run(run.path), executor=SimpleNamespace(retrieve_job=second.get))
+    assert set(fetched) == {"z"} and fetched["z"].job_id == "job-z2"
+    current = load_run(run.path)
+    assert current.load_counts("z") == {"10010": 4}
+    summary = analyse_run(current, write=False)["summary"]
+    expected = conditioned_energy_from_counts(_basis_bundle(), {"10010": 4}, {"00000": 4})
+    old = conditioned_energy_from_counts(_basis_bundle(), {"00000": 4}, {"00000": 4})
+    assert summary["direct_unconditioned_energy"] == expected["direct_unconditioned_energy"]
+    assert expected["direct_unconditioned_energy"] != old["direct_unconditioned_energy"]

@@ -389,13 +389,21 @@ class BackendExecutor(ABC):
         return None
 
     def submit_for_run(
-        self, bundle: CircuitBundle, basis: str, plan: Any = None
+        self,
+        bundle: CircuitBundle,
+        basis: str,
+        plan: Any = None,
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
     ) -> ExecutionJob:
         """Submit one basis of a saved run.
 
         Default: a saved single-circuit ``plan`` is submitted as compiled when
         the executor has ``submit_plan(bundle, plan)``; otherwise the basis is
-        resubmitted via :meth:`submit`.
+        resubmitted via :meth:`submit`.  ``on_job`` is for executors that
+        submit several provider jobs per basis (IonQ): they call it with the
+        jobs accepted so far before submitting the next one.  Executors with
+        one job per basis ignore it; the run saves their job when it returns.
         """
 
         submit_plan = getattr(self, "submit_plan", None)

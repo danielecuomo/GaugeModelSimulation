@@ -459,8 +459,18 @@ QPY file per basis.
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the used qubits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status`, `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors, the `readout_calibration` pubs and qubits) |
+| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, or `INCOMPLETE` when the basis's submission stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`) |
 | `notes` | free text |
+
+**Failures and resubmission.** `submit_run` saves each job in the manifest as soon as
+the provider accepts it, before submitting the next one; an IonQ basis that needs
+several jobs is saved after each of them, as `INCOMPLETE` until all are accepted.
+Calling `submit_run` again after a failure submits only the bases without a live
+job. A failed job (`ERROR`, `CANCELLED`) is submitted again; an `INCOMPLETE` basis
+is refused unless named in `resubmit=[...]`, because that pays again for its
+accepted jobs. Counts belong to the job ids that produced them: after a basis gets
+a new job, fetch and analysis ignore its old `counts/<basis>.json` until the new
+job's counts replace it.
 
 `rebuild_bundle(load_run(dir))` rebuilds the circuit bundle from `model`,
 `protocol` and `bundle`. Rebuilders are registered per bundle kind in
