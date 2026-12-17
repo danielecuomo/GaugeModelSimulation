@@ -259,10 +259,10 @@ def build_heavy_hex_bundle(
     ``build_heavy_hex_bundle(embedding, spec, p.beta, input_strategy=p.input_mode,
     basis_bits=p.basis_bits, gate_order=m["gate_order"])`` rebuilds it from
     ``p = bundle.protocol`` and ``m = bundle.circuit.metadata``.
-    ``input_strategy`` is ``"measure_plus"``, ``"zero"`` or ``"basis"`` (module
+    ``input_strategy`` is ``"measure_plus"``, ``"zero"`` or ``"basis"`` (package
     docstring); ``basis_bits`` (one 0/1 per spin) is required for ``"basis"``
     and refused otherwise. ``gate_order`` is ``"pinned"`` (default) or
-    ``"compact"`` (module docstring): it only reorders commuting gates and adds
+    ``"compact"`` (package docstring): it only reorders commuting gates and adds
     barriers. The embedding is stored as JSON in
     ``circuit.metadata["heavy_hex_embedding"]`` (see :func:`embedding_from_bundle`).
     """

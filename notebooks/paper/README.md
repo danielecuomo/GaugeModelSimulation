@@ -22,9 +22,10 @@ so every notebook imports `gauge_simulation.ancilla_resolved` directly.
   gauge covariance, and input preparation. Runs entirely in memory without
   writing to `runs/` or `artifacts/`.
 - [`paper_reproduction.ipynb`](paper_reproduction.ipynb) — runs
-  `reproduce_paper_results` with the fixed `paper/configs/paper_2x3.json`
-  settings, writing the 17 CSV tables and 6 principal figures (PNG and PDF) to
-  `artifacts/paper` and displaying the summary tables inline.
+  `reproduce_paper_results` with the settings of `paper/configs/paper_2x3.json`
+  (written out in its first code cell; it does not read the file), writing the
+  17 CSV tables and 6 principal figures (PNG and PDF) to `artifacts/paper` and
+  displaying the summary tables inline.
 
 To re-execute these notebooks in place:
 

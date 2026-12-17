@@ -195,3 +195,39 @@ def test_honeycomb_embedding_bundle_and_experiment_methods_match_functions() -> 
 
     with pytest.raises(ValueError, match="bundle must match"):
         GaugeITEExperiment(TFIMSpec.rectangular(2, 2), bundle.protocol, bundle=bundle)
+
+
+def test_with_protocol_keeps_execution_settings_and_heavy_hex_limits() -> None:
+    from dataclasses import replace
+
+    from qiskit_ibm_runtime.fake_provider import FakeFez
+
+    from gauge_simulation.ancilla_resolved import HoneycombEmbedding
+    from gauge_simulation.ancilla_resolved.config import ExecutionConfig
+
+    execution = ExecutionConfig(shots=777, seed=5)
+    generic = GaugeITEExperiment(
+        TFIMSpec.rectangular(2, 2), ITEProtocol(beta=1.0), execution=execution
+    )
+    derived = generic.with_protocol(beta=0.5, steps=2)
+    assert derived.protocol == ITEProtocol(beta=0.5, steps=2)
+    assert derived.execution_config == execution
+    assert derived.executor is generic.executor
+
+    embedding = HoneycombEmbedding.from_backend(FakeFez(), 6, calibration=False)
+    heavy = GaugeITEExperiment.from_bundle(
+        embedding.bundle(1.0, gate_order="compact"), execution=execution
+    )
+    zero = heavy.with_protocol(beta=0.5, input_mode="zero")
+    assert zero.bundle.kind == "heavy_hex"
+    assert zero.protocol == replace(heavy.protocol, beta=0.5, input_mode="zero")
+    assert zero.bundle.circuit.metadata["gate_order"] == "compact"
+    assert zero.execution_config == execution
+    assert heavy.with_protocol(steps=1).bundle.circuit == heavy.bundle.circuit
+    for change in (
+        {"steps": 2},
+        {"angle_mapping": "linear"},
+        {"architecture": "fresh_trajectory"},
+    ):
+        with pytest.raises(ValueError, match=f"not {next(iter(change))}"):
+            heavy.with_protocol(**change)

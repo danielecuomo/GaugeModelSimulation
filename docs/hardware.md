@@ -529,9 +529,10 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
 ## Method style
 
 `HoneycombEmbedding`, `CircuitBundle`, `GaugeITEExperiment`, `Run` and
-`ExperimentResult` offer every step as a method (and render compact HTML summary
-cards in Jupyter notebooks). Each method calls the module function of the same
-step, which keeps working unchanged:
+`ExperimentResult` offer every step as a method. Each method calls the module
+function of the same step, which keeps working unchanged. In Jupyter notebooks,
+`HoneycombEmbedding`, `CompiledPlan`, `Run`, `RunManifest` and `ExperimentResult`
+also display as compact HTML summary cards:
 
 ```python
 emb = HoneycombEmbedding.from_backend(backend, 6)                 # embed_honeycomb
