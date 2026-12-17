@@ -1,0 +1,93 @@
+# Contributing to GaugeModelSimulation
+
+Contributions, bug reports, and documentation improvements are welcome. This
+guide summarizes the development setup, checks, and safety rules used in this
+repository.
+
+## Setup
+
+Python 3.11–3.14 is supported. Create a virtual environment and install the
+package in editable mode with the development and notebook extras:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+python -m pip install -e ".[dev,notebook]"
+```
+
+*(Use `pip install -e ".[test]"` if you do not need `ruff`, `qiskit-ionq`, or Jupyter.)*
+
+## Safety rules
+
+- **Never commit credentials, tokens, API keys, or saved provider profiles.**
+  IBM credentials live in a local Qiskit Runtime profile (`gauge-ite configure ibm`);
+  IonQ uses the `IONQ_API_KEY` environment variable.
+- **Never submit jobs to real quantum hardware or cloud simulators in tests,
+  notebooks, or unapproved runs.** All executors default to `submit=False`;
+  use Aer, `PlantedExecutor`, fake IBM backends (`fake_fez`, ...), or
+  `DeviceLikeEmulator` (`emulator:fake_fez`) for offline development.
+- **Keep generated outputs out of git.** `runs/` (outside the package
+  `gauge_simulation/ancilla_resolved/runs/`), `artifacts/`, and `decoded_counts/`
+  are gitignored.
+
+## Checks to run before opening a PR
+
+```bash
+# Lint (same scope as CI)
+ruff check gauge_simulation/ancilla_resolved tests scripts paper --select F
+
+# Fast test suite (runs in ~1 min; excludes slow and hardware markers by default)
+python -m pytest -q
+```
+
+If you change numerical physics, heavy-hex circuits, readout mitigation, the
+paper-2 workflow, or notebooks, also run the slow suite (numerical sweeps,
+paper-2 table check, and quick notebook re-executions):
+
+```bash
+python -m pytest -m slow -q
+```
+
+## Notebooks
+
+Stored notebooks in `notebooks/ancilla_resolved/`, `notebooks/tutorials/`, and
+`notebooks/paper/` are kept **with their outputs** so they can be read on GitHub
+without executing them. After editing a notebook, re-execute it cleanly from top
+to bottom in a fresh kernel:
+
+```bash
+python scripts/execute_notebooks.py path/to/notebook.ipynb
+```
+
+Static checks in `tests/test_notebooks.py` enforce:
+
+- sequential execution counts `1..N` with no error outputs;
+- plain Python only (no `%` or `!` cell/line magics);
+- no leaked local host paths (`/Users/`, `/home/`, `/tmp/`, `/root/`) or
+  credential-like literals;
+- file size under 2 MB;
+- every tutorial and paper notebook linked from its directory's `README.md`.
+
+## Conventions & compatibility
+
+- **Legacy API:** keep `gauge_simulation.core`, `hamiltonian`, `models`,
+  `plotting`, and `legacy` working so the published notebooks in `notebooks/`
+  remain reproducible.
+- **Paper-2 API:** preserve the public helpers used by
+  `gauge_simulation.ancilla_resolved.paper` and the `gauge-ite run --save`
+  folder layout documented in [docs/data_dictionary.md](docs/data_dictionary.md).
+- **Optional providers:** keep `qiskit-ibm-runtime` and `qiskit-ionq` loaded
+  lazily so importing `gauge_simulation.ancilla_resolved` does not import them.
+- **Architecture:** pure numerical modules (`thermodynamics.py`,
+  `operational.py`, `measurements.py`, `simulation.py`, `estimators.py`) stay
+  functional; use classes where state, lifecycle, or provider polymorphism
+  clarify the code. See the architecture table in
+  [docs/ancilla_resolved.md](docs/ancilla_resolved.md#package-architecture).
+
+## Pull requests
+
+1. Branch from `main` using a descriptive branch name (e.g.
+   `git switch --no-track -c fix/my-change origin/main`).
+2. Keep commits focused and include tests for bug fixes or new behavior.
+3. Open a pull request against `main` summarizing what changed and which checks
+   you ran. Review is routed automatically via `.github/CODEOWNERS` (`@danielecuomo`).

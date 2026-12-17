@@ -5,6 +5,8 @@ The package keeps hardware-provider imports optional. Importing
 without opening a provider session or configuring Matplotlib.
 """
 
+from importlib.metadata import PackageNotFoundError, version as _package_version
+
 from .branches import BranchRecord, record_from_bits, record_from_signs
 from .circuits import CircuitBundle
 from .config import ExecutionConfig, ExperimentConfig
@@ -101,4 +103,7 @@ __all__ = [
     "submit_run",
 ]
 
-__version__ = "0.3.0"
+try:
+    __version__ = _package_version("gauge_simulation")
+except PackageNotFoundError:  # pragma: no cover - uninstalled source checkout
+    __version__ = "0.0.0+unknown"
