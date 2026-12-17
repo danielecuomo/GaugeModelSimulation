@@ -233,12 +233,6 @@ class CompiledPlan:
     backend: Any = field(default=None, repr=False, compare=False)
 
     @property
-    def isa_circuit(self) -> QuantumCircuit:
-        """Alias of :attr:`transpiled_circuit` (IBM terminology)."""
-
-        return self.transpiled_circuit
-
-    @property
     def ok(self) -> bool:
         return not self.problems
 

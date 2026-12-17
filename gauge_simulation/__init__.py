@@ -1,8 +1,8 @@
 """Gauge-invariant imaginary-time simulation.
 
-The historic TFIM/XY API remains available at the package root so the
-published notebooks keep working.  The explicit TFIM extension is available
-as :mod:`gauge_simulation.ancilla_resolved`.
+The TFIM/XY API (:mod:`gauge_simulation.models`, :mod:`gauge_simulation.plotting`)
+is at the package root; the ancilla-resolved TFIM extension is
+:mod:`gauge_simulation.ancilla_resolved`.
 """
 
 from importlib.metadata import PackageNotFoundError, version as _package_version

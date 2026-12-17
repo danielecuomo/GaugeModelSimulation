@@ -300,7 +300,7 @@ def save_experiment_result(
 ) -> RunArtifacts | dict[str, object]:
     """Save a high-level result, while keeping the default path write-free.
 
-    A one-basis class/trajectory run retains the original flat run layout.
+    A one-basis class/trajectory run keeps the flat run layout.
     Energy estimation contains two independently submitted circuits, so its
     Z- and X-basis provenance is stored in sibling subdirectories.
     """
@@ -461,7 +461,7 @@ def quickstart_report(
     protocol: ITEProtocol,
     beta_values: Sequence[float],
 ) -> dict[str, object]:
-    """Return the simple energy summary that replaces the legacy driver."""
+    """Return the energy summary printed by ``gauge-ite quickstart``."""
 
     thermodynamics = clean_thermodynamics(spec, beta_values)
     bundle = build_tfim_circuit(spec, protocol)

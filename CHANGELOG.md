@@ -19,6 +19,8 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 - Each measurement basis now gets its own simulator seed, so seeded samples differ from
   earlier versions. Exact simulations of larger circuits are more accurate (Aer MPS
   `chop_threshold=1e-30`).
+- Two unused aliases were removed: the module `gauge_simulation.legacy` (import from
+  `gauge_simulation`) and `supports_measure_reset` (use `supports_dynamic_circuits`).
 
 ### Added
 

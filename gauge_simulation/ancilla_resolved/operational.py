@@ -262,7 +262,7 @@ def extract_all_coherent_kraus(
     angle_mapping: str = "exact_kraus",
     max_evolution_qubits: int = 16,
 ) -> dict[BranchRecord, np.ndarray]:
-    """Extract every final-record Kraus map of the coherent legacy circuit.
+    """Extract every final-record Kraus map of the coherent (``coherent_reuse``) circuit.
 
     The extraction simulates each system computational-basis input once and
     slices the resulting statevector by the final ancilla record. It is meant
