@@ -1,7 +1,7 @@
 # Concepts in plain language
 
 For a complete worked explanation with executed calculations and plots, open
-[`notebooks/adisa_2026/teaching_walkthrough.ipynb`](../notebooks/adisa_2026/teaching_walkthrough.ipynb).
+[`notebooks/paper_2_adisa_2026_quenched/teaching_walkthrough.ipynb`](../notebooks/paper_2_adisa_2026_quenched/teaching_walkthrough.ipynb).
 
 ## One step
 

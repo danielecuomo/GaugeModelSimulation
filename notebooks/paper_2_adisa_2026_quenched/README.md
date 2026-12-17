@@ -19,7 +19,7 @@ root (both validate `--config` against the fixed paper settings):
 ```bash
 gauge-ite paper --output artifacts/paper
 # or with the explicit config file:
-gauge-ite paper --config notebooks/adisa_2026/configs/paper_2x3.json --output artifacts/paper
+gauge-ite paper --config notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json --output artifacts/paper
 # or via the script wrapper:
 python scripts/reproduce_paper.py --output artifacts/paper
 ```
@@ -58,5 +58,5 @@ link between each paper result and the function that calculates it.
 To re-execute these notebooks in place:
 
 ```bash
-python scripts/execute_notebooks.py notebooks/adisa_2026
+python scripts/execute_notebooks.py notebooks/paper_2_adisa_2026_quenched
 ```

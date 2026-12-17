@@ -1,4 +1,4 @@
-"""Static checks of the executed notebooks (tutorials/basics, tutorials/hardware, adisa_2026).
+"""Static checks of the executed notebooks (tutorials/basics, tutorials/hardware, paper_2_adisa_2026_quenched).
 
 The notebooks are stored with their outputs; these tests do not run them
 (``scripts/execute_notebooks.py`` does, in minutes). They check that every
@@ -20,7 +20,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 RECIPES = ROOT / "notebooks" / "tutorials" / "basics"
 TUTORIALS = ROOT / "notebooks" / "tutorials" / "hardware"
-PAPER = ROOT / "notebooks" / "adisa_2026"
+PAPER = ROOT / "notebooks" / "paper_2_adisa_2026_quenched"
 NOTEBOOKS = (
     sorted(RECIPES.glob("*.ipynb"))
     + sorted(TUTORIALS.glob("*.ipynb"))
@@ -71,7 +71,7 @@ def test_the_series_are_complete_and_indexed() -> None:
     paper_readme = (PAPER / "README.md").read_text(encoding="utf-8")
     for name in paper_notebooks:
         assert f"]({name})" in paper_readme, (
-            f"{name} is not linked from notebooks/adisa_2026/README.md"
+            f"{name} is not linked from notebooks/paper_2_adisa_2026_quenched/README.md"
         )
 
 

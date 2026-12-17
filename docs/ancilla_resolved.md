@@ -193,7 +193,7 @@ the main workflows:
 `notebooks/tutorials/hardware/` builds up the hardware workflow step by step,
 from the one-step instrument to a rehearsal of the hardware pilot.
 
-`notebooks/adisa_2026/` contains the executed quickstart, 47-cell teaching
+`notebooks/paper_2_adisa_2026_quenched/` contains the executed quickstart, 47-cell teaching
 walkthrough, reproduction notebook, and `configs/paper_2x3.json` for Adisa &
 Cuomo (2026, arXiv:2610.38707), matching `gauge-ite paper` and
 `scripts/reproduce_paper.py`. Additional reference pages live in `docs/`:

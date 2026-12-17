@@ -27,7 +27,7 @@ averages.  It has two integrated paths:
 The package allows you to obtain both the **approximate** ground–state energy
 (from the circuit-based imaginary–time method) and the **exact** ground–state
 energy (from diagonalization of the stored Hamiltonian operator). 
-See [`Notebook_Implementation_v1_1.ipynb`](notebooks/cuomo_2026/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
+See [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper_1_cuomo_2026_ite/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
 
 ```python
 from gauge_simulation import models
@@ -70,22 +70,22 @@ without a Fortran compiler. Use it on Python 3.12 only:
 |---|---|
 | `gauge_simulation/` | The package: the legacy TFIM/XY API and the `ancilla_resolved` extension |
 | `notebooks/tutorials/` | `basics/` (one-feature API recipes `00–06`) and `hardware/` (eight-part hardware workflow `01–08`) |
-| `notebooks/cuomo_2026/` | Original legacy TFIM/XY notebooks (Cuomo & van Leeuwen, *Phys. Scr.* 2026) |
-| `notebooks/adisa_2026/` | Quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` (Adisa & Cuomo, arXiv:2610.38707) |
+| `notebooks/paper_1_cuomo_2026_ite/` | Original legacy TFIM/XY notebooks (Cuomo & van Leeuwen, *Phys. Scr.* 2026) |
+| `notebooks/paper_2_adisa_2026_quenched/` | Quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` (Adisa & Cuomo, arXiv:2610.38707) |
 | `docs/` | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
 | `scripts/` | Notebook execution, the experiment runner, validation studies, and `configs/` (JSON batch-run configs) |
 | `tests/` | The test suite: `python -m pytest` |
 
-The notebooks in `tutorials/` and `adisa_2026/` are stored with their outputs, so they
+The notebooks in `tutorials/` and `paper_2_adisa_2026_quenched/` are stored with their outputs, so they
 can be read on GitHub without running anything.
 
 ## Legacy notebooks (Cuomo & van Leeuwen, 2026)
 
-The original notebooks live in [`notebooks/cuomo_2026/`](notebooks/cuomo_2026/README.md), unchanged:
+The original notebooks live in [`notebooks/paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md), unchanged:
 
-- [`Notebook_Implementation_v1_1.ipynb`](notebooks/cuomo_2026/Notebook_Implementation_v1_1.ipynb)
+- [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper_1_cuomo_2026_ite/Notebook_Implementation_v1_1.ipynb)
   is the object-oriented TFIM/XY workflow;
-- [`Notebook_Theory_v1.ipynb`](notebooks/cuomo_2026/Notebook_Theory_v1.ipynb) documents
+- [`Notebook_Theory_v1.ipynb`](notebooks/paper_1_cuomo_2026_ite/Notebook_Theory_v1.ipynb) documents
   the theoretical foundations; and
 - the TFIM and XY notebooks retain the original model-specific derivations.
 
@@ -149,7 +149,7 @@ end to end, the planted reference model, the heavy-hex plan on FakeFez, the run 
 local noise simulator, the device-like emulator study, experiment files with preflight, and a
 rehearsal of the hardware pilot on a local noise model. Nothing in them contacts a QPU.
 `python scripts/execute_notebooks.py` re-executes them alongside the notebooks in
-`notebooks/adisa_2026/` (needs the `notebook` extra).
+`notebooks/paper_2_adisa_2026_quenched/` (needs the `notebook` extra).
 
 ## Quenched-thermodynamics paper reproduction (Adisa & Cuomo, 2026)
 
@@ -164,7 +164,7 @@ gauge-ite paper --output artifacts/paper
 # or: python scripts/reproduce_paper.py --output artifacts/paper
 ```
 
-- **Notebooks & config:** [`notebooks/adisa_2026/`](notebooks/adisa_2026/README.md) — `quickstart.ipynb`,
+- **Notebooks & config:** [`notebooks/paper_2_adisa_2026_quenched/`](notebooks/paper_2_adisa_2026_quenched/README.md) — `quickstart.ipynb`,
   `teaching_walkthrough.ipynb` (fully executed), `paper_reproduction.ipynb`, and `configs/paper_2x3.json`.
 - **Docs:** [paper-to-code map](docs/paper_code_map.md), [concepts](docs/concepts.md),
   [circuit architectures](docs/circuit_architectures.md), [gauge classes](docs/gauge_classes.md),
