@@ -16,7 +16,7 @@ gauge-invariant spin models and thermal-average estimation.
 |---|---|---|---|---|
 | **Legacy TFIM/XY** *(Cuomo & van Leeuwen, 2026)* | `gauge_simulation.models` (also `gauge_simulation.legacy`) | Reproducing the original published notebooks and simulating the **XY** model | None (in-memory) | [`paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md) |
 | **Ancilla-resolved core** *(Adisa & Cuomo, 2026)* | `gauge_simulation.ancilla_resolved` (`TFIMSpec`, `ITEProtocol`, `GaugeITEExperiment`), `gauge-ite` | TFIM circuits with explicit ancilla records, gauge-flux classification, class thermodynamics, quenched reconstruction, and local Aer simulation | Optional flat folder via `gauge-ite run --save` ([schema](docs/data_dictionary.md)) | [Extension guide](docs/ancilla_resolved.md), [`00_basic_tutorial.ipynb`](notebooks/tutorials/00_basic_tutorial.ipynb) |
-| **Hardware & run workflow** *(extends `ancilla_resolved`)* | `heavy_hex`, `IBMRuntimeExecutor`, `IonQExecutor`, `runs` (`Run` / `create_run`), `scripts/run_experiment.py`, `gauge-ite heavy-hex` / `jobs` | SWAP-free IBM heavy-hex embeddings, IonQ execution, offline dry runs, readout mitigation, and resumable remote jobs | Structured `runs/<run_id>/` directory with manifest, calibration & job IDs ([schema](docs/hardware.md)) | [Hardware runbook](docs/hardware.md), [`tutorials/`](notebooks/tutorials/README.md) (`01–08`) |
+| **Hardware & run workflow** *(extends `ancilla_resolved`)* | `heavy_hex`, `IBMRuntimeExecutor`, `IonQExecutor`, `runs` (`Run` / `create_run`), `tools/run_experiment.py`, `gauge-ite heavy-hex` / `jobs` | SWAP-free IBM heavy-hex embeddings, IonQ execution, offline dry runs, readout mitigation, and resumable remote jobs | Structured `runs/<run_id>/` directory with manifest, calibration & job IDs ([schema](docs/hardware.md)) | [Hardware runbook](docs/hardware.md), [`tutorials/`](notebooks/tutorials/README.md) (`01–08`) |
 
 The Adisa & Cuomo (2026) code and the current hardware workflow share the same
 `gauge_simulation.ancilla_resolved` package (no separate migration needed).
@@ -76,8 +76,8 @@ without a Fortran compiler. Use it on Python 3.12 only:
 ## Repository layout
 
 Most users only need `gauge_simulation/`, `notebooks/`, and `docs/` (plus the
-installed `gauge-ite` CLI). `scripts/` holds auxiliary maintenance and
-validation tools, and `tests/` is the test suite.
+installed `gauge-ite` CLI). `tools/` holds auxiliary maintenance and offline
+validation scripts, and `tests/` is the test suite.
 
 | Path | Contents |
 |---|---|
@@ -86,7 +86,7 @@ validation tools, and `tests/` is the test suite.
 | `notebooks/paper_1_cuomo_2026_ite/` | Original legacy TFIM/XY notebooks (Cuomo & van Leeuwen, *Phys. Scr.* 2026) |
 | `notebooks/paper_2_adisa_2026_quenched/` | Quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` (Adisa & Cuomo, arXiv:2610.38707) |
 | [`docs/`](docs/README.md) | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
-| [`scripts/`](scripts/README.md) | Auxiliary maintenance & offline validation scripts (notebook re-execution, doc-benchmark sweeps, plus the `run_experiment.py` JSON batch runner and `configs/`) |
+| [`tools/`](tools/README.md) | Auxiliary maintenance & offline validation scripts (notebook re-execution, doc-benchmark sweeps, plus the `run_experiment.py` JSON batch runner and `configs/`) |
 | `tests/` | The test suite: `python -m pytest` |
 
 The notebooks in `tutorials/` and `paper_2_adisa_2026_quenched/` are stored with their outputs, so they
@@ -159,7 +159,7 @@ tour (`00`), then the one-step instrument, a 2×2 lattice
 end to end, the planted reference model, the heavy-hex plan on FakeFez, the run lifecycle on a
 local noise simulator, the device-like emulator study, experiment files with preflight, and a
 rehearsal of the hardware pilot on a local noise model. Nothing in them contacts a QPU.
-`python scripts/execute_notebooks.py` re-executes them alongside the notebooks in
+`python tools/execute_notebooks.py` re-executes them alongside the notebooks in
 `notebooks/paper_2_adisa_2026_quenched/` (needs the `notebook` extra).
 
 ## Quenched-thermodynamics paper reproduction (Adisa & Cuomo, 2026)
@@ -184,7 +184,7 @@ gauge-ite paper --output artifacts/paper
 
 - Docs: [conventions](docs/conventions.md) (terms, signs, angles, bits), [physics](docs/physics.md) (planted reference model, heavy-hex primitive, input choice, readout mitigation with same-job calibration), [hardware](docs/hardware.md) (providers, run directories, submission, [method style](docs/hardware.md#method-style)).
 - Notebooks: [`03_planted_reference_model.ipynb`](notebooks/tutorials/03_planted_reference_model.ipynb) (closed-form reference), [`04_heavy_hex_plan_on_fake_fez.ipynb`](notebooks/tutorials/04_heavy_hex_plan_on_fake_fez.ipynb) (SWAP-free heavy-hex plan; broken couplers are avoided) and [`08_pilot_rehearsal.ipynb`](notebooks/tutorials/08_pilot_rehearsal.ipynb) (the pilot end to end on a local FakeFez noise model).
-- [`scripts/device_like_emulator.py`](scripts/device_like_emulator.py) runs a patch on `DeviceLikeEmulator` (asymmetric readout, idle relaxation scheduled as late or as soon as possible) and compares inputs, raw and readout-mitigated, for either heavy-hex gate order.
+- [`tools/device_like_emulator.py`](tools/device_like_emulator.py) runs a patch on `DeviceLikeEmulator` (asymmetric readout, idle relaxation scheduled as late or as soon as possible) and compares inputs, raw and readout-mitigated, for either heavy-hex gate order.
 - Executors submit nothing unless created with `submit=True`; credentials stay out of code (IBM: a saved Runtime profile; IonQ: `IONQ_API_KEY`).
 
 ## Contributing

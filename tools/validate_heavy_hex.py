@@ -2,10 +2,10 @@
 
 Usage (from the repository root)::
 
-    python scripts/validate_heavy_hex.py
-    python scripts/validate_heavy_hex.py --quick
-    python scripts/validate_heavy_hex.py --spins 6 14 --betas 1.0 --shots 4000
-    python scripts/validate_heavy_hex.py --output heavy_hex_validation.csv
+    python tools/validate_heavy_hex.py
+    python tools/validate_heavy_hex.py --quick
+    python tools/validate_heavy_hex.py --spins 6 14 --betas 1.0 --shots 4000
+    python tools/validate_heavy_hex.py --output heavy_hex_validation.csv
 
 For every (spins, beta) the script embeds a honeycomb patch on a fake IBM
 device (FakeFez by default), builds the native heavy-hex bundle and samples

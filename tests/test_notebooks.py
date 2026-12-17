@@ -1,7 +1,7 @@
 """Static checks of the executed notebooks (tutorials and paper_2_adisa_2026_quenched).
 
 The notebooks are stored with their outputs; these tests do not run them
-(``scripts/execute_notebooks.py`` does, in minutes). They check that every
+(``tools/execute_notebooks.py`` does, in minutes). They check that every
 notebook is valid, was executed top to bottom in one kernel (execution counts
 1, 2, 3, ... in cell order), finished without errors, contains no local paths
 in its outputs and compiles as plain Python; that the numbered series have no
@@ -75,7 +75,7 @@ def test_notebook_was_executed_in_one_pass_without_errors(path: Path) -> None:
     assert code_cells, "a notebook without code"
     counts = [cell.get("execution_count") for cell in code_cells]
     assert counts == list(range(1, len(code_cells) + 1)), (
-        f"execution counts {counts}: re-run with scripts/execute_notebooks.py"
+        f"execution counts {counts}: re-run with tools/execute_notebooks.py"
     )
     outputs = [output for cell in code_cells for output in cell.get("outputs", [])]
     assert outputs, "the notebook is stored without outputs"
@@ -94,7 +94,7 @@ def test_notebook_holds_no_credentials(path: Path) -> None:
 
 
 #: Notebooks quick enough for the slow suite (about 2.5 minutes together). Tutorials 5, 6
-#: and 8 (1, 6.5 and 2 minutes) are re-executed with ``scripts/execute_notebooks.py``.
+#: and 8 (1, 6.5 and 2 minutes) are re-executed with ``tools/execute_notebooks.py``.
 QUICK = [
     TUTORIALS / name
     for name in (

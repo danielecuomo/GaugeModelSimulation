@@ -1,6 +1,6 @@
-# Scripts
+# Tools
 
-Auxiliary standalone CLI scripts — mostly for repository maintenance and offline
+Auxiliary standalone Python scripts — mostly for repository maintenance and offline
 numerical checks that back up the documentation. **Most users only need the
 `gauge_simulation` package, the installed `gauge-ite` CLI, and
 [`notebooks/`](../notebooks/README.md).**
@@ -17,7 +17,7 @@ batch campaigns from the terminal.
 | [`execute_notebooks.py`](execute_notebooks.py) | Re-execute stored notebooks top to bottom in place (defaults to `notebooks/tutorials/` and `notebooks/paper_2_adisa_2026_quenched/`) | Maintainer tool; requires `pip install -e ".[notebook]"`. |
 
 `configs/` holds the three shipped campaign files consumed by `run_experiment.py`
-(pass explicit paths, e.g. `python scripts/run_experiment.py scripts/configs/pilot_heavy_hex_fez.json --output-root runs`):
+(pass explicit paths, e.g. `python tools/run_experiment.py tools/configs/pilot_heavy_hex_fez.json --output-root runs`):
 
 - [`configs/pilot_heavy_hex_fez.json`](configs/pilot_heavy_hex_fez.json) — IBM `fake_fez` heavy-hex pilot dry run (`measure_plus` input, same-job readout calibration).
 - [`configs/pilot_heavy_hex_fez_static_control.json`](configs/pilot_heavy_hex_fez_static_control.json) — matching static-basis control on the 6-spin patch.

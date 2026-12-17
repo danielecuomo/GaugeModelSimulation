@@ -34,7 +34,7 @@ python -m pip install -e ".[dev,notebook]"
 
 ```bash
 # Lint (same scope as CI)
-ruff check gauge_simulation/ancilla_resolved tests scripts --select F
+ruff check gauge_simulation/ancilla_resolved tests tools --select F
 
 # Fast test suite (runs in ~1 min; excludes slow and hardware markers by default)
 python -m pytest -q
@@ -56,7 +56,7 @@ outputs** so they can be read on GitHub without executing them. After editing a 
 to bottom in a fresh kernel:
 
 ```bash
-python scripts/execute_notebooks.py path/to/notebook.ipynb
+python tools/execute_notebooks.py path/to/notebook.ipynb
 ```
 
 Static checks in `tests/test_notebooks.py` enforce:

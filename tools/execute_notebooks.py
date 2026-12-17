@@ -8,9 +8,9 @@ device: the notebooks run offline (Aer, fake backends, the planted model).
 
 Examples::
 
-    python scripts/execute_notebooks.py           # tutorials and paper_2_adisa_2026_quenched
-    python scripts/execute_notebooks.py notebooks/tutorials/03_planted_reference_model.ipynb
-    python scripts/execute_notebooks.py --timeout 1800 notebooks/tutorials
+    python tools/execute_notebooks.py           # tutorials and paper_2_adisa_2026_quenched
+    python tools/execute_notebooks.py notebooks/tutorials/03_planted_reference_model.ipynb
+    python tools/execute_notebooks.py --timeout 1800 notebooks/tutorials
 
 Requires ``nbformat``, ``nbclient`` and ``ipykernel`` (``pip install -e ".[notebook]"``).
 """

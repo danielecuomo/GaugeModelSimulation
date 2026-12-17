@@ -56,5 +56,5 @@ link between each paper result and the function that calculates it.
 To re-execute these notebooks in place:
 
 ```bash
-python scripts/execute_notebooks.py notebooks/paper_2_adisa_2026_quenched
+python tools/execute_notebooks.py notebooks/paper_2_adisa_2026_quenched
 ```

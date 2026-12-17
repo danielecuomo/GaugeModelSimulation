@@ -239,7 +239,7 @@ gap of a schedule with the device durations, as late as possible (ALAP, the
 default) or as soon as possible (ASAP). How the device places idle time is
 not published; the two schedules bracket it.
 
-`scripts/device_like_emulator.py` runs the 6-spin patch with 20000 shots per
+`tools/device_like_emulator.py` runs the 6-spin patch with 20000 shots per
 basis and six inputs (`measure_plus`, `zero`, basis 111111, 100100, 001011,
 100001; exact $E=-4.852$), and the 14-spin patch with 10000 shots and four
 inputs (`measure_plus`, `zero`, all ones, 00101110000110; exact
@@ -288,7 +288,7 @@ ASAP (0.942), and a single barrier after the bond measurements instead of the
 pins fixes bond 7 under ALAP but makes the spins wait longer (0.959,
 $\chi^2=38.7$). The pinned order is therefore the default. The comparison has
 to be repeated on the device:
-`scripts/configs/pilot_heavy_hex_fez_static_control.json` is the static-input
+`tools/configs/pilot_heavy_hex_fez_static_control.json` is the static-input
 control for the `measure_plus` pilot.
 
 ## 6. Readout-error mitigation
@@ -413,7 +413,7 @@ factor $(1-2\varepsilon)^{-2}\approx1+4\varepsilon$ for symmetric errors (1.2 % 
 $\varepsilon=0.003$), and by $\approx4\varepsilon\,y_ay_b$ to leading order for asymmetric
 ones.
 
-**Checks** (`tests/test_readout_calibration.py`; `python scripts/readout_model_check.py`):
+**Checks** (`tests/test_readout_calibration.py`; `python tools/readout_model_check.py`):
 the $p$-values equal `scipy.stats.fisher_exact(..., alternative="greater")`. Simulated
 calibrations at the pilot's size (18 qubits, 3 jobs, 4000 shots, 918 tests per run;
 $P(1|0)$ 0.4–2 %, $P(0|1)$ 1–5 %), 300 runs with independent flips: family-wise
@@ -448,7 +448,7 @@ about $10^{-12}$ (hexagon: $6\times10^{-13}$, all 262144 outcomes kept), and
 the truncation threshold makes no visible difference.
 `tests/test_aer_backend.py` guards the 4-cycle case.
 
-**Sampling sweep.** Produced by `python scripts/validate_heavy_hex.py`
+**Sampling sweep.** Produced by `python tools/validate_heavy_hex.py`
 (FakeFez embeddings, noiseless MPS sampler, ancilla/Z/X bases). Each row has 14,
 34 or 58 checked quantities (per-term correlators, fluxes, direct energy).
 Columns:

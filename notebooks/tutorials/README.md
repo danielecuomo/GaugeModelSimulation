@@ -19,7 +19,7 @@ the repository.
 | 4 | [`04_heavy_hex_plan_on_fake_fez.ipynb`](04_heavy_hex_plan_on_fake_fez.ipynb) | SWAP-free honeycomb patches on FakeFez avoiding broken couplers, a device map, the term-to-qubit map, per-basis compile checks, QPU-time estimates, gate orders, an Aer check of the device circuit, the `gauge-ite heavy-hex` report | 6 s |
 | 5 | [`05_run_lifecycle_offline.ipynb`](05_run_lifecycle_offline.ipynb) | One run end to end on a local FakeFez noise simulator: `create_run` → `submit_run` → `fetch_results` → `analyse_run`, the manifest, readout mitigation with same-job calibration, drift and flip-correlation tests, re-analysis from disk | 61 s |
 | 6 | [`06_device_like_emulator.ipynb`](06_device_like_emulator.ipynb) | Why non-covariant noise makes the input matter; idle windows of `pinned` vs `compact` under ALAP/ASAP schedules; inputs × gate orders × schedules on `DeviceLikeEmulator`, raw and mitigated; the readout law of the mixed input; a replication; independent Aer random streams | 6.5 min |
-| 7 | [`07_experiment_files_and_preflight.ipynb`](07_experiment_files_and_preflight.ipynb) | Experiment files: validation (credentials refused), dry-run preflight of the pilot and its control, `scripts/run_experiment.py`, a full planted rehearsal, the IonQ plan, the checklist for a real submission | 23 s |
+| 7 | [`07_experiment_files_and_preflight.ipynb`](07_experiment_files_and_preflight.ipynb) | Experiment files: validation (credentials refused), dry-run preflight of the pilot and its control, `tools/run_experiment.py`, a full planted rehearsal, the IonQ plan, the checklist for a real submission | 23 s |
 | 8 | [`08_pilot_rehearsal.ipynb`](08_pilot_rehearsal.ipynb) | The pilot end to end on a local FakeFez noise model: 6- and 14-spin patches and their resources, ideal (planted) statistics, noisy runs through the IBM path at three $\beta$ values, readout mitigation, energy and flux against $\beta$, class probabilities against the Nishimori law, the static `basis` input next to `measure_plus` | 2 min |
 
 \* On 4 CPU cores; about 11 minutes for the series. Every simulation is seeded, so a
@@ -30,11 +30,11 @@ re-execution with the same package versions reproduces the numbers (checked for 
 
 ```bash
 python -m pip install -e ".[notebook]"
-python scripts/execute_notebooks.py                       # tutorials/ and paper_2_adisa_2026_quenched/, in order
-python scripts/execute_notebooks.py notebooks/tutorials/03_planted_reference_model.ipynb
+python tools/execute_notebooks.py                       # tutorials/ and paper_2_adisa_2026_quenched/, in order
+python tools/execute_notebooks.py notebooks/tutorials/03_planted_reference_model.ipynb
 ```
 
-`scripts/execute_notebooks.py` clears every output, runs the notebook in a fresh kernel from its
+`tools/execute_notebooks.py` clears every output, runs the notebook in a fresh kernel from its
 own folder and writes it back only if no cell failed. Notebook 6 takes several minutes; run it
 in the background (`... > execute.log 2>&1 &`).
 
@@ -43,4 +43,4 @@ in the background (`... > execute.log 2>&1 &`).
 - [Comparing with the legacy API](../../docs/ancilla_resolved.md#comparing-with-the-legacy-api):
   side-by-side snippet of the original Cuomo & van Leeuwen (2026) API and `ancilla_resolved`.
 - [`../../docs/`](../../docs/README.md): extension guide, conventions, physics derivations, hardware runbook.
-- [`../../scripts/`](../../scripts/README.md): auxiliary maintenance tools, JSON batch runner, and offline validation studies quoted in the docs.
+- [`../../tools/`](../../tools/README.md): auxiliary maintenance tools, JSON batch runner, and offline validation studies quoted in the docs.

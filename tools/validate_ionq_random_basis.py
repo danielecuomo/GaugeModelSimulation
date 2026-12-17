@@ -13,7 +13,7 @@ which identifies the setting.  The exact reference takes ~40 s for 2x3.
 
 Example (log the output; takes a few minutes)::
 
-    python scripts/validate_ionq_random_basis.py --rows 2 --cols 3 --beta 0.9 \
+    python tools/validate_ionq_random_basis.py --rows 2 --cols 3 --beta 0.9 \
         --shots 20000 --instances 32 --output validation.json
 """
 

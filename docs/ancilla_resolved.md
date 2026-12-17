@@ -190,7 +190,7 @@ Two on-disk output formats coexist by design:
 - **`gauge-ite run --save`** (and `save_experiment` / `run_and_save`) writes the
   flat output folder documented in the [data dictionary](data_dictionary.md).
 - **`create_run` / `Run.create`** (also `gauge-ite heavy-hex --save` and
-  `scripts/run_experiment.py`) writes a structured `runs/<run_id>/` directory
+  `tools/run_experiment.py`) writes a structured `runs/<run_id>/` directory
   with manifest, calibration snapshot, compiled circuits, and remote job IDs for
   resumable fetching and analysis (documented in [hardware.md](hardware.md)).
 

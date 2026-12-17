@@ -2,9 +2,9 @@
 
 Usage (from the repository root)::
 
-    python scripts/readout_model_check.py            # 300 null runs, 100 per rate; about 1 min
-    python scripts/readout_model_check.py --quick    # 60 null runs, 20 per rate
-    python scripts/readout_model_check.py --qubits 18 --jobs 3 --shots 4000 --seed 2026
+    python tools/readout_model_check.py            # 300 null runs, 100 per rate; about 1 min
+    python tools/readout_model_check.py --quick    # 60 null runs, 20 per rate
+    python tools/readout_model_check.py --qubits 18 --jobs 3 --shots 4000 --seed 2026
 
 Simulates the counts of the same-job readout-calibration circuits (all |0>,
 all |1>) of a run with ``--jobs`` jobs, ``--qubits`` measured qubits and

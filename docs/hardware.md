@@ -102,7 +102,7 @@ the planted model, Aer) until you pass `--submit`.
    observable exactly for an ideal circuit and under Pauli noise, but not
    under amplitude damping or asymmetric readout (`docs/physics.md`,
    section 5). The pilot uses `measure_plus`;
-   `scripts/configs/pilot_heavy_hex_fez_static_control.json` (basis input
+   `tools/configs/pilot_heavy_hex_fez_static_control.json` (basis input
    100100) is its static control.
 
 4. **Save the run directory** (still nothing is submitted):
@@ -182,7 +182,7 @@ the planted model, Aer) until you pass `--submit`.
    device. Both schedule idle time as late as possible; append `:asap`
    (`emulator:fake_fez:asap`, backend name `emulator_fake_fez_asap`) for the
    other bracket, in the CLI and in an experiment file's `backend`.
-   `python scripts/device_like_emulator.py` compares the inputs of
+   `python tools/device_like_emulator.py` compares the inputs of
    the pilot and its control on the emulator, raw and readout-mitigated.
 
 6. **Fetch later, by job id**, from any session:
@@ -308,7 +308,7 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
     seeded uniform basis states, and the shots are split evenly among them.
   - This uses fewer qubits than purification (2x3: 19 instead of 25) and gives
     the same gauge-invariant statistics.
-  - `scripts/validate_ionq_random_basis.py` checks this offline, with Aer
+  - `tools/validate_ionq_random_basis.py` checks this offline, with Aer
     standing in for IonQ. With its defaults (2x3, β = 0.9, 20000 shots per
     basis, 32 instances) it gives −4.995 ± 0.019 against the exact −4.975
     (December 2026).
@@ -322,20 +322,20 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
   - Mid-circuit measurement runs on the simulator only with a noise model.
   - Per-shot memory needs a QPU or a noisy simulator with `memory=True`.
   - `mixed_input=purification` keeps the purification qubits.
-- **Experiment file.** `scripts/configs/ionq_2x2_random_basis.json` holds the 2x2
+- **Experiment file.** `tools/configs/ionq_2x2_random_basis.json` holds the 2x2
   open lattice with the `aria-1` noise model and 32 instances.
 
 ## Experiment files and the runner
 
-`scripts/configs/*.json` describe a batch of runs, one run directory per
+`tools/configs/*.json` describe a batch of runs, one run directory per
 (patch, beta):
 
 ```bash
-python scripts/run_experiment.py scripts/configs/pilot_heavy_hex_fez.json --output-root runs
-python scripts/run_experiment.py scripts/configs/pilot_heavy_hex_fez.json --submit   # go-ahead only
+python tools/run_experiment.py tools/configs/pilot_heavy_hex_fez.json --output-root runs
+python tools/run_experiment.py tools/configs/pilot_heavy_hex_fez.json --submit   # go-ahead only
 ```
 
-`scripts/configs/pilot_heavy_hex_fez_static_control.json` is the control for the
+`tools/configs/pilot_heavy_hex_fez_static_control.json` is the control for the
 pilot: the 6-spin patch at beta = 1 with a fixed `basis` input, which makes the
 circuit static (2 jobs). For the ideal circuit, and for Pauli noise, gauge
 covariance makes its gauge-invariant estimators equal to the `measure_plus`
