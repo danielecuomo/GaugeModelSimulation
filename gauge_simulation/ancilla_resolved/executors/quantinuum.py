@@ -24,7 +24,8 @@ class QuantinuumExecutor(BackendExecutor):
             from pytket.extensions.qiskit import qiskit_to_tk
         except ImportError as exc:  # pragma: no cover - optional dependency
             raise ImportError(
-                "Install `gauge-ite[quantinuum]` to use this executor."
+                'Install the Quantinuum extra to use this executor: '
+                'pip install "gauge_simulation[quantinuum]".'
             ) from exc
         measured = add_final_measurements(bundle, basis=basis)
         tk_circuit = qiskit_to_tk(measured)

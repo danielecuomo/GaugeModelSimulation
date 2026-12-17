@@ -1,13 +1,21 @@
 name: tests
 
 on:
+  # Every other branch is tested through its pull request (one run per commit);
+  # a branch without a pull request gets no run (open a draft one, or run by hand).
   push:
+    branches: [main]
   pull_request:
+  # Actions -> tests -> Run workflow: the fast matrix plus the slow suite, any branch.
   workflow_dispatch:
+  # Weekly on the default branch, to catch new Qiskit/Aer releases within the pins.
+  schedule:
+    - cron: "23 4 * * 1"  # Mondays 04:23 UTC
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -26,8 +34,9 @@ jobs:
         run: python -m pytest -q
 
   slow:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

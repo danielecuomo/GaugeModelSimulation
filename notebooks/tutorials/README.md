@@ -8,7 +8,8 @@ run. Read them on GitHub or in Jupyter without running anything.
 
 Nothing here contacts IBM Quantum or IonQ. The notebooks use Aer, the `FakeFez` snapshot,
 `DeviceLikeEmulator` and the planted model. Run directories go to temporary folders, never into
-the repository.
+the repository. To run the same steps on a real device, see
+[Running on real hardware](#running-on-real-hardware).
 
 | # | Notebook | What it shows | Runtime* |
 |---|---|---|---|
@@ -37,6 +38,42 @@ python tools/execute_notebooks.py notebooks/tutorials/03_planted_reference_model
 `tools/execute_notebooks.py` clears every output, runs the notebook in a fresh kernel from its
 own folder and writes it back only if no cell failed. Notebook 6 takes several minutes; run it
 in the background (`... > execute.log 2>&1 &`).
+
+## Running on real hardware
+
+Notebooks 2 and 4–8 end with an **On real hardware** cell: the same steps on IBM's `ibm_fez` or
+on IonQ, shown as code that is not run. Copy it into a new cell when you mean to send jobs.
+
+**1. Save the key once per computer, in a terminal**, never in a notebook, a script or any file
+in this repository:
+
+- **IBM Quantum:** `gauge-ite configure ibm --profile my-ibm` asks for the API token with a hidden
+  prompt, and IBM's library saves it in `~/.qiskit/qiskit-ibm.json`. Add `--instance <CRN>` if your
+  account has several instances, and check it with `gauge-ite account check --profile my-ibm`.
+  Code then uses only the name `my-ibm`.
+- **IonQ:** set the key in the environment, then start Jupyter (or VS Code) from that terminal so
+  the notebook sees it: `export IONQ_API_KEY=<your key>` on macOS or Linux (add the line to
+  `~/.zshrc` or `~/.bashrc` to keep it), or `setx IONQ_API_KEY "<your key>"` on Windows (then open
+  a new terminal). `qiskit-ionq` reads it when a job is sent or fetched.
+
+**2. Change three things in the code:**
+
+- the backend: `"fake_fez"` or a local simulator becomes `"ibm_fez"`; IonQ's local stand-in becomes
+  `"simulator"` (IonQ's cloud simulator) or a QPU such as `"qpu.aria-1"`;
+- the profile, IBM only: `profile="my-ibm"`;
+- the unlock: `submit=True` in Python, or `--submit` in a terminal. Without it, the IBM and IonQ
+  executors refuse to send anything.
+
+**3. Check before spending QPU time:** compile offline (`executor.compile(...)`, `--dry-run`), let
+IBM validate the jobs without running them (`executor.server_dry_run(...)`, `--server-dry-run`),
+and compare the QPU-time estimate with your budget.
+
+**4. Collect the results later.** `run.submit(...)` returns once the jobs are queued. The run
+folder stores the job ids and the profile name, so any later session can collect them:
+`Run.load(folder).fetch()` in Python, or `gauge-ite jobs status|fetch|analyse <folder>` in a
+terminal.
+
+The full procedures, including the budget, are in [`docs/hardware.md`](../../docs/hardware.md).
 
 ## Related material
 

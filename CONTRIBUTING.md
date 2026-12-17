@@ -15,7 +15,8 @@ source .venv/bin/activate   # Windows: .venv\Scripts\activate
 python -m pip install -e ".[dev,notebook]"
 ```
 
-*(Use `pip install -e ".[test]"` if you do not need `ruff`, `qiskit-ionq`, or Jupyter.)*
+*(Use `pip install -e ".[test,ionq]"` if you do not need `ruff` or JupyterLab; the fast
+test suite needs `qiskit-ionq`.)*
 
 ## Safety rules
 
@@ -23,9 +24,12 @@ python -m pip install -e ".[dev,notebook]"
   IBM credentials live in a local Qiskit Runtime profile (`gauge-ite configure ibm`);
   IonQ uses the `IONQ_API_KEY` environment variable.
 - **Never submit jobs to real quantum hardware or cloud simulators in tests,
-  notebooks, or unapproved runs.** All executors default to `submit=False`;
-  use Aer, `PlantedExecutor`, fake IBM backends (`fake_fez`, ...), or
-  `DeviceLikeEmulator` (`emulator:fake_fez`) for offline development.
+  notebooks, or unapproved runs.** The IBM and IonQ executors send nothing to a
+  provider unless created with `submit=True`; `QuantinuumExecutor` has no such
+  lock and submits to whatever pytket backend it is given. Aer and
+  `PlantedExecutor` run locally. Use Aer, `PlantedExecutor`, fake IBM backends
+  (`fake_fez`, ...), or `DeviceLikeEmulator` (`emulator:fake_fez`) for offline
+  development.
 - **Keep generated outputs out of git.** `runs/` (outside the package
   `gauge_simulation/ancilla_resolved/runs/`), `artifacts/`, and `decoded_counts/`
   are gitignored.
@@ -47,6 +51,15 @@ sweeps, paper table check, and quick notebook re-executions):
 ```bash
 python -m pytest -m slow -q
 ```
+
+The slow suite takes about 7 minutes and 2 GB of RAM.
+
+CI runs the fast suite on Python 3.11–3.14 for every pull request and for pushes
+to `main`. A branch without a pull request gets no CI run: open a pull request (a
+draft is fine), or, with write access, start the workflow on that branch from
+**Actions → tests → Run workflow**, which also runs the slow suite (Python 3.13).
+Both suites also run every Monday on `main`, to catch new Qiskit and Aer releases
+within the supported version ranges.
 
 ## Notebooks
 
