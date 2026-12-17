@@ -38,7 +38,7 @@ test suite needs `qiskit-ionq`.)*
 
 ```bash
 # Lint (same scope as CI)
-ruff check gauge_simulation/ancilla_resolved tests tools --select F
+ruff check gauge_simulation tests tools --select F
 
 # Fast test suite (runs in ~1 min; excludes slow and hardware markers by default)
 python -m pytest -q

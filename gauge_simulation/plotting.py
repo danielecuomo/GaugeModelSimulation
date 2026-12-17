@@ -1,7 +1,6 @@
 # gauge_simulation/plotting.py
 
 import matplotlib.pyplot as plt
-import numpy as np
 
 # A dictionary to map user-friendly names to internal data keys and plot details
 PLOT_DATA_MAP = {
