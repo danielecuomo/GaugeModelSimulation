@@ -8,7 +8,7 @@ device: the notebooks run offline (Aer, fake backends, the planted model).
 
 Examples::
 
-    python scripts/execute_notebooks.py           # tutorials/basics, tutorials/hardware, paper2
+    python scripts/execute_notebooks.py           # tutorials/basics, tutorials/hardware, adisa_2026
     python scripts/execute_notebooks.py notebooks/tutorials/hardware/03_planted_reference_model.ipynb
     python scripts/execute_notebooks.py --timeout 1800 notebooks/tutorials
 
@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TARGETS = (
     ROOT / "notebooks" / "tutorials" / "basics",
     ROOT / "notebooks" / "tutorials" / "hardware",
-    ROOT / "notebooks" / "paper2",
+    ROOT / "notebooks" / "adisa_2026",
 )
 
 
@@ -92,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         nargs="*",
         type=Path,
         default=list(DEFAULT_TARGETS),
-        help="Notebooks or folders (default: tutorials/basics, tutorials/hardware, paper2).",
+        help="Notebooks or folders (default: tutorials/basics, tutorials/hardware, adisa_2026).",
     )
     parser.add_argument("--timeout", type=int, default=1200, help="Seconds per cell (1200).")
     parser.add_argument("--kernel", default="python3", help="Jupyter kernel name (python3).")

@@ -3,7 +3,7 @@
 Reference guides for `gauge_simulation.ancilla_resolved` (for runnable examples,
 see [`notebooks/tutorials/basics/`](../notebooks/tutorials/basics),
 [`notebooks/tutorials/hardware/`](../notebooks/tutorials/hardware/README.md), and
-[`notebooks/paper2/`](../notebooks/paper2/README.md)).
+[`notebooks/adisa_2026/`](../notebooks/adisa_2026/README.md)).
 
 ## Getting started & concepts
 

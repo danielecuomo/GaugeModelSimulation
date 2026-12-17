@@ -14,9 +14,9 @@
 
 Run `gauge-ite paper --output artifacts/paper` or
 `python scripts/reproduce_paper.py --output artifacts/paper` (default config:
-[`notebooks/paper2/configs/paper_2x3.json`](../notebooks/paper2/configs/paper_2x3.json))
+[`notebooks/adisa_2026/configs/paper_2x3.json`](../notebooks/adisa_2026/configs/paper_2x3.json))
 to rebuild all 17 CSV tables and 6 principal figures (PNG + PDF) with the fixed
 default seed, or open
-[`notebooks/paper2/paper_reproduction.ipynb`](../notebooks/paper2/paper_reproduction.ipynb).
+[`notebooks/adisa_2026/paper_reproduction.ipynb`](../notebooks/adisa_2026/paper_reproduction.ipynb).
 The manuscript source and its LaTeX build products are intentionally not part
 of this source-code repository.

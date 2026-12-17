@@ -282,19 +282,21 @@ def test_jobs_status_and_fetch_by_id_for_remote_runs(tmp_path, capsys) -> None:
 
 # ----------------------------------------------------------- experiment files
 def test_experiment_files_are_validated_strictly() -> None:
-    pilot = load_experiment_file(ROOT / "experiments" / "pilot_heavy_hex_fez.json")
+    pilot = load_experiment_file(ROOT / "scripts" / "configs" / "pilot_heavy_hex_fez.json")
     assert [p["spins"] for p in pilot["patches"]] == [6, 14]
     assert (pilot["betas"], pilot["bases"], pilot["input"]) == (
         [0.5, 1.0, 1.5],
         ["ancilla", "z", "x"],
         "measure_plus",
     )
-    ionq = load_experiment_file(ROOT / "experiments" / "ionq_2x2_random_basis.json")
+    ionq = load_experiment_file(ROOT / "scripts" / "configs" / "ionq_2x2_random_basis.json")
     assert ionq["provider_options"]["noise_model"] == "aria-1" and ionq["bases"] == ["z", "x"]
-    control = load_experiment_file(ROOT / "experiments" / "pilot_heavy_hex_fez_static_control.json")
+    control = load_experiment_file(
+        ROOT / "scripts" / "configs" / "pilot_heavy_hex_fez_static_control.json"
+    )
     assert (control["input"], control["betas"], control["bases"]) == ("basis", [1.0], ["z", "x"])
     assert control["patches"][0]["basis_bits"] == [1, 0, 0, 1, 0, 0]
-    for path in sorted((ROOT / "experiments").glob("*.json")):
+    for path in sorted((ROOT / "scripts" / "configs").glob("*.json")):
         load_experiment_file(path)  # every shipped file validates
 
     base = {
@@ -434,7 +436,7 @@ def test_shipped_experiment_files_dry_run_offline(tmp_path) -> None:
     explode = AssertionError("dry run must not submit")
     with mock.patch.object(IBMRuntimeExecutor, "submit_plan", side_effect=explode):
         pilot = run_experiment_file(
-            ROOT / "experiments" / "pilot_heavy_hex_fez.json", output_root=tmp_path
+            ROOT / "scripts" / "configs" / "pilot_heavy_hex_fez.json", output_root=tmp_path
         )
     assert [(r["patch"], r["beta"]) for r in pilot] == [
         (patch, beta) for patch in ("hh6", "hh14") for beta in (0.5, 1.0, 1.5)
@@ -447,7 +449,7 @@ def test_shipped_experiment_files_dry_run_offline(tmp_path) -> None:
     assert 50.0 < sum(row["qpu_time_estimate_seconds"] for row in pilot) < 60.0
     with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no IonQ provider")):
         (ionq,) = run_experiment_file(
-            ROOT / "experiments" / "ionq_2x2_random_basis.json", output_root=tmp_path
+            ROOT / "scripts" / "configs" / "ionq_2x2_random_basis.json", output_root=tmp_path
         )
     all_stats = load_run(ionq["run_dir"]).manifest.compile_stats
     stats = all_stats["z"]

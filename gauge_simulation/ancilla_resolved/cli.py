@@ -895,7 +895,7 @@ def build_parser() -> argparse.ArgumentParser:
     paper.add_argument(
         "--config",
         type=Path,
-        help="Optional JSON config (e.g. notebooks/paper2/configs/paper_2x3.json).",
+        help="Optional JSON config (e.g. notebooks/adisa_2026/configs/paper_2x3.json).",
     )
     paper.add_argument("--output", default="artifacts/paper")
     paper.add_argument(

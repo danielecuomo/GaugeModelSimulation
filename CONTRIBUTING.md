@@ -51,7 +51,7 @@ python -m pytest -m slow -q
 ## Notebooks
 
 Stored notebooks in `notebooks/tutorials/basics/`,
-`notebooks/tutorials/hardware/`, and `notebooks/paper2/` are kept **with their
+`notebooks/tutorials/hardware/`, and `notebooks/adisa_2026/` are kept **with their
 outputs** so they can be read on GitHub without executing them. After editing a notebook, re-execute it cleanly from top
 to bottom in a fresh kernel:
 
@@ -72,7 +72,7 @@ Static checks in `tests/test_notebooks.py` enforce:
 
 - **Legacy API:** keep `gauge_simulation.core`, `hamiltonian`, `models`,
   `plotting`, and `legacy` working so the published notebooks in
-  `notebooks/paper1/` remain reproducible.
+  `notebooks/cuomo_2026/` remain reproducible.
 - **Paper-2 API:** preserve the public helpers used by
   `gauge_simulation.ancilla_resolved.paper` and the `gauge-ite run --save`
   folder layout documented in [docs/data_dictionary.md](docs/data_dictionary.md).

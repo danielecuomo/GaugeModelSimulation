@@ -102,7 +102,7 @@ the planted model, Aer) until you pass `--submit`.
    observable exactly for an ideal circuit and under Pauli noise, but not
    under amplitude damping or asymmetric readout (`docs/physics.md`,
    section 5). The pilot uses `measure_plus`;
-   `experiments/pilot_heavy_hex_fez_static_control.json` (basis input
+   `scripts/configs/pilot_heavy_hex_fez_static_control.json` (basis input
    100100) is its static control.
 
 4. **Save the run directory** (still nothing is submitted):
@@ -322,20 +322,20 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
   - Mid-circuit measurement runs on the simulator only with a noise model.
   - Per-shot memory needs a QPU or a noisy simulator with `memory=True`.
   - `mixed_input=purification` keeps the purification qubits.
-- **Experiment file.** `experiments/ionq_2x2_random_basis.json` holds the 2x2
+- **Experiment file.** `scripts/configs/ionq_2x2_random_basis.json` holds the 2x2
   open lattice with the `aria-1` noise model and 32 instances.
 
 ## Experiment files and the runner
 
-`experiments/*.json` describe a batch of runs, one run directory per
+`scripts/configs/*.json` describe a batch of runs, one run directory per
 (patch, beta):
 
 ```bash
-python scripts/run_experiment.py experiments/pilot_heavy_hex_fez.json --output-root runs
-python scripts/run_experiment.py experiments/pilot_heavy_hex_fez.json --submit   # go-ahead only
+python scripts/run_experiment.py scripts/configs/pilot_heavy_hex_fez.json --output-root runs
+python scripts/run_experiment.py scripts/configs/pilot_heavy_hex_fez.json --submit   # go-ahead only
 ```
 
-`experiments/pilot_heavy_hex_fez_static_control.json` is the control for the
+`scripts/configs/pilot_heavy_hex_fez_static_control.json` is the control for the
 pilot: the 6-spin patch at beta = 1 with a fixed `basis` input, which makes the
 circuit static (2 jobs). For the ideal circuit, and for Pauli noise, gauge
 covariance makes its gauge-invariant estimators equal to the `measure_plus`

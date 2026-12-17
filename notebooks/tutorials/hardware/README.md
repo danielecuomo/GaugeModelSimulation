@@ -28,7 +28,7 @@ re-execution with the same package versions reproduces the numbers (checked for 
 
 ```bash
 python -m pip install -e ".[notebook]"
-python scripts/execute_notebooks.py                       # ../basics, these, and ../../paper2, in order
+python scripts/execute_notebooks.py                       # ../basics, these, and ../../adisa_2026, in order
 python scripts/execute_notebooks.py notebooks/tutorials/hardware/03_planted_reference_model.ipynb
 ```
 

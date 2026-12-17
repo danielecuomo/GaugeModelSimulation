@@ -52,7 +52,7 @@ from gauge_simulation.ancilla_resolved.mitigation import ReadoutMitigator
 from gauge_simulation.ancilla_resolved.planted import native_energy
 
 BASES = ("z", "x")
-CONTROL_BITS = (1, 0, 0, 1, 0, 0)  # experiments/pilot_heavy_hex_fez_static_control.json
+CONTROL_BITS = (1, 0, 0, 1, 0, 0)  # scripts/configs/pilot_heavy_hex_fez_static_control.json
 
 
 @dataclass(frozen=True)

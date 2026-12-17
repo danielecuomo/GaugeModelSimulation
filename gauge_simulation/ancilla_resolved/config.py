@@ -214,7 +214,7 @@ class ExperimentConfig:
 
 
 # ----------------------------------------------------------- experiment files
-#: Schema tag of declarative experiment files (``experiments/*.json``).
+#: Schema tag of declarative experiment files (``scripts/configs/*.json``).
 EXPERIMENT_SCHEMA = "gauge-ite-experiment/1"
 #: Input strategies of heavy-hex bundles (``build_heavy_hex_bundle``).
 HEAVY_HEX_INPUTS = ("measure_plus", "zero", "basis")

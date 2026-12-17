@@ -9,7 +9,7 @@ remote jobs are recorded for ``gauge-ite jobs fetch <run_dir>``.  Never pass
 
 Example::
 
-    python scripts/run_experiment.py experiments/pilot_heavy_hex_fez.json --output-root runs
+    python scripts/run_experiment.py scripts/configs/pilot_heavy_hex_fez.json --output-root runs
 
 The file format is documented in ``config.validate_experiment_file`` and in
 ``docs/hardware.md``.
@@ -29,7 +29,7 @@ from gauge_simulation.ancilla_resolved.runs import run_experiment_file
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("config", type=Path, help="Experiment JSON file (experiments/*.json).")
+    parser.add_argument("config", type=Path, help="Experiment JSON file (scripts/configs/*.json).")
     parser.add_argument("--submit", action="store_true", help="Submit through executor locks.")
     parser.add_argument("--output-root", type=Path, default=Path("runs"))
     args = parser.parse_args(argv)

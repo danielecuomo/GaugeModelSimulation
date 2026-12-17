@@ -27,7 +27,7 @@ averages.  It has two integrated paths:
 The package allows you to obtain both the **approximate** ground–state energy
 (from the circuit-based imaginary–time method) and the **exact** ground–state
 energy (from diagonalization of the stored Hamiltonian operator). 
-See [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper1/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
+See [`Notebook_Implementation_v1_1.ipynb`](notebooks/cuomo_2026/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
 
 ```python
 from gauge_simulation import models
@@ -70,23 +70,22 @@ without a Fortran compiler. Use it on Python 3.12 only:
 |---|---|
 | `gauge_simulation/` | The package: the legacy TFIM/XY API and the `ancilla_resolved` extension |
 | `notebooks/tutorials/` | `basics/` (one-feature API recipes `00–06`) and `hardware/` (eight-part hardware workflow `01–08`) |
-| `notebooks/paper1/` | Original legacy TFIM/XY notebooks (Paper 1) |
-| `notebooks/paper2/` | Paper-2 quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` |
+| `notebooks/cuomo_2026/` | Original legacy TFIM/XY notebooks (Cuomo & van Leeuwen, *Phys. Scr.* 2026) |
+| `notebooks/adisa_2026/` | Quickstart, executed 47-cell teaching walkthrough, reproduction notebook, and `configs/paper_2x3.json` (Adisa & Cuomo, arXiv:2610.38707) |
 | `docs/` | Extension guide, concepts, gauge classes, data dictionary, paper-code map, conventions, physics, hardware guide |
-| `scripts/` | Notebook execution, the experiment runner, and the validation runs and studies quoted in `docs/` |
-| `experiments/` | Experiment files for `scripts/run_experiment.py` |
+| `scripts/` | Notebook execution, the experiment runner, validation studies, and `configs/` (JSON batch-run configs) |
 | `tests/` | The test suite: `python -m pytest` |
 
-The notebooks in `tutorials/` and `paper2/` are stored with their outputs, so they
+The notebooks in `tutorials/` and `adisa_2026/` are stored with their outputs, so they
 can be read on GitHub without running anything.
 
-## Legacy notebooks (Paper 1)
+## Legacy notebooks (Cuomo & van Leeuwen, 2026)
 
-The original notebooks live in [`notebooks/paper1/`](notebooks/paper1), unchanged:
+The original notebooks live in [`notebooks/cuomo_2026/`](notebooks/cuomo_2026/README.md), unchanged:
 
-- [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper1/Notebook_Implementation_v1_1.ipynb)
+- [`Notebook_Implementation_v1_1.ipynb`](notebooks/cuomo_2026/Notebook_Implementation_v1_1.ipynb)
   is the object-oriented TFIM/XY workflow;
-- [`Notebook_Theory_v1.ipynb`](notebooks/paper1/Notebook_Theory_v1.ipynb) documents
+- [`Notebook_Theory_v1.ipynb`](notebooks/cuomo_2026/Notebook_Theory_v1.ipynb) documents
   the theoretical foundations; and
 - the TFIM and XY notebooks retain the original model-specific derivations.
 
@@ -150,22 +149,22 @@ end to end, the planted reference model, the heavy-hex plan on FakeFez, the run 
 local noise simulator, the device-like emulator study, experiment files with preflight, and a
 rehearsal of the hardware pilot on a local noise model. Nothing in them contacts a QPU.
 `python scripts/execute_notebooks.py` re-executes them alongside the notebooks in
-`notebooks/paper2/` (needs the `notebook` extra).
+`notebooks/adisa_2026/` (needs the `notebook` extra).
 
-## Paper-2 reproduction
+## Quenched-thermodynamics paper reproduction (Adisa & Cuomo, 2026)
 
 The numerical tables, plots, and walkthrough for *Quenched Thermodynamics from
-Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo) can be regenerated from
-this repository. The workflow is part of the package (`gauge-ite paper`,
-`reproduce_paper_results`); the notebooks, config and docs below are in the
-repository only:
+Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo, [arXiv:2610.38707](https://arxiv.org/abs/2610.38707))
+can be regenerated from this repository. The workflow is part of the package
+(`gauge-ite paper`, `reproduce_paper_results`); the notebooks, config and docs
+below are in the repository only:
 
 ```bash
 gauge-ite paper --output artifacts/paper
 # or: python scripts/reproduce_paper.py --output artifacts/paper
 ```
 
-- **Notebooks & config:** [`notebooks/paper2/`](notebooks/paper2/README.md) — `quickstart.ipynb`,
+- **Notebooks & config:** [`notebooks/adisa_2026/`](notebooks/adisa_2026/README.md) — `quickstart.ipynb`,
   `teaching_walkthrough.ipynb` (fully executed), `paper_reproduction.ipynb`, and `configs/paper_2x3.json`.
 - **Docs:** [paper-to-code map](docs/paper_code_map.md), [concepts](docs/concepts.md),
   [circuit architectures](docs/circuit_architectures.md), [gauge classes](docs/gauge_classes.md),
