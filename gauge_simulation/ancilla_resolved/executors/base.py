@@ -383,6 +383,21 @@ class BackendExecutor(ABC):
 
         return False
 
+    def compile_for_run(
+        self,
+        bundle: CircuitBundle,
+        bases: Sequence[str],
+        plans: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Compile missing ``bases`` for a run; providers may pin one backend across bases."""
+
+        compiled: dict[str, Any] = dict(plans or {})
+        compile_plan = getattr(self, "compile", None)
+        for basis in bases:
+            if basis not in compiled and callable(compile_plan):
+                compiled[basis] = compile_plan(bundle, basis)
+        return compiled
+
     def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:
         """Optional backend calibration snapshot recorded in a new run manifest."""
 

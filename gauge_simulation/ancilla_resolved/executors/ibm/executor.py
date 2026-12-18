@@ -276,13 +276,79 @@ class IBMRuntimeExecutor(BackendExecutor):
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid sampler_options {self.sampler_options!r}: {exc}") from exc
 
+    def _plan_backend_name(self, plan: Any) -> str:
+        plan_backend = getattr(plan, "backend", None)
+        if plan_backend is not None:
+            return backend_name(plan_backend).strip()
+        return str(getattr(plan, "backend_name", "") or "").strip()
+
+    def _check_plan_backend(self, plan: CompiledPlan) -> None:
+        """Reject a plan whose backend disagrees with this executor's explicit selection."""
+
+        selection = self.backend_selection
+        plan_backend = getattr(plan, "backend", None)
+        actual = self._plan_backend_name(plan)
+        if isinstance(selection, str):
+            key = selection.strip().lower()
+            if key == "auto":
+                return
+            emulated = parse_emulator_name(selection)
+            if emulated is not None:
+                device, scheduling = emulated
+                suffix = "" if scheduling == "alap" else f"_{scheduling}"
+                expected = f"emulator_{device}{suffix}".lower()
+            else:
+                expected = key
+            if actual and actual.lower() != expected:
+                raise ValueError(
+                    f"Plan was compiled for backend {actual!r}, but this executor is "
+                    f"configured for {selection!r}."
+                )
+            if (
+                (key.startswith("fake_") or emulated is not None)
+                and plan_backend is not None
+                and not is_local_backend(plan_backend)
+            ):
+                raise ValueError(
+                    f"Plan carries remote backend {actual!r}, but this executor is "
+                    f"configured for local backend {selection!r}."
+                )
+            return
+        expected_name = backend_name(selection).strip()
+        if plan_backend is not None and plan_backend is not selection:
+            expected_has_name = getattr(selection, "name", None) is not None
+            actual_has_name = getattr(plan_backend, "name", None) is not None
+            if (
+                not expected_has_name
+                or not actual_has_name
+                or actual.lower() != expected_name.lower()
+                or is_local_backend(plan_backend) != is_local_backend(selection)
+            ):
+                raise ValueError(
+                    f"Plan was compiled for backend {actual!r}, but this executor is "
+                    f"configured for {expected_name!r}."
+                )
+        elif plan_backend is None and actual and actual.lower() != expected_name.lower():
+            raise ValueError(
+                f"Plan was compiled for backend {actual!r}, but this executor is "
+                f"configured for {expected_name!r}."
+            )
+
+    def _single_plan_backend_names(self, plans: Mapping[str, Any], message: str) -> list[str]:
+        names = sorted({self._plan_backend_name(plan) for plan in plans.values()} - {""})
+        if len(names) > 1:
+            raise ValueError(f"{message}: {names}.")
+        return names
+
     # ---------------------------------------------------------------- compile
-    def compile(self, bundle: CircuitBundle, basis: str = "ancilla") -> CompiledPlan:
+    def compile(
+        self, bundle: CircuitBundle, basis: str = "ancilla", *, backend: Any = None
+    ) -> CompiledPlan:
         """Dry run: build, transpile and check the measured circuit; never submits."""
 
         basis = check_basis(basis)
         _, _, pass_manager_factory = self._runtime_classes()
-        backend = self.select_backend(bundle)
+        backend = self.select_backend(bundle) if backend is None else backend
         measured = add_final_measurements(bundle, basis=basis)
         dynamic = is_dynamic_circuit(measured)
         layout = self.layout_for(bundle)
@@ -430,6 +496,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             raise ValueError(
                 "Refusing to submit a plan with layout problems: " + "; ".join(plan.problems)
             )
+        self._check_plan_backend(plan)
         backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
         sampler = self._make_sampler(backend, basis=plan.basis)
         seed_simulator = ((self._sampler_options_for(plan.basis) or {}).get("simulator") or {}).get(
@@ -513,6 +580,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             raise ValueError(
                 "Refusing a dry run of a plan with layout problems: " + "; ".join(plan.problems)
             )
+        self._check_plan_backend(plan)
         backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
         name = backend_name(backend)
         if is_local_backend(backend):
@@ -603,7 +671,47 @@ class IBMRuntimeExecutor(BackendExecutor):
             for plan in (plans or {}).values()
         )
 
+    def compile_for_run(
+        self,
+        bundle: CircuitBundle,
+        bases: Sequence[str],
+        plans: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Compile missing bases on one backend so every basis shares one calibration."""
+
+        compiled: dict[str, Any] = dict(plans or {})
+        for plan in compiled.values():
+            self._check_plan_backend(plan)
+        names = self._single_plan_backend_names(
+            compiled, "All plans in a run must target one IBM backend; got"
+        )
+        pinned = next(
+            (plan.backend for plan in compiled.values() if getattr(plan, "backend", None) is not None),
+            None,
+        )
+        missing = [basis for basis in bases if basis not in compiled]
+        if missing and pinned is None:
+            if (
+                names
+                and isinstance(self.backend_selection, str)
+                and self.backend_selection.strip().lower() == "auto"
+            ):
+                target_name = names[0]
+                if target_name.lower().startswith("fake_"):
+                    pinned = fake_backend(target_name)
+                else:
+                    kwargs = {"instance": self.instance} if self.instance else {}
+                    pinned = self.service.backend(target_name, **kwargs)
+            else:
+                pinned = self.select_backend(bundle)
+        for basis in missing:
+            compiled[basis] = self.compile(bundle, basis, backend=pinned)
+        return compiled
+
     def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:
+        self._single_plan_backend_names(
+            plans, "Cannot take one calibration snapshot for plans on multiple IBM backends"
+        )
         backend = next(
             (plan.backend for plan in plans.values() if getattr(plan, "backend", None) is not None),
             None,

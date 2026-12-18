@@ -90,6 +90,9 @@ def _compile_plans(
 ) -> dict[str, Any]:
     """Given plans, plus ``executor.compile`` for the other bases when it exists."""
 
+    compile_for_run = _hook(executor, "compile_for_run")
+    if compile_for_run is not None:
+        return dict(compile_for_run(bundle, bases, plans))
     compiled: dict[str, Any] = dict(plans or {})
     compile_plan = getattr(executor, "compile", None)
     for basis in bases:
