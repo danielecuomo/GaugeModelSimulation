@@ -15,7 +15,80 @@ gauge-invariant spin models and thermal-average estimation.
   <img src="https://github.com/user-attachments/assets/e4a8e1ce-cea8-42ba-a1a2-1c562cac03f4" width="350" alt="Description">
 </p>
 
-### APIs at a glance
+## Installation
+
+Python 3.11 to 3.14. Install the package in editable mode with its
+dependencies, so the notebooks can import `gauge_simulation` directly:
+
+```bash
+pip install -e ".[ionq,test]"   # or `pip install -e .` without the IonQ provider and pytest
+```
+
+To rerun the notebooks in `notebooks/paper_1_thermal_ite/` with the exact versions they were
+tested with, use Python 3.12 and `pip install -r requirements.txt && pip install -e .`
+(some of those pins have no prebuilt packages for Python 3.13 or later).
+
+## Quick start
+
+The ground-state energy of a 1×3 transverse-field Ising chain, exactly and from the
+imaginary-time circuit:
+
+```python
+from gauge_simulation.thermal_ite import build_hamiltonian
+
+model = build_hamiltonian("tfim", [1, 3])
+print(f"Exact:  {model.exact_ground_state():.4f}")
+print(f"Approx: {model.approximate_ground_state():.4f}")
+```
+
+```text
+Exact:  -2.7441
+Approx: -2.5255
+```
+
+The circuit value is sampled, so it changes slightly from run to run. All couplings are π/4.
+
+The circuits also record every ancilla outcome, which sorts the runs into gauge-flux
+classes. The class probabilities of a 2×2 lattice, on the local Aer simulator:
+
+```python
+from gauge_simulation import ExecutionConfig, GaugeITEExperiment, ITEProtocol, TFIMSpec
+
+spec = TFIMSpec.rectangular(rows=2, cols=2)
+protocol = ITEProtocol(beta=0.75, angle_mapping="exact_kraus",
+                       architecture="coherent_reuse", input_mode="purification")
+execution = ExecutionConfig(provider="aer", shots=4096, seed=2026)
+result = GaugeITEExperiment(spec, protocol, execution=execution).run("class_probabilities")
+print(result.classes[["flux_label", "probability"]])
+```
+
+```text
+  flux_label  probability
+0          +     0.544434
+1          -     0.455566
+```
+
+The same kind of run from the command line, with energies by class:
+
+```bash
+gauge-ite run --rows 2 --cols 2 --beta 0.75 --observable energy
+```
+
+## Next steps
+
+- **Tutorials:** [`notebooks/tutorials/`](notebooks/tutorials/README.md). Start with
+  [`00_basic_tutorial.ipynb`](notebooks/tutorials/00_basic_tutorial.ipynb), a tour of the
+  shared code; `01–08` build up to a hardware pilot, all offline.
+- **Guide:** [docs/guide.md](docs/guide.md), with the full API, the CLI, saved outputs and
+  the class diagrams.
+- **Papers:** the [thermal-ITE notebooks](#thermal-ite-tfim-and-xy-notebooks-cuomo--van-leeuwen-2026)
+  of Cuomo & van Leeuwen (2026) and the
+  [quenched-classes reproduction](#quenched-classes-paper-reproduction-adisa--cuomo-2026)
+  of Adisa & Cuomo (2026).
+- **Hardware:** [docs/hardware.md](docs/hardware.md) for IBM and IonQ runs; nothing is
+  submitted unless you ask.
+
+## APIs at a glance
 
 | Path | Entry point | Use it for | Saved outputs | Start here |
 |---|---|---|---|---|
@@ -29,48 +102,6 @@ Most workflow steps of the shared code accept both module functions and compact
 `HoneycombEmbedding.from_backend`, `result.direct_energy()`).
 
 The [class diagrams](docs/guide.md#class-diagrams) show how the classes of the shared code fit together.
-
-### Ground–State Evaluation (`gauge_simulation.thermal_ite`)
-
-The package allows you to obtain both the **approximate** ground–state energy
-(from the circuit-based imaginary–time method) and the **exact** ground–state
-energy (from diagonalization of the stored Hamiltonian operator). 
-See [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper_1_thermal_ite/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
-
-```python
-from gauge_simulation.thermal_ite import models
-
-H = models.build_hamiltonian(model = "tfim", lattice_size=[1,3])
-
-exact_groundstate = H.exact_ground_state()
-
-approx_groundstate = H.approximate_ground_state()
-
-print(f"Exact:  {exact_groundstate:.4f}")
-print(f"Approx: {approx_groundstate:.4f}")
-```
-
-```text
-Exact:  -2.7441
-Approx: -2.5255
-```
-
-The bond parameters are currently set to π/4.
-
-## Installation
-
-Python 3.11 to 3.14. Install the package in editable mode with its
-dependencies, so the notebooks can import `gauge_simulation` directly:
-
-```bash
-pip install -e ".[ionq,test]"   # or `pip install -e .` without the IonQ provider and pytest
-```
-
-`requirements.txt` pins the exact versions the notebooks in
-`notebooks/paper_1_thermal_ite/` were tested with on Python 3.12. Some of them (NumPy 1.26.4, SciPy 1.13.1) have no prebuilt
-packages for Python 3.13 or later, so pip tries to compile SciPy and fails
-without a Fortran compiler. Use it on Python 3.12 only:
-`pip install -r requirements.txt && pip install -e .`
 
 ## Repository layout
 
@@ -101,48 +132,6 @@ The notebooks of the paper are in [`notebooks/paper_1_thermal_ite/`](notebooks/p
 - [`Notebook_Theory_v1.ipynb`](notebooks/paper_1_thermal_ite/Notebook_Theory_v1.ipynb) documents
   the theoretical foundations; and
 - the TFIM and XY notebooks contain the model-specific derivations.
-
-## Shared code: ancilla-resolved TFIM simulation
-
-The shared code uses the same TFIM ancilla–Pauli
-primitive as the thermal-ITE method and adds configurable circuit architectures, gauge-flux
-classification, class-conditioned observables, quenched thermodynamic
-reconstruction, and modular simulator or hardware execution.
-
-```python
-from gauge_simulation import (
-    ExecutionConfig,
-    GaugeITEExperiment,
-    ITEProtocol,
-    TFIMSpec,
-)
-
-spec = TFIMSpec.rectangular(rows=2, cols=2)
-protocol = ITEProtocol(
-    beta=0.75,
-    angle_mapping="exact_kraus",
-    architecture="coherent_reuse",
-    input_mode="purification",
-)
-execution = ExecutionConfig(provider="aer", shots=4096, seed=2026)
-result = GaugeITEExperiment(spec, protocol, execution=execution).run(
-    "class_probabilities"
-)
-print(result.classes)
-```
-
-For a guided tour of energy estimation, circuit architectures, record
-classification, class thermodynamics, quenched reconstruction, and backend
-selection, open [`00_basic_tutorial.ipynb`](notebooks/tutorials/00_basic_tutorial.ipynb).
-
-The command-line entry point is also available after installation:
-
-```bash
-gauge-ite run --rows 2 --cols 2 --beta 0.75 --observable energy
-```
-
-For the complete shared API, thermodynamics, and hardware workflow,
-see [the guide](docs/guide.md).
 
 ## Tutorials
 
