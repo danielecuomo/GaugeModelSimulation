@@ -53,7 +53,7 @@ Inputs (``input_strategy``):
   that spin's field record bit before any bond (the field measurement
   overwrites it later). The spins collapse to a uniformly random basis state,
   i.e. the maximally mixed input of the one-step planted model
-  (:mod:`gauge_simulation.ancilla_resolved.planted`) without purification qubits.
+  (:mod:`gauge_simulation.planted`) without purification qubits.
 * ``"zero"``: the spins start in ``|0...0>``.
 * ``"basis"``: X on spin ``v`` when ``basis_bits[v] == 1``.
 

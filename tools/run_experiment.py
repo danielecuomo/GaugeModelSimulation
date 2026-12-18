@@ -24,7 +24,7 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from gauge_simulation.ancilla_resolved.runs import run_experiment_file
+from gauge_simulation.runs import run_experiment_file
 
 
 def main(argv: Sequence[str] | None = None) -> int:

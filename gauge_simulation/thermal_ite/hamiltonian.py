@@ -1,4 +1,4 @@
-# gauge_simulation/hamiltonian.py
+# gauge_simulation/thermal_ite/hamiltonian.py
 
 from __future__ import annotations
 

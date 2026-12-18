@@ -1,4 +1,4 @@
-# gauge_simulation/core.py
+# gauge_simulation/thermal_ite/core.py
 
 import numpy as np
 from numpy import pi

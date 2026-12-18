@@ -5,16 +5,16 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
-from gauge_simulation.ancilla_resolved.backends import (
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.backends import (
     default_simulator,
     exact_conditioned_energies,
     exact_probability_dict,
     probability_sweep,
 )
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.heavy_hex import HoneycombEmbedding, build_heavy_hex_bundle
-from gauge_simulation.ancilla_resolved.planted import native_class_probabilities, native_energy
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.heavy_hex import HoneycombEmbedding, build_heavy_hex_bundle
+from gauge_simulation.planted import native_class_probabilities, native_energy
 
 RING4 = TFIMSpec.from_graph(4, [(0, 1), (1, 2), (2, 3), (0, 3)], name="ring")
 

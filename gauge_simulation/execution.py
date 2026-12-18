@@ -1,6 +1,6 @@
 """Execute circuits and decode every measured gauge record.
 
-The lower-level backend helpers in :mod:`gauge_simulation.ancilla_resolved.backends` remain useful
+The lower-level backend helpers in :mod:`gauge_simulation.backends` remain useful
 for numerical studies.  This module provides the user-facing execution
 object: it keeps the circuit that was built, the circuit that was measured,
 the circuit that was actually sent to the simulator, and the resulting
@@ -25,7 +25,7 @@ class CircuitExecution:
     """Complete provenance for one finite-shot circuit execution.
 
     ``counts`` is kept in sorted key order, the order in which
-    :func:`~gauge_simulation.ancilla_resolved.runs.write_counts` saves it.
+    :func:`~gauge_simulation.runs.write_counts` saves it.
     The estimators add floating-point terms in key order, and providers list
     keys in no fixed order (Aer's order depends on its thread count), so the
     same counts in two orders can differ in the last bit.  Sorting here makes

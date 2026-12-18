@@ -8,9 +8,9 @@ from typing import Sequence
 import numpy as np
 import pandas as pd
 
-from .models import TFIMSpec
+from ..models import TFIMSpec
 from .operational import operational_class_energy_sweep
-from .thermodynamics import (
+from ..thermodynamics import (
     class_prior_from_random_bonds,
     exact_class_thermodynamics,
     quadrature_convergence_report,

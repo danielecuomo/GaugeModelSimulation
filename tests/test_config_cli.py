@@ -16,17 +16,17 @@ import pandas as pd
 import pytest
 from qiskit_aer import AerSimulator
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
-from gauge_simulation.ancilla_resolved.circuits import CircuitBundle, build_tfim_circuit
-from gauge_simulation.ancilla_resolved.cli import _provider_option, main
-from gauge_simulation.ancilla_resolved.config import ExecutionConfig, thaw
-from gauge_simulation.ancilla_resolved.executors import (
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.circuits import CircuitBundle, build_tfim_circuit
+from gauge_simulation.cli import _provider_option, main
+from gauge_simulation.config import ExecutionConfig, thaw
+from gauge_simulation.executors import (
     AerExecutor,
     IBMRuntimeExecutor,
     IonQExecutor,
     create_executor,
 )
-from gauge_simulation.ancilla_resolved.workflows import (
+from gauge_simulation.workflows import (
     execution_resource_row,
     experiment_config,
     save_experiment,
@@ -315,7 +315,7 @@ def test_resource_summary_uses_the_executions_own_circuits(tmp_path) -> None:
 
 
 def test_ibm_account_setup_names_the_package_to_install() -> None:
-    from gauge_simulation.ancilla_resolved.accounts import _runtime_service_class
+    from gauge_simulation.accounts import _runtime_service_class
 
     with mock.patch.dict(sys.modules, {"qiskit_ibm_runtime": None}):
         with pytest.raises(ImportError, match=r'pip install "qiskit-ibm-runtime>=0\.41"'):

@@ -9,7 +9,7 @@ Usage (from the repository root)::
 Simulates the counts of the same-job readout-calibration circuits (all |0>,
 all |1>) of a run with ``--jobs`` jobs, ``--qubits`` measured qubits and
 ``--shots`` shots per circuit, and applies
-:func:`~gauge_simulation.ancilla_resolved.mitigation.calibration_flip_correlations`
+:func:`~gauge_simulation.mitigation.calibration_flip_correlations`
 to every job with Holm's adjustment over the run, as ``analyse_run`` does.
 Flip rates are drawn per job and qubit: P(1|0) uniform in [0.4 %, 2 %], P(0|1)
 uniform in [1 %, 5 %]. In null runs every qubit flips independently, so the
@@ -31,7 +31,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from gauge_simulation.ancilla_resolved.mitigation import (
+from gauge_simulation.mitigation import (
     calibration_flip_correlations,
     holm_adjusted,
 )

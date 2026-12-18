@@ -191,7 +191,7 @@ def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]
     """List uses of broken couplers and faulty qubits in a transpiled circuit.
 
     Broken couplers and faulty qubits are those of
-    :func:`~gauge_simulation.ancilla_resolved.heavy_hex.faulty_components`
+    :func:`~gauge_simulation.heavy_hex.faulty_components`
     without its readout threshold: couplers whose calibrated two-qubit error
     is at least ``MAX_COUPLER_ERROR`` (IBM reports a broken coupler with error
     1.0) or that the backend properties flag, and qubits the properties flag.

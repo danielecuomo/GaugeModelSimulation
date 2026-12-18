@@ -3,12 +3,12 @@
 These notebooks and the fixed configuration accompany *Quenched Thermodynamics
 from Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo,
 [arXiv:2610.38707](https://arxiv.org/abs/2610.38707)) and use
-`gauge_simulation.ancilla_resolved`. All three notebooks
+`gauge_simulation`. All three notebooks
 are stored **with their outputs**, each executed top to bottom in one fresh
 kernel so they can be read directly on GitHub without running anything.
 
 Install the package in editable mode from the repository root (`pip install -e .`)
-so every notebook and CLI command imports `gauge_simulation.ancilla_resolved`
+so every notebook and CLI command imports `gauge_simulation`
 directly.
 
 ## Reproducing the tables and figures

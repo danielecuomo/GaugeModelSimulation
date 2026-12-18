@@ -31,7 +31,7 @@ test suite needs `qiskit-ionq`.)*
   (`fake_fez`, ...), or `DeviceLikeEmulator` (`emulator:fake_fez`) for offline
   development.
 - **Keep generated outputs out of git.** `runs/` (outside the package
-  `gauge_simulation/ancilla_resolved/runs/`), `artifacts/`, and `decoded_counts/`
+  `gauge_simulation/runs/`), `artifacts/`, and `decoded_counts/`
   are gitignored.
 
 ## Checks to run before opening a PR
@@ -83,14 +83,14 @@ Static checks in `tests/test_notebooks.py` enforce:
 
 ## Conventions & compatibility
 
-- **TFIM/XY API:** keep `gauge_simulation.core`, `hamiltonian`, `models`,
+- **TFIM/XY API:** keep `gauge_simulation.thermal_ite.core`, `hamiltonian`, `models`,
   and `plotting` working, so the notebooks in
   `notebooks/paper_1_cuomo_2026_ite/` stay reproducible.
 - **Adisa & Cuomo (2026) API:** preserve the public helpers used by
-  `gauge_simulation.ancilla_resolved.paper` and the `gauge-ite run --save`
+  `gauge_simulation.quenched_classes.analysis` and the `gauge-ite run --save`
   folder layout documented in [docs/data_dictionary.md](docs/data_dictionary.md).
 - **Optional providers:** keep `qiskit-ibm-runtime` and `qiskit-ionq` loaded
-  lazily so importing `gauge_simulation.ancilla_resolved` does not import them.
+  lazily so importing `gauge_simulation` does not import them.
 - **Architecture:** pure numerical modules (`thermodynamics.py`,
   `operational.py`, `measurements.py`, `simulation.py`, `estimators.py`) stay
   functional; use classes where state, lifecycle, or provider polymorphism

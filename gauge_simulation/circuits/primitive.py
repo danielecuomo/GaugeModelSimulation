@@ -1,4 +1,4 @@
-"""The ancilla-Pauli circuit primitive (the same as in :mod:`gauge_simulation.models`)."""
+"""The ancilla-Pauli circuit primitive (the same as in :mod:`gauge_simulation.thermal_ite.models`)."""
 
 from __future__ import annotations
 
@@ -15,10 +15,10 @@ def ite_angle(
     signed_coefficient: float,
     mapping: str,
 ) -> float:
-    """Return the Pauli-evolution angle, as defined in :mod:`gauge_simulation.models`.
+    """Return the Pauli-evolution angle, as defined in :mod:`gauge_simulation.thermal_ite.models`.
 
     The minus sign is the numeric form of binding the symbolic beta parameter
-    of :mod:`gauge_simulation.models` to ``-beta``.
+    of :mod:`gauge_simulation.thermal_ite.models` to ``-beta``.
     """
 
     value = -float(beta) * float(signed_coefficient) / (2 * int(steps))
@@ -34,7 +34,7 @@ def evolution_gate_for_term(term: Term, beta: float, steps: int, mapping: str):
     if term.kind == "ZZ":
         operator = SparsePauliOp("ZZZ")
     elif term.kind == "X":
-        # This is the same Z ^ X ordering as in gauge_simulation.models. When
+        # This is the same Z ^ X ordering as in gauge_simulation.thermal_ite.models. When
         # appended as [system, ancilla], it implements X_system Z_ancilla.
         operator = SparsePauliOp("ZX")
     else:

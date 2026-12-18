@@ -21,7 +21,6 @@ from .workflows import (
     inspect_architectures,
     lattice_label,
     quickstart_report,
-    reproduce_paper_results,
 )
 
 
@@ -626,7 +625,9 @@ def _command_paper(args) -> int:
     for key in _PAPER_DEFAULTS:
         if getattr(args, key) is not None:
             settings[key] = getattr(args, key)
-    reproduce_paper_results(
+    from . import quenched_classes  # paper code loads only for this command
+
+    quenched_classes.reproduce_paper_results(
         args.output,
         beta_values=tuple(settings["beta_values"]),
         selected_beta=float(settings["selected_beta"]),

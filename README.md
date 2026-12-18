@@ -19,8 +19,8 @@ gauge-invariant spin models and thermal-average estimation.
 
 | Path | Entry point | Use it for | Saved outputs | Start here |
 |---|---|---|---|---|
-| **TFIM/XY models** *(Cuomo & van Leeuwen, 2026)* | `gauge_simulation.models` | Reproducing the paper's notebooks and simulating the **XY** model | None (in-memory) | [`paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md) |
-| **Ancilla-resolved core** *(Adisa & Cuomo, 2026)* | `gauge_simulation.ancilla_resolved` (`TFIMSpec`, `ITEProtocol`, `GaugeITEExperiment`), `gauge-ite` | TFIM circuits with explicit ancilla records, gauge-flux classification, class thermodynamics, quenched reconstruction, and local Aer simulation | Optional flat folder via `gauge-ite run --save` ([schema](docs/data_dictionary.md)) | [Extension guide](docs/ancilla_resolved.md), [`00_basic_tutorial.ipynb`](notebooks/tutorials/00_basic_tutorial.ipynb) |
+| **TFIM/XY models** *(Cuomo & van Leeuwen, 2026)* | `gauge_simulation.thermal_ite.models` | Reproducing the paper's notebooks and simulating the **XY** model | None (in-memory) | [`paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md) |
+| **Ancilla-resolved core** *(Adisa & Cuomo, 2026)* | `gauge_simulation` (`TFIMSpec`, `ITEProtocol`, `GaugeITEExperiment`), `gauge-ite` | TFIM circuits with explicit ancilla records, gauge-flux classification, class thermodynamics, quenched reconstruction, and local Aer simulation | Optional flat folder via `gauge-ite run --save` ([schema](docs/data_dictionary.md)) | [Extension guide](docs/ancilla_resolved.md), [`00_basic_tutorial.ipynb`](notebooks/tutorials/00_basic_tutorial.ipynb) |
 | **Hardware & run workflow** *(extends `ancilla_resolved`)* | `heavy_hex`, `IBMRuntimeExecutor`, `IonQExecutor`, `runs` (`Run` / `create_run`), `tools/run_experiment.py`, `gauge-ite heavy-hex` / `jobs` | SWAP-free IBM heavy-hex embeddings, IonQ execution, offline dry runs, readout mitigation, and resumable remote jobs | Structured `runs/<run_id>/` directory with manifest, calibration & job IDs ([schema](docs/hardware.md)) | [Hardware runbook](docs/hardware.md), [`tutorials/`](notebooks/tutorials/README.md) (`01–08`) |
 
 Most `ancilla_resolved` workflow steps accept both module functions and compact
@@ -29,7 +29,7 @@ Most `ancilla_resolved` workflow steps accept both module functions and compact
 
 The [class diagrams](docs/ancilla_resolved.md#class-diagrams) show how the `ancilla_resolved` classes fit together.
 
-### Ground–State Evaluation (`gauge_simulation.models`)
+### Ground–State Evaluation (`gauge_simulation.thermal_ite.models`)
 
 The package allows you to obtain both the **approximate** ground–state energy
 (from the circuit-based imaginary–time method) and the **exact** ground–state
@@ -37,7 +37,7 @@ energy (from diagonalization of the stored Hamiltonian operator).
 See [`Notebook_Implementation_v1_1.ipynb`](notebooks/paper_1_cuomo_2026_ite/Notebook_Implementation_v1_1.ipynb) for thermal averages, free energy, entropy, and variance.
 
 ```python
-from gauge_simulation import models
+from gauge_simulation.thermal_ite import models
 
 H = models.build_hamiltonian(model = "tfim", lattice_size=[1,3])
 
@@ -103,13 +103,13 @@ The notebooks of the paper are in [`notebooks/paper_1_cuomo_2026_ite/`](notebook
 
 ## Ancilla-resolved TFIM extension
 
-`gauge_simulation.ancilla_resolved` uses the same TFIM ancilla–Pauli
+`gauge_simulation` uses the same TFIM ancilla–Pauli
 primitive and adds configurable circuit architectures, gauge-flux
 classification, class-conditioned observables, quenched thermodynamic
 reconstruction, and modular simulator or hardware execution.
 
 ```python
-from gauge_simulation.ancilla_resolved import (
+from gauge_simulation import (
     ExecutionConfig,
     GaugeITEExperiment,
     ITEProtocol,

@@ -76,7 +76,7 @@ class IBMRuntimeExecutor(BackendExecutor):
     dry run and the later submission compile identically.  A fixed
     ``sampler_options["simulator"]["seed_simulator"]`` (local fake-backend
     runs) is turned into one seed per basis with
-    :func:`~gauge_simulation.ancilla_resolved.executors.base.basis_seed`, so
+    :func:`~gauge_simulation.executors.base.basis_seed`, so
     the ancilla, z and x jobs do not share Aer's per-shot random numbers.
 
     ``readout_calibration=True`` adds two circuits to every job, after the
@@ -179,7 +179,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         device name needs the saved profile (``QiskitRuntimeService(name=...)``),
         even for a dry run, because the target comes from IBM Quantum.
         ``"emulator:<device>"`` wraps the device in a local
-        :class:`~gauge_simulation.ancilla_resolved.backends.DeviceLikeEmulator`
+        :class:`~gauge_simulation.backends.DeviceLikeEmulator`
         (``"emulator:fake_fez"`` offline; ``"emulator:ibm_fez"`` reads the
         device's current target and calibration with the saved profile and
         never submits to it). A ``":asap"`` suffix (``"emulator:fake_fez:asap"``)

@@ -218,7 +218,7 @@ def calibration_snapshot(backend: Any, physical_qubits: Iterable[int]) -> dict[s
     Where ``backend.properties()`` publishes them, each qubit row also has
     the asymmetric assignment errors ``prob_meas1_prep0`` = P(1|0) and
     ``prob_meas0_prep1`` = P(0|1), used by readout-error mitigation
-    (:mod:`gauge_simulation.ancilla_resolved.mitigation`). A backend that
+    (:mod:`gauge_simulation.mitigation`). A backend that
     simulates its own readout errors and exposes them as ``readout_errors``
     (``backends.emulator.DeviceLikeEmulator``) has those values stored
     instead, with ``readout_model = "emulated"``.

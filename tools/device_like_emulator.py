@@ -13,14 +13,14 @@ A honeycomb patch is placed on a fake IBM device (FakeFez by default) with the
 calibration-aware embedding of the pilot, and the pilot circuit (pinned gate
 order; ``--gate-order compact`` for the other) is run for every input of the
 list below in the z and x bases on
-:class:`~gauge_simulation.ancilla_resolved.backends.DeviceLikeEmulator`: Aer's
+:class:`~gauge_simulation.backends.DeviceLikeEmulator`: Aer's
 ``NoiseModel.from_backend`` gate errors, the asymmetric readout errors the
 device publishes, and thermal relaxation of idle qubits in an ALAP schedule
 (ASAP with ``--scheduling asap``).
 Inputs: ``measure_plus`` (fresh random input per shot), ``zero``, basis input
 all ones, the control file's ``100100`` and ``--random-inputs`` random basis
 strings. For each input the direct energy is computed raw and readout-mitigated
-(:class:`~gauge_simulation.ancilla_resolved.mitigation.ReadoutMitigator`, with
+(:class:`~gauge_simulation.mitigation.ReadoutMitigator`, with
 the errors the emulator applies), and a chi-square across inputs tests whether
 the energies agree. By gauge covariance an ideal or Pauli-noise circuit gives
 every input the same gauge-invariant statistics; asymmetric readout and
@@ -40,16 +40,16 @@ import numpy as np
 import pandas as pd
 from scipy.stats import chi2
 
-from gauge_simulation.ancilla_resolved.backends import DeviceLikeEmulator
-from gauge_simulation.ancilla_resolved.executors.base import basis_seed
-from gauge_simulation.ancilla_resolved.executors.ibm import IBMRuntimeExecutor, fake_backend
-from gauge_simulation.ancilla_resolved.heavy_hex import (
+from gauge_simulation.backends import DeviceLikeEmulator
+from gauge_simulation.executors.base import basis_seed
+from gauge_simulation.executors.ibm import IBMRuntimeExecutor, fake_backend
+from gauge_simulation.heavy_hex import (
     build_heavy_hex_bundle,
     embed_honeycomb,
     qubit_error_scores,
 )
-from gauge_simulation.ancilla_resolved.mitigation import ReadoutMitigator
-from gauge_simulation.ancilla_resolved.planted import native_energy
+from gauge_simulation.mitigation import ReadoutMitigator
+from gauge_simulation.planted import native_energy
 
 BASES = ("z", "x")
 CONTROL_BITS = (1, 0, 0, 1, 0, 0)  # tools/configs/pilot_heavy_hex_fez_static_control.json

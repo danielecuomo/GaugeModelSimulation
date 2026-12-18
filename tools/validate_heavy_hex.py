@@ -38,20 +38,20 @@ import pandas as pd
 from qiskit_aer import AerSimulator
 from scipy.stats import chi2
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, PlantedExecutor
-from gauge_simulation.ancilla_resolved.backends import default_simulator, sampled_counts
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.execution import decode_counts
-from gauge_simulation.ancilla_resolved.heavy_hex import (
+from gauge_simulation import ITEProtocol, PlantedExecutor
+from gauge_simulation.backends import default_simulator, sampled_counts
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.execution import decode_counts
+from gauge_simulation.heavy_hex import (
     build_heavy_hex_bundle,
     embed_honeycomb,
     qubit_error_scores,
 )
-from gauge_simulation.ancilla_resolved.measurements import (
+from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     direct_energy_from_counts,
 )
-from gauge_simulation.ancilla_resolved.planted import (
+from gauge_simulation.planted import (
     native_class_probabilities,
     planted_comparison,
 )

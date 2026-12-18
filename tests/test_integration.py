@@ -9,13 +9,13 @@ import numpy as np
 from qiskit.quantum_info import Operator
 from scipy.sparse import SparseEfficiencyWarning
 
-from gauge_simulation import models
-from gauge_simulation.ancilla_resolved import (
+from gauge_simulation.thermal_ite import models
+from gauge_simulation import (
     ITEProtocol,
     TFIMSpec,
     clean_ground_energy,
 )
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
+from gauge_simulation.circuits import build_tfim_circuit
 
 
 class IntegrationTests(unittest.TestCase):

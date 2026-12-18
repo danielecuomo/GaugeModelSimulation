@@ -1,7 +1,7 @@
 # Conventions: terms, signs, angles, bits
 
 This page fixes the conventions that every circuit builder, decoder, executor
-and analysis routine in `gauge_simulation.ancilla_resolved` follows. Read it
+and analysis routine in `gauge_simulation` follows. Read it
 before editing a circuit, a decoder or an executor: a silent convention change
 produces plausible but wrong physics.
 

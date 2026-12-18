@@ -359,7 +359,7 @@ class BackendExecutor(ABC):
     ``compile(bundle, basis)``; it never submits anything.  The optional run
     lifecycle hooks (:meth:`run_options`, :meth:`is_local_run`,
     :meth:`run_calibration`, :meth:`submit_for_run`, :meth:`fetch_job_record`,
-    :meth:`from_manifest`) let :mod:`~gauge_simulation.ancilla_resolved.runs`
+    :meth:`from_manifest`) let :mod:`~gauge_simulation.runs`
     work with any provider without provider-specific branching.
     """
 

@@ -96,7 +96,7 @@ def executor_class_for_provider(provider: str) -> type[BackendExecutor] | None:
     """Return the built-in :class:`BackendExecutor` subclass for ``provider``, or ``None``.
 
     ``provider`` is matched exactly, as recorded in run manifests (``"ibm"``,
-    not ``"IBM"``); :class:`~gauge_simulation.ancilla_resolved.config.ExecutionConfig`
+    not ``"IBM"``); :class:`~gauge_simulation.config.ExecutionConfig`
     lower-cases user input before it gets here.
     """
 

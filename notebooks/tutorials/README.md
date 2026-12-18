@@ -1,6 +1,6 @@
 # Tutorials: executed notebooks, one story
 
-Nine notebooks (`00–08`) that start with a quick tour of `gauge_simulation.ancilla_resolved`
+Nine notebooks (`00–08`) that start with a quick tour of `gauge_simulation`
 and then build up from the single-ancilla instrument to an offline device-campaign rehearsal.
 Each is stored **executed**: it was run top to bottom in a fresh kernel, so the execution
 counts read 1, 2, 3, … and every table, print-out and figure on the page comes from that one

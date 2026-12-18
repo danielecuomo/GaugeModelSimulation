@@ -1,4 +1,4 @@
-# gauge_simulation/plotting.py
+# gauge_simulation/thermal_ite/plotting.py
 
 import matplotlib.pyplot as plt
 

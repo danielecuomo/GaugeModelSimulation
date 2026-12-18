@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from scipy.linalg import expm
 
-from .backends import (
+from ..backends import (
     exact_conditioned_energies,
     exact_probability_dict,
     probability_diagnostics,
@@ -23,9 +23,9 @@ from .backends import (
     sampled_class_probabilities,
     sampled_conditioned_energies,
 )
-from .circuits import build_tfim_circuit, circuit_resource_row
-from .circuits.primitive import ite_angle
-from .models import TFIMSpec, pauli_term_matrix
+from ..circuits import build_tfim_circuit, circuit_resource_row
+from ..circuits.primitive import ite_angle
+from ..models import TFIMSpec, pauli_term_matrix
 from .operational import (
     all_one_step_kraus,
     certify_kraus_map,
@@ -34,8 +34,8 @@ from .operational import (
     operational_gauge_covariance_report,
     persistent_trajectory_kraus,
 )
-from .protocols import ITEProtocol
-from .thermodynamics import (
+from ..protocols import ITEProtocol
+from ..thermodynamics import (
     class_prior_from_random_bonds,
     exact_class_thermodynamics,
     reconstruction_table,

@@ -6,8 +6,8 @@ These seven notebooks accompany:
 > gauge-invariant models"*, *Physica Scripta* **101**, 135106 (2026).
 > DOI: [10.1088/1402-4896/ae4dce](https://doi.org/10.1088/1402-4896/ae4dce).
 
-They use the object-oriented TFIM/XY API (`gauge_simulation.models`,
-`gauge_simulation.plotting`, `gauge_simulation.core`).
+They use the object-oriented TFIM/XY API (`gauge_simulation.thermal_ite.models`,
+`gauge_simulation.thermal_ite.plotting`, `gauge_simulation.thermal_ite.core`).
 
 ## Notebooks
 

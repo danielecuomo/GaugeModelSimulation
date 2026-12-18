@@ -25,11 +25,11 @@ class AerExecutor(BackendExecutor):
 
     Without ``backend`` (or with ``"auto"``) the executor owns its simulator:
     for ``method="matrix_product_state"`` it is
-    :func:`gauge_simulation.ancilla_resolved.backends.aer.default_simulator`
+    :func:`gauge_simulation.backends.aer.default_simulator`
     (``chop_threshold=1e-30``; Aer's default 1e-8 biases the Born
     probabilities of wide circuits), widened per circuit beyond Aer's
     advertised 63 qubits. Each basis is sampled with its own simulator seed,
-    :func:`~gauge_simulation.ancilla_resolved.executors.base.basis_seed`
+    :func:`~gauge_simulation.executors.base.basis_seed`
     ``(seed, basis)``, so the ancilla, z and x jobs of one executor are
     independent; the seed used is stored in ``execution.metadata["seed_simulator"]``.
     """

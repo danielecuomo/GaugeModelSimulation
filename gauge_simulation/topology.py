@@ -13,7 +13,7 @@ Two lattice classes share one duck-typed interface (``vertices``, ``edges``,
 Conventions shared by both classes:
 
 * edges are stored as ``(u, v)`` with ``u < v``; their order fixes the bond
-  order of every :class:`~gauge_simulation.ancilla_resolved.models.TFIMSpec`
+  order of every :class:`~gauge_simulation.models.TFIMSpec`
   built on the lattice (bond term ``j`` acts on ``edges[j]``);
 * a cycle is a tuple of *edge indices*; its flux for bond signs ``s`` is
   ``prod(s[j] for j in cycle)``;

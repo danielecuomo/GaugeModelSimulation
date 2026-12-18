@@ -154,7 +154,7 @@ def sampled_counts(
     """Run a finite-shot Aer experiment, including dynamic trajectories.
 
     The simulator seed is ``basis_seed(seed, basis)``, as in
-    :class:`~gauge_simulation.ancilla_resolved.executors.AerExecutor`. Aer
+    :class:`~gauge_simulation.executors.AerExecutor`. Aer
     seeds shot ``k`` of a dynamic circuit with ``seed_simulator + k``, so the
     raw ``seed`` would give the ``z`` and ``x`` runs of one seed, or two runs
     with neighbouring seeds, the same random numbers. ``None`` draws fresh

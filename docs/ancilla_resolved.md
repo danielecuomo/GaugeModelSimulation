@@ -1,6 +1,6 @@
 # Ancilla-resolved TFIM extension
 
-`gauge_simulation.ancilla_resolved` is the integrated Qiskit extension for ancilla-resolved imaginary-time simulation
+`gauge_simulation` is the integrated Qiskit extension for ancilla-resolved imaginary-time simulation
 of transverse-field Ising models. It builds the circuits, retains every
 ancilla outcome, converts the measured records into gauge-flux classes, and
 computes class-conditioned thermodynamic quantities.
@@ -29,7 +29,7 @@ Aer and IBM Runtime support are installed with the package. Install the optional
 ## Basic simulation
 
 ```python
-from gauge_simulation.ancilla_resolved import (
+from gauge_simulation import (
     ExecutionConfig,
     GaugeITEExperiment,
     ITEProtocol,
@@ -112,7 +112,7 @@ print(energy_result.analysis["direct_unconditioned_energy"])
 ## Exact class thermodynamics
 
 ```python
-from gauge_simulation.ancilla_resolved.thermodynamics import exact_class_thermodynamics
+from gauge_simulation.thermodynamics import exact_class_thermodynamics
 
 class_table = exact_class_thermodynamics(
     TFIMSpec.rectangular(2, 3),
@@ -129,7 +129,8 @@ partition function, multiplicity weight, and annealed class weight.
 ```python
 import numpy as np
 
-from gauge_simulation.ancilla_resolved import QuenchedFreeEnergyStudy, TFIMSpec
+from gauge_simulation import TFIMSpec
+from gauge_simulation.quenched_classes import QuenchedFreeEnergyStudy
 
 study = QuenchedFreeEnergyStudy(
     spec=TFIMSpec.rectangular(2, 3),
@@ -201,16 +202,16 @@ mapping.
 
 ## Comparing the two APIs
 
-The TFIM/XY API of Cuomo & van Leeuwen (2026) (`gauge_simulation.models`,
-`gauge_simulation.plotting`, `gauge_simulation.core`) also covers the **XY**
+The TFIM/XY API of Cuomo & van Leeuwen (2026) (`gauge_simulation.thermal_ite.models`,
+`gauge_simulation.thermal_ite.plotting`, `gauge_simulation.thermal_ite.core`) also covers the **XY**
 model, which `ancilla_resolved` does not implement. On the uniform clean TFIM,
 both APIs give the same exact ground energy (checked by
 `tests/test_integration.py`):
 
 ```python
-from gauge_simulation import models
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, clean_ground_energy
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
+from gauge_simulation.thermal_ite import models
+from gauge_simulation import ITEProtocol, TFIMSpec, clean_ground_energy
+from gauge_simulation.circuits import build_tfim_circuit
 
 # TFIM/XY API (Cuomo & van Leeuwen, 2026)
 model = models.build_hamiltonian("tfim", [1, 2], trotter_steps=1)
@@ -264,7 +265,7 @@ reference pages live in `docs/`:
 
 ## Package architecture
 
-`gauge_simulation.ancilla_resolved` keeps pure numerical physics as plain
+`gauge_simulation` keeps pure numerical physics as plain
 functions and uses objects only where state, lifecycle or provider polymorphism
 clarify the workflow:
 
