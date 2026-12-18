@@ -203,7 +203,7 @@ mapping.
 ## Comparing the two APIs
 
 The TFIM/XY API of Cuomo & van Leeuwen (2026) (`gauge_simulation.thermal_ite.models`,
-`gauge_simulation.thermal_ite.plotting`, `gauge_simulation.thermal_ite.core`) also covers the **XY**
+`gauge_simulation.thermal_ite.plotting`) also covers the **XY**
 model, which `ancilla_resolved` does not implement. On the uniform clean TFIM,
 both APIs give the same exact ground energy (checked by
 `tests/test_integration.py`):

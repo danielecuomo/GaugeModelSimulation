@@ -83,8 +83,8 @@ Static checks in `tests/test_notebooks.py` enforce:
 
 ## Conventions & compatibility
 
-- **TFIM/XY API:** keep `gauge_simulation.thermal_ite.core`, `hamiltonian`, `models`,
-  and `plotting` working, so the notebooks in
+- **Thermal ITE (`gauge_simulation.thermal_ite`):** keep `build_hamiltonian`,
+  `GaugeModel` and `plot_simulation_results` working, so the notebooks in
   `notebooks/paper_1_cuomo_2026_ite/` stay reproducible.
 - **Adisa & Cuomo (2026) API:** preserve the public helpers used by
   `gauge_simulation.quenched_classes.analysis` and the `gauge-ite run --save`

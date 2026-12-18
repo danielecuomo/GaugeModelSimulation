@@ -7,7 +7,7 @@ These seven notebooks accompany:
 > DOI: [10.1088/1402-4896/ae4dce](https://doi.org/10.1088/1402-4896/ae4dce).
 
 They use the object-oriented TFIM/XY API (`gauge_simulation.thermal_ite.models`,
-`gauge_simulation.thermal_ite.plotting`, `gauge_simulation.thermal_ite.core`).
+`gauge_simulation.thermal_ite.plotting`).
 
 ## Notebooks
 

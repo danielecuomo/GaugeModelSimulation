@@ -6,6 +6,7 @@ import numpy as np
 import math
 from numpy import pi
 import matplotlib.pyplot as plt
+from scipy.integrate import cumulative_trapezoid
 from scipy.optimize import curve_fit
 
 from qiskit import QuantumCircuit
@@ -13,7 +14,62 @@ from qiskit_aer import AerSimulator
 from qiskit.transpiler import generate_preset_pass_manager
 from qiskit.quantum_info import SparsePauliOp
 
-from .core import kron_matrices, thermal_average_H_H2, compute_free_energy_and_entropy, exp_func
+from ..circuits import build_tfim_circuit
+from ..models import TFIMSpec
+from ..protocols import ITEProtocol
+from ..simulation import clean_spectrum
+from ..topology import RectangularLattice
+from .xy import xy_circuit, xy_observable_terms, xy_system_hamiltonian
+
+COUPLING = pi / 4  # gamma = eta = pi/4 for every term
+
+
+def thermal_average_H_H2(beta: float, lambda_n: np.ndarray) -> tuple[float, float]:
+    """Thermal averages ``(<H>, <H^2>)`` at ``beta`` from the eigenvalues ``lambda_n``."""
+    w = np.exp(-beta * lambda_n)
+    Z_f = np.sum(w)
+    H = float(np.sum(w * lambda_n) / Z_f)
+    H2 = float(np.sum(w * lambda_n**2) / Z_f)
+    return H, H2
+
+
+def exp_func(beta: np.ndarray | float, a: float, b: float, c: float) -> np.ndarray | float:
+    """Exponential decay ``a * exp(-beta * b) + c``, fitted to <H>(beta)."""
+    return a * np.exp(-beta * b) + c
+
+
+def compute_free_energy_and_entropy(beta: np.ndarray, thermal_H: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    r"""Constant-free free energy and entropy from thermal averages.
+
+    .. math::
+
+        \tilde F(\beta) = \frac{1}{\beta} \int_{\beta_0}^{\beta} \langle H \rangle(\beta')\, d\beta', \qquad
+        \tilde S(\beta) = \beta\,(\langle H \rangle(\beta) - \tilde F(\beta)).
+
+    Both omit the additive constant :math:`A/\beta` of the true free energy, so simulated and
+    exact curves compare without it. ``beta`` must be increasing; its first point (usually
+    0) is dropped, so the results correspond to ``beta[1:]``.
+    """
+    beta_tilde = beta[1:]
+    thermal_H_tilde = thermal_H[1:]
+    F_tilde = 1/beta_tilde * (cumulative_trapezoid(thermal_H_tilde, beta_tilde, initial=0.0))
+    S_tilde = beta_tilde * (thermal_H_tilde - F_tilde)
+    return F_tilde, S_tilde
+
+
+def _tfim_observable_terms(num_sites: int, edges: list[tuple[int, int]]) -> tuple[list[str], list[str]]:
+    """Circuit-energy Pauli strings of the TFIM: ``(ZZ-with-ancilla, X-with-ancilla)``, little-endian."""
+    total = 2 * num_sites + num_sites + len(edges)
+    zz_terms, x_terms = [], []
+    for index, (a, b) in enumerate(edges):
+        term = ['I'] * total
+        term[a], term[b], term[num_sites + index] = 'Z', 'Z', 'Z'
+        zz_terms.append(''.join(term)[::-1])
+    for site in range(num_sites):
+        term = ['I'] * total
+        term[site], term[num_sites + len(edges) + site] = 'X', 'Z'
+        x_terms.append(''.join(term)[::-1])
+    return zz_terms, x_terms
 
 
 class GaugeModel:
@@ -31,14 +87,17 @@ class GaugeModel:
         Number of Trotter steps used in the circuit.
     num_qubits : int
         Number of system qubits (rows * cols).
-    qc : QuantumCircuit
-        The parameterized imaginary-time evolution (ITE) circuit.
     H_op : SparsePauliOp
         The Qiskit Hamiltonian observable for $\langle H \rangle$.
     H_sq_op : SparsePauliOp
         The Qiskit Hamiltonian squared observable for $\langle H^2 \rangle$.
-    params : dict
-        Qiskit Parameter objects (beta, gamma, eta) for assignment.
+    hamiltonian_terms_0, hamiltonian_terms_1 : list[str]
+        Pauli strings of the circuit energy: the ZZ terms, then the X (TFIM) or XX (XY)
+        terms, each with the Z of its ancilla.
+
+    The circuit at inverse temperature ``beta`` is ``circuit(beta)``. The TFIM circuit comes
+    from the shared :func:`~gauge_simulation.circuits.build_tfim_circuit` (linear angles,
+    coherent ancilla reuse, purified input); the XY circuit from :mod:`.xy`.
     """
 
     def __init__(
@@ -46,64 +105,55 @@ class GaugeModel:
         model: str,
         lattice_size: list[int],
         trotter_steps: int,
-        sim_data: dict,
     ):
         self.model = model.lower()
         self.lattice_size = lattice_size
         self.trotter_steps = trotter_steps
-        self.num_qubits = lattice_size[0] * lattice_size[1]
-        
-        # Qiskit simulation data
-        self.qc: QuantumCircuit = sim_data['qc']
-        self.H_op: SparsePauliOp = sim_data['hamiltonian']
-        self.H_sq_op: SparsePauliOp = sim_data['hamiltonian_sq']
-        self.params = {
-            'beta': sim_data['beta_param'],
-            'gamma': sim_data['gamma_param'],
-            'eta': sim_data.get('eta_param'), # Only for TFIM
-        }
-        
-        # Hamiltonian terms (for exact diagonalization)
-        self.hamiltonian_terms_0 = sim_data['hamiltonian_terms_0']
-        self.hamiltonian_terms_1 = sim_data['hamiltonian_terms_1']
-        
+        rows, cols = lattice_size
+        self.num_qubits = rows * cols
+        self._edges = [tuple(edge) for edge in RectangularLattice(rows, cols).edges]
+
+        if self.model == "tfim":
+            self._spec = TFIMSpec.rectangular(rows, cols, gamma=COUPLING, eta=COUPLING)
+            self._xy = None
+            terms = _tfim_observable_terms(self.num_qubits, self._edges)
+        else:
+            self._spec = None
+            self._xy = xy_circuit(self.num_qubits, self._edges, trotter_steps)
+            terms = xy_observable_terms(self.num_qubits, self._edges)
+        self.hamiltonian_terms_0, self.hamiltonian_terms_1 = terms
+
+        # Circuit energy and its square, as Qiskit observables
+        paulis = self.hamiltonian_terms_0 + self.hamiltonian_terms_1
+        self.H_op = SparsePauliOp(paulis, coeffs=np.full(len(paulis), COUPLING, dtype=np.complex128))
+        self.H_sq_op = (self.H_op @ self.H_op).simplify()
+
         self._lambda_n: np.ndarray | None = None
+
+    def circuit(self, beta: float) -> QuantumCircuit:
+        r"""The imaginary-time circuit at inverse temperature $\beta$ (couplings $\pi/4$)."""
+        if self.model == "tfim":
+            protocol = ITEProtocol(
+                beta=float(beta),
+                steps=self.trotter_steps,
+                angle_mapping="linear",
+                architecture="coherent_reuse",
+                input_mode="purification",
+            )
+            return build_tfim_circuit(self._spec, protocol).circuit
+        circuit, beta_param, gamma_param = self._xy
+        return circuit.assign_parameters({gamma_param: COUPLING, beta_param: -float(beta)})
 
     # ---------- Internal Helpers ----------
 
-    def _build_exact_matrix(self) -> np.ndarray:
-        r"""
-        Rebuilds the exact $2^{N} \times 2^{N}$ Hamiltonian matrix for diagonalization, 
-        using the coefficients $\gamma = \pi/4$ and $\eta = \pi/4$.
-        """
-        gamma = pi / 4
-        eta = pi / 4 if self.model == "tfim" else None
-
-        # Truncate Pauli strings to only cover system qubits (not auxiliary)
-        ZZ_list_exact = [term[::-1][: self.num_qubits] for term in self.hamiltonian_terms_0]
-        list_1_exact = [term[::-1][: self.num_qubits] for term in self.hamiltonian_terms_1]
-
-        if self.model == "tfim":
-            X_list_exact = list_1_exact
-            H_exact = (
-                gamma * sum(kron_matrices(pauli_string) for pauli_string in ZZ_list_exact)
-                + eta * sum(kron_matrices(pauli_string) for pauli_string in X_list_exact)
-            )
-        else: # xy
-            XX_list_exact = list_1_exact
-            H_exact = (
-                gamma * sum(kron_matrices(pauli_string) for pauli_string in ZZ_list_exact)
-                + gamma * sum(kron_matrices(pauli_string) for pauli_string in XX_list_exact)
-            )
-
-        return H_exact
-
     def _compute_spectrum(self):
-        """Computes and caches the eigenvalues (spectrum) of the exact Hamiltonian."""
+        """Computes and caches the eigenvalues of the exact Hamiltonian, in ascending order."""
         if self._lambda_n is None:
-            H_exact = self._build_exact_matrix()
-            # lambda_n is the array of eigenvalues sorted in ascending order
-            self._lambda_n, _ = np.linalg.eigh(H_exact)
+            if self.model == "tfim":
+                self._lambda_n = clean_spectrum(self._spec)
+            else:
+                H_exact = xy_system_hamiltonian(self.num_qubits, self._edges, COUPLING)
+                self._lambda_n = np.linalg.eigvalsh(H_exact)
 
     # ---------- Exact Calculation API ----------
 
@@ -190,16 +240,8 @@ class GaugeModel:
         pm = generate_preset_pass_manager(backend=backend, optimization_level=3)
         transpile_result = []
         
-        beta_param = self.params['beta']
-        fixed_params = {
-            self.params['gamma']: pi / 4,
-        }
-        if self.model == "tfim":
-            fixed_params[self.params['eta']] = pi / 4
-
         for val in beta_vals:
-            # Assign parameters: $\gamma = \pi/4$, $\eta = \pi/4$ (if TFIM), $\beta = -\text{val}$
-            psi = self.qc.assign_parameters({**fixed_params, beta_param: -val})
+            psi = self.circuit(val)
             isa_psi = pm.run(psi)
             
             # Apply layout to observables
@@ -257,7 +299,7 @@ class GaugeModel:
             'fitted_estimated_avgs': fitted_estimated_avgs,
             'free_energy_betas': final_betas[1:],
             'entropy_betas': final_betas[1:],
-            'quantum_circuit': self.qc,
+            'quantum_circuit': self.circuit(final_betas[-1]),
         }
     
     # ---------- Get Approximate Average ----------
@@ -285,14 +327,16 @@ class GaugeModel:
 
     # ---------- Plot QuantumCircuit ----------
 
-    def plot_circuit(self, filename: str = "gauge_circuit.png", **draw_kwargs) -> str:
+    def plot_circuit(self, filename: str = "gauge_circuit.png", beta: float = 1.0, **draw_kwargs) -> str:
         """
-        Draws the parameterized imaginary-time evolution (ITE) quantum circuit.
+        Draws the imaginary-time evolution (ITE) quantum circuit at inverse temperature ``beta``.
 
         Parameters
         ----------
         filename : str, optional
             The file name to save the image to. Defaults to "gauge_circuit.png".
+        beta : float, optional
+            Inverse temperature of the drawn circuit. Defaults to 1.0.
         **draw_kwargs :
             Keyword arguments passed directly to QuantumCircuit.draw('mpl', ...).
             Common arguments include: scale, fold, cregbundle.
@@ -313,7 +357,7 @@ class GaugeModel:
         merged_kwargs = {**default_kwargs, **draw_kwargs}
         
         # Draw the circuit and save it
-        self.qc.draw(**merged_kwargs)
+        self.circuit(beta).draw(**merged_kwargs)
         plt.show()
         
         return None

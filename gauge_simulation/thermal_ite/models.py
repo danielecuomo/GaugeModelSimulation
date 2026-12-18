@@ -2,8 +2,38 @@
 
 from __future__ import annotations
 
-from .core import tfim_generalized, xy_generalized
-from .hamiltonian import GaugeModel 
+import math
+
+import psutil
+
+from ..topology import RectangularLattice
+from .hamiltonian import GaugeModel
+
+
+def get_system_qubit_limit(memory_factor: float = 0.75) -> int:
+    """
+    Get the maximum number of qubits the local system can reasonably simulate
+    based on available memory (RAM)
+
+    Args:
+        memory_factor (float): Fraction of the available RAM to dedicate to the
+                               simulation (setting it to 75% by default)
+
+    Returns:
+        int: The maximum safe number of qubits that can be run for the simulation
+    """
+    # Get the available memory in bytes
+    available_mem_bytes = psutil.virtual_memory().available
+
+    # Get fraction of memory to use
+    safe_mem_bytes = available_mem_bytes * memory_factor
+
+    # Convert available memory to qubits
+    # For N qubits, there are 2^N amplitudes, each amp takes about 16 bytes
+    # total_memory = 16 * 2 ** N
+    max_safe_qubit = math.floor(math.log2(safe_mem_bytes / 16))
+
+    return max_safe_qubit
 
 def build_hamiltonian(
     model: str,
@@ -11,7 +41,7 @@ def build_hamiltonian(
     trotter_steps: int = 2,
 ) -> GaugeModel:
     """
-    Initialize a GaugeModel object from the generalized TFIM / XY routines.
+    Initialize a GaugeModel for the TFIM or the XY model.
 
     Parameters
     ----------
@@ -42,17 +72,26 @@ def build_hamiltonian(
         raise ValueError("Both rows and cols must be positive integers.")
 
     model_low = model.lower()
-    if model_low == "tfim":
-        # The core function checks for qubit limit and throws ValueError
-        sim_data = tfim_generalized(lattice_size, trotter_steps)
-    elif model_low == "xy":
-        sim_data = xy_generalized(lattice_size, trotter_steps)
-    else:
+    if model_low not in ("tfim", "xy"):
         raise ValueError("model must be 'tfim' or 'xy'.")
+
+    # Register: system, one ancilla per Hamiltonian term, purification
+    num_qubits = rows * cols
+    num_bonds = len(RectangularLattice(rows, cols).edges)
+    num_terms = num_qubits + num_bonds if model_low == "tfim" else 2 * num_bonds
+    total_num_qubits = 2 * num_qubits + num_terms
+
+    # Check for simulation feasibility; good when running on a low-end to mid-range PC
+    local_system_limit = get_system_qubit_limit()
+    if total_num_qubits > local_system_limit:
+        raise ValueError(
+            f"Total qubits required ({total_num_qubits}) exceeds local system limit ({local_system_limit}). "
+            "Simulation requires more memory than is currently available. "
+            "Consider reducing lattice_size."
+        )
 
     return GaugeModel(
         model=model_low,
         lattice_size=lattice_size,
         trotter_steps=trotter_steps,
-        sim_data=sim_data,
     )
