@@ -17,20 +17,20 @@ import numpy as np
 import pytest
 from scipy.stats import fisher_exact
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, planted
-from gauge_simulation.ancilla_resolved.backends import exact_probability_dict
-from gauge_simulation.ancilla_resolved.backends.emulator import DeviceLikeEmulator
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.cli import main
-from gauge_simulation.ancilla_resolved.executors.ibm import (
+from gauge_simulation import ITEProtocol, TFIMSpec, planted
+from gauge_simulation.backends import exact_probability_dict
+from gauge_simulation.backends.emulator import DeviceLikeEmulator
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.cli import main
+from gauge_simulation.executors.ibm import (
     CALIBRATION_REGISTER,
     IBMRuntimeExecutor,
     fake_backend,
     measured_device_qubits,
     readout_calibration_circuits,
 )
-from gauge_simulation.ancilla_resolved.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
-from gauge_simulation.ancilla_resolved.mitigation import (
+from gauge_simulation.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
+from gauge_simulation.mitigation import (
     FLIP_CORRELATION_COLUMNS,
     ReadoutCalibration,
     ReadoutErrors,
@@ -39,14 +39,14 @@ from gauge_simulation.ancilla_resolved.mitigation import (
     holm_adjusted,
     measured_qubits,
 )
-from gauge_simulation.ancilla_resolved.runs import (
+from gauge_simulation.runs import (
     analyse_run,
     create_run,
     fetch_results,
     load_run,
     submit_run,
 )
-from gauge_simulation.ancilla_resolved.workflows import planted_predictions
+from gauge_simulation.workflows import planted_predictions
 
 FEZ = fake_backend("fake_fez")
 EMBEDDING = embed_honeycomb(FEZ, 6)

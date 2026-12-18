@@ -18,30 +18,30 @@ from qiskit.providers import JobStatus
 from qiskit.result import Result
 from qiskit_aer import AerSimulator
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
-from gauge_simulation.ancilla_resolved.backends import exact_conditioned_energies
-from gauge_simulation.ancilla_resolved.circuits import (
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.backends import exact_conditioned_energies
+from gauge_simulation.circuits import (
     CircuitBundle,
     add_final_measurements,
     build_tfim_circuit,
 )
-from gauge_simulation.ancilla_resolved.execution import decode_counts
-from gauge_simulation.ancilla_resolved.executors import (
+from gauge_simulation.execution import decode_counts
+from gauge_simulation.executors import (
     AerExecutor,
     ExecutionJob,
     IonQExecutor,
     aggregate_counts,
     random_basis_instances,
 )
-from gauge_simulation.ancilla_resolved.executors.base import canonical_counts
-from gauge_simulation.ancilla_resolved.executors.inputs import split_shots
-from gauge_simulation.ancilla_resolved.executors.ionq import (
+from gauge_simulation.executors.base import canonical_counts
+from gauge_simulation.executors.inputs import split_shots
+from gauge_simulation.executors.ionq import (
     execution_from_ionq_results,
     job_groups_for,
     normalize_backend_name,
     supported_noise_models,
 )
-from gauge_simulation.ancilla_resolved.measurements import (
+from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     joint_count_table,
 )

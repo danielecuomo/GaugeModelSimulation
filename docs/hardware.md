@@ -156,7 +156,7 @@ the planted model, Aer) until you pass `--submit`.
    That noise model makes readout symmetric and leaves idle qubits alone. For
    a rehearsal closer to the device pass
    `DeviceLikeEmulator(FakeFez())` instead
-   (`gauge_simulation.ancilla_resolved.backends`). It keeps Aer's gate errors
+   (`gauge_simulation.backends`). It keeps Aer's gate errors
    and adds the asymmetric readout errors the device publishes
    (`prob_meas1_prep0`, `prob_meas0_prep1`) and thermal relaxation of idle
    qubits: each circuit is scheduled with the device durations, as late as
@@ -174,7 +174,7 @@ the planted model, Aer) until you pass `--submit`.
 
    ```python
    from qiskit_ibm_runtime.fake_provider import FakeFez
-   from gauge_simulation.ancilla_resolved.backends import DeviceLikeEmulator
+   from gauge_simulation.backends import DeviceLikeEmulator
    emulator = DeviceLikeEmulator(FakeFez())   # readout="asymmetric", idle_noise=True
    executor = IBMRuntimeExecutor(backend=emulator, shots=4000, optimization_level=1, submit=True)
    ```
@@ -214,7 +214,7 @@ the planted model, Aer) until you pass `--submit`.
    and its limits are in `docs/physics.md`, section 6. To use other numbers:
 
    ```python
-   from gauge_simulation.ancilla_resolved import ReadoutErrors, ReadoutMitigator
+   from gauge_simulation import ReadoutErrors, ReadoutMitigator
    readout = ReadoutErrors.from_backend(backend, qubits)   # or from_dict / from_noise_model
    analyse_run(run_dir, readout=readout)                    # readout=None turns it off
    ```
@@ -269,10 +269,10 @@ the planted model, Aer) until you pass `--submit`.
 The same steps are available in Python:
 
 ```python
-from gauge_simulation.ancilla_resolved import (
+from gauge_simulation import (
     IBMRuntimeExecutor, analyse_run, create_run, fetch_results, load_run, submit_run,
 )
-from gauge_simulation.ancilla_resolved.workflows import (
+from gauge_simulation.workflows import (
     heavy_hex_bundle, heavy_hex_patch, planted_predictions,
 )
 

@@ -8,11 +8,11 @@ import pytest
 from qiskit import QuantumCircuit
 from qiskit_aer import AerSimulator
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
-from gauge_simulation.ancilla_resolved.backends.aer import sampled_counts
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.executors import AerExecutor, IBMRuntimeExecutor
-from gauge_simulation.ancilla_resolved.executors.base import (
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.backends.aer import sampled_counts
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.executors import AerExecutor, IBMRuntimeExecutor
+from gauge_simulation.executors.base import (
     BASIS_SEED_STREAMS,
     basis_seed,
     check_seed,

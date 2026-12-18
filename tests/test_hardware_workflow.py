@@ -20,7 +20,7 @@ from unittest import mock
 import pytest
 from qiskit.primitives.containers import BitArray, DataBin, SamplerPubResult
 
-from gauge_simulation.ancilla_resolved import (
+from gauge_simulation import (
     ExecutionConfig,
     IBMRuntimeExecutor,
     PlantedExecutor,
@@ -30,16 +30,16 @@ from gauge_simulation.ancilla_resolved import (
     run_experiment_file,
     run_preflight,
 )
-from gauge_simulation.ancilla_resolved import runs
-from gauge_simulation.ancilla_resolved.circuits import add_final_measurements
-from gauge_simulation.ancilla_resolved.cli import main
-from gauge_simulation.ancilla_resolved.config import (
+from gauge_simulation import runs
+from gauge_simulation.circuits import add_final_measurements
+from gauge_simulation.cli import main
+from gauge_simulation.config import (
     load_experiment_file,
     validate_experiment_file,
 )
-from gauge_simulation.ancilla_resolved.executors import ExecutionJob
-from gauge_simulation.ancilla_resolved.executors.ibm import qpu_time_estimate
-from gauge_simulation.ancilla_resolved.runs import record_jobs
+from gauge_simulation.executors import ExecutionJob
+from gauge_simulation.executors.ibm import qpu_time_estimate
+from gauge_simulation.runs import record_jobs
 
 ROOT = Path(__file__).resolve().parents[1]
 GAMMA = math.pi / 4
@@ -139,7 +139,7 @@ def test_heavy_hex_server_dry_run_needs_a_device_and_sums_estimates(capsys) -> N
     # As if fake_fez were a device: the per-basis checks are stubbed, nothing reaches IBM.
     with (
         mock.patch(
-            "gauge_simulation.ancilla_resolved.executors.ibm.is_local_backend",
+            "gauge_simulation.executors.ibm.is_local_backend",
             return_value=False,
         ),
         mock.patch.object(IBMRuntimeExecutor, "server_dry_run", side_effect=dry_run) as check,
@@ -521,11 +521,8 @@ def test_planted_provider_and_rough_qpu_estimates(capsys) -> None:
 
 def test_package_import_loads_no_provider_sdk() -> None:
     code = (
-        "import sys, types\n"
-        "stub = types.ModuleType('gauge_simulation.hamiltonian')\n"
-        "stub.GaugeModel = object  # pre-existing module that imports qiskit_ibm_runtime\n"
-        "sys.modules['gauge_simulation.hamiltonian'] = stub\n"
-        "import gauge_simulation.ancilla_resolved as package\n"
+        "import sys\n"
+        "import gauge_simulation as package\n"
         "assert package.create_run and package.IonQExecutor and package.IBMRuntimeExecutor\n"
         "print(sorted(m for m in ('qiskit_ibm_runtime', 'qiskit_ionq') if m in sys.modules))\n"
     )

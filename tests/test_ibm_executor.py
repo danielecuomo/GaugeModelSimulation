@@ -23,16 +23,16 @@ from qiskit.primitives.containers import BitArray, DataBin, SamplerPubResult
 from qiskit.providers import BackendV2, Options
 from qiskit.transpiler import Target
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
-from gauge_simulation.ancilla_resolved.backends import exact_conditioned_energies
-from gauge_simulation.ancilla_resolved.circuits import (
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.backends import exact_conditioned_energies
+from gauge_simulation.circuits import (
     CircuitBundle,
     add_final_measurements,
     build_tfim_circuit,
 )
-from gauge_simulation.ancilla_resolved.execution import decode_counts
-from gauge_simulation.ancilla_resolved.executors import AerExecutor, IBMRuntimeExecutor
-from gauge_simulation.ancilla_resolved.executors.ibm import (
+from gauge_simulation.execution import decode_counts
+from gauge_simulation.executors import AerExecutor, IBMRuntimeExecutor
+from gauge_simulation.executors.ibm import (
     FAKE_BACKENDS,
     calibration_snapshot,
     check_native_layout,
@@ -43,7 +43,7 @@ from gauge_simulation.ancilla_resolved.executors.ibm import (
     two_qubit_gate_counts,
     usage_seconds,
 )
-from gauge_simulation.ancilla_resolved.measurements import (
+from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     joint_count_table,
 )

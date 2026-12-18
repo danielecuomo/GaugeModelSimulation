@@ -1,4 +1,4 @@
-"""Static checks of the executed notebooks (tutorials and paper_2_adisa_2026_quenched).
+"""Static checks of the executed notebooks (tutorials and paper_2_quenched_classes).
 
 The notebooks are stored with their outputs; these tests do not run them
 (``tools/execute_notebooks.py`` does, in minutes). They check that every
@@ -19,7 +19,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 TUTORIALS = ROOT / "notebooks" / "tutorials"
-PAPER = ROOT / "notebooks" / "paper_2_adisa_2026_quenched"
+PAPER = ROOT / "notebooks" / "paper_2_quenched_classes"
 NOTEBOOKS = sorted(TUTORIALS.glob("*.ipynb")) + sorted(PAPER.glob("*.ipynb"))
 #: Output text that would leak this machine's layout or a failed run into the repository.
 FORBIDDEN_OUTPUT = re.compile(r"/home/|/tmp/|/root/|/Users/|Traceback \(most recent call last\)")
@@ -62,7 +62,7 @@ def test_the_series_are_complete_and_indexed() -> None:
     paper_readme = (PAPER / "README.md").read_text(encoding="utf-8")
     for name in paper_notebooks:
         assert f"]({name})" in paper_readme, (
-            f"{name} is not linked from notebooks/paper_2_adisa_2026_quenched/README.md"
+            f"{name} is not linked from notebooks/paper_2_quenched_classes/README.md"
         )
 
 

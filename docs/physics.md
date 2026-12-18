@@ -1,6 +1,6 @@
 # Physics of the one-step circuits
 
-This page derives the closed forms in `gauge_simulation.ancilla_resolved.planted`
+This page derives the closed forms in `gauge_simulation.planted`
 (the *planted model*), explains the heavy-hex circuits of `heavy_hex/` and the
 input options, and records how both were validated. Term order, signs, angles
 and bit conventions are fixed in [conventions.md](conventions.md); running on

@@ -8,15 +8,15 @@ import json
 import numpy as np
 import pytest
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
-from gauge_simulation.ancilla_resolved.circuits import (
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.circuits import (
     CircuitBundle,
     add_final_measurements,
     build_tfim_circuit,
     bundle_resource_row,
     circuit_resource_row,
 )
-from gauge_simulation.ancilla_resolved.topology import (
+from gauge_simulation.topology import (
     HONEYCOMB_SHAPES,
     GraphLattice,
     RectangularLattice,

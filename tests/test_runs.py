@@ -22,21 +22,21 @@ from qiskit.primitives.containers import BitArray, DataBin, SamplerPubResult
 from qiskit.providers import JobStatus
 from qiskit_aer import AerSimulator
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, runs
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.executors import (
+from gauge_simulation import ITEProtocol, TFIMSpec, runs
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.executors import (
     AerExecutor,
     BackendExecutor,
     ExecutionJob,
     IBMRuntimeExecutor,
     IonQExecutor,
 )
-from gauge_simulation.ancilla_resolved.executors.factory import (
+from gauge_simulation.executors.factory import (
     executor_class_for_provider,
     executor_for_manifest,
 )
-from gauge_simulation.ancilla_resolved.measurements import conditioned_energy_from_counts
-from gauge_simulation.ancilla_resolved.runs import (
+from gauge_simulation.measurements import conditioned_energy_from_counts
+from gauge_simulation.runs import (
     BUNDLE_REBUILDERS,
     INCOMPLETE,
     SUBMITTING,
@@ -414,8 +414,8 @@ def test_git_info_tolerates_missing_git(tmp_path, monkeypatch) -> None:
 def test_analyse_run_adds_readout_mitigation_from_the_calibration(tmp_path) -> None:
     """Local FakeGuadalupe run: the snapshot's (symmetric) readout errors rescale each term."""
 
-    from gauge_simulation.ancilla_resolved import planted
-    from gauge_simulation.ancilla_resolved.mitigation import ReadoutErrors, measured_qubits
+    from gauge_simulation import planted
+    from gauge_simulation.mitigation import ReadoutErrors, measured_qubits
 
     beta = 0.8
     bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=beta))

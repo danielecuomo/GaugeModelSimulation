@@ -1,6 +1,6 @@
 # Tutorials: executed notebooks, one story
 
-Nine notebooks (`00–08`) that start with a quick tour of `gauge_simulation.ancilla_resolved`
+Nine notebooks (`00–08`) that start with a quick tour of `gauge_simulation`
 and then build up from the single-ancilla instrument to an offline device-campaign rehearsal.
 Each is stored **executed**: it was run top to bottom in a fresh kernel, so the execution
 counts read 1, 2, 3, … and every table, print-out and figure on the page comes from that one
@@ -31,7 +31,7 @@ re-execution with the same package versions reproduces the numbers (checked for 
 
 ```bash
 python -m pip install -e ".[notebook]"
-python tools/execute_notebooks.py                       # tutorials/ and paper_2_adisa_2026_quenched/, in order
+python tools/execute_notebooks.py                       # tutorials/ and paper_2_quenched_classes/, in order
 python tools/execute_notebooks.py notebooks/tutorials/03_planted_reference_model.ipynb
 ```
 
@@ -77,7 +77,7 @@ The full procedures, including the budget, are in [`docs/hardware.md`](../../doc
 
 ## Related material
 
-- [Comparing the two APIs](../../docs/ancilla_resolved.md#comparing-the-two-apis):
-  the same energy from the TFIM/XY API of Cuomo & van Leeuwen (2026) and from `ancilla_resolved`.
-- [`../../docs/`](../../docs/README.md): extension guide, conventions, physics derivations, hardware runbook.
+- [Comparing with the shared API](../../docs/thermal_ite.md#comparing-with-the-shared-api):
+  the same circuit and energy from `thermal_ite` (Cuomo & van Leeuwen, 2026) and from the shared code.
+- [`../../docs/`](../../docs/README.md): guide, conventions, physics derivations, hardware runbook.
 - [`../../tools/`](../../tools/README.md): auxiliary maintenance tools, JSON batch runner, and offline validation studies quoted in the docs.
