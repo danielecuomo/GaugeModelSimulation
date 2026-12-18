@@ -245,6 +245,7 @@ def test_jobs_status_and_fetch_by_id_for_remote_runs(tmp_path, capsys) -> None:
     )
     run = load_run(report["run_dir"])
     run.manifest = replace(run.manifest, local_backend=False)  # as if sent to ibm_fez
+    run.save()
     handles = {
         basis: ExecutionJob(
             provider="ibm",
@@ -342,7 +343,7 @@ def test_experiment_runner_dry_run_and_planted_rehearsal(tmp_path) -> None:
     explode = AssertionError("dry run must not submit")
     with mock.patch.object(IBMRuntimeExecutor, "submit_plan", side_effect=explode):
         (row,) = run_experiment_file(experiment, output_root=tmp_path, stamp="T")
-    assert row["run_dir"].endswith("T-mini-hh6-beta1") and row["dynamic"] and not row["submitted"]
+    assert row["run_dir"].endswith("T-mini-01-hh6-beta1") and row["dynamic"] and not row["submitted"]
     run = load_run(row["run_dir"])
     assert run.manifest.compile_stats["z"]["swap_count"] == 0 and not run.manifest.jobs
     estimate = run.manifest.compile_stats["z"]["metadata"]["qpu_time_estimate"]["seconds"]
@@ -362,6 +363,43 @@ def test_experiment_runner_dry_run_and_planted_rehearsal(tmp_path) -> None:
         summary = json.loads((Path(row["run_dir"]) / "analysis" / "summary.json").read_text())
         assert summary["planted_max_abs_z_score"] < 4.0
         assert summary["predictions"]["energy"] == pytest.approx(row["predicted_energy"])
+
+
+def test_experiment_runner_avoids_directory_collisions_and_prechecks_paths(tmp_path) -> None:
+    experiment = {
+        "schema": "gauge-ite-experiment/1",
+        "name": "grid",
+        "provider": "planted",
+        "shots": 40,
+        "betas": [1.0000001, 1.0000002],
+        "bases": ["z"],
+        "patches": [
+            {"type": "rectangular", "rows": 3, "cols": 3, "boundary": "open"},
+            {"type": "rectangular", "rows": 3, "cols": 3, "boundary": "periodic"},
+        ],
+    }
+    fresh = tmp_path / "fresh"
+    rows = run_experiment_file(experiment, submit=True, output_root=fresh, stamp="T")
+    names = [Path(row["run_dir"]).name for row in rows]
+    assert names == [
+        "T-grid-01-3x3-beta1",
+        "T-grid-02-3x3-beta1",
+        "T-grid-03-3x3-beta1",
+        "T-grid-04-3x3-beta1",
+    ]
+    assert len(set(names)) == 4
+    assert [row["beta"] for row in rows] == [1.0000001, 1.0000002, 1.0000001, 1.0000002]
+    assert rebuild_bundle(rows[0]["run_dir"]).spec.lattice.boundary == "open"
+    assert rebuild_bundle(rows[2]["run_dir"]).spec.lattice.boundary == "periodic"
+
+    existing_root = tmp_path / "existing"
+    existing = existing_root / "T-grid-02-3x3-beta1"
+    existing.mkdir(parents=True)
+    explode = AssertionError("must not submit when a later target directory exists")
+    with mock.patch.object(PlantedExecutor, "submit", side_effect=explode):
+        with pytest.raises(FileExistsError, match="T-grid-02-3x3-beta1"):
+            run_experiment_file(experiment, submit=True, output_root=existing_root, stamp="T")
+    assert list(existing_root.iterdir()) == [existing]
 
 
 def test_run_preflight_sums_jobs_swaps_and_qpu_estimates() -> None:
@@ -466,7 +504,7 @@ def test_planted_provider_and_rough_qpu_estimates(capsys) -> None:
         create_executor(ExecutionConfig(provider="planted", profile="lab"))
     argv = ["run", "--provider", "planted", "--rows", "1", "--cols", "2", "--steps", "1"]
     assert main([*argv, "--shots", "200"]) == 0
-    assert "provider=planted, backend=planted, job_id=planted-ancilla-seed2026" in (
+    assert "provider=planted, backend=planted, job_id=planted-ancilla-" in (
         capsys.readouterr().out
     )
 

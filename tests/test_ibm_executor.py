@@ -465,11 +465,14 @@ def _device_plan(executor: IBMRuntimeExecutor, bundle, basis: str = "z"):
 
 def test_server_dry_run_sends_the_submission_pubs_with_dry_run_and_reports() -> None:
     bundle = _heavy_hex_like(FEZ_NATIVE_LAYOUT)
-    executor = IBMRuntimeExecutor(
+    compiler = IBMRuntimeExecutor(
         backend="fake_fez", shots=64, optimization_level=1, readout_calibration=True
     )
-    plan = _device_plan(executor, bundle)
+    plan = _device_plan(compiler, bundle)
     assert plan.problems == () and len(plan.calibration_circuits) == 2
+    executor = IBMRuntimeExecutor(
+        backend="ibm_stub", shots=64, optimization_level=1, readout_calibration=True
+    )
     calls: list = []
     stub = (None, _stub_sampler_class(calls), None)
     with mock.patch.object(executor, "_runtime_classes", return_value=stub):
@@ -505,8 +508,9 @@ def test_server_dry_run_sends_the_submission_pubs_with_dry_run_and_reports() -> 
 
 def test_server_dry_run_reports_failures_instead_of_raising() -> None:
     bundle = _basis_bundle()
-    executor = IBMRuntimeExecutor(backend="fake_fez", shots=32, optimization_level=1)
-    plan = _device_plan(executor, bundle)
+    compiler = IBMRuntimeExecutor(backend="fake_fez", shots=32, optimization_level=1)
+    plan = _device_plan(compiler, bundle)
+    executor = IBMRuntimeExecutor(backend="ibm_stub", shots=32, optimization_level=1)
     assert plan.calibration_circuits == ()
 
     def dry_run(**stub_options):
@@ -548,6 +552,8 @@ def test_server_dry_run_refuses_local_backends_and_bad_plans() -> None:
         with pytest.raises(ValueError, match="need an IBM device backend; 'fake_fez'"):
             executor.server_dry_run(bundle, local_plan)
         device_plan = replace(local_plan, backend=_StubIBMDevice())
+        with pytest.raises(ValueError, match="configured for 'fake_fez'"):
+            executor.server_dry_run(bundle, device_plan)
         with pytest.raises(ValueError, match="layout problems: routing inserted"):
             executor.server_dry_run(
                 bundle, replace(device_plan, problems=("routing inserted 1 SWAP",))
@@ -623,3 +629,133 @@ def test_local_sampler_measure_reset_uses_joint_system_record_keys() -> None:
         abs(analysis["direct_unconditioned_energy"] - ideal["direct_unconditioned_energy"]) < 0.25
     )
     assert analysis["class_energies"]["probability"].sum() == pytest.approx(1.0)
+
+
+def test_submit_plan_rejects_explicit_backend_mismatch() -> None:
+    bundle = _basis_bundle()
+    plan = IBMRuntimeExecutor(backend="fake_fez", shots=16, optimization_level=0).compile(
+        bundle, "z"
+    )
+    real_a = _StubIBMDevice()
+
+    class _OtherIBMDevice:
+        name = "ibm_other"
+
+    _OtherIBMDevice.__module__ = "qiskit_ibm_runtime.ibm_backend"
+    other_a = _OtherIBMDevice()
+
+    class _SpoofedRemote:
+        name = "fake_fez"
+
+    _SpoofedRemote.__module__ = "qiskit_ibm_runtime.ibm_backend"
+    spoofed = _SpoofedRemote()
+
+    refuse = AssertionError("mismatched plan must be rejected before creating a sampler")
+    with mock.patch.object(IBMRuntimeExecutor, "_runtime_classes", side_effect=refuse):
+        rehearsal = IBMRuntimeExecutor(
+            backend="fake_fez", shots=16, submit=True, service=ExplodingService()
+        )
+        with pytest.raises(ValueError, match="ibm_stub.*fake_fez"):
+            rehearsal.submit_plan(bundle, replace(plan, backend=real_a, backend_name="ibm_stub"))
+        with pytest.raises(ValueError, match="remote backend.*fake_fez"):
+            rehearsal.submit_plan(bundle, replace(plan, backend=spoofed, backend_name="fake_fez"))
+        with pytest.raises(ValueError, match="ibm_stub.*fake_fez"):
+            rehearsal.submit_plan(bundle, replace(plan, backend=None, backend_name="ibm_stub"))
+
+        by_object = IBMRuntimeExecutor(
+            backend=real_a, shots=16, submit=True, service=ExplodingService()
+        )
+        with pytest.raises(ValueError, match="ibm_other.*ibm_stub"):
+            by_object.submit_plan(bundle, replace(plan, backend=other_a, backend_name="ibm_other"))
+
+        emulator = IBMRuntimeExecutor(
+            backend="emulator:fake_fez", shots=16, submit=True, service=ExplodingService()
+        )
+        with pytest.raises(ValueError, match="fake_fez.*emulator:fake_fez"):
+            emulator.submit_plan(bundle, plan)
+        with pytest.raises(ValueError, match="emulator_fake_fez_asap.*emulator:fake_fez"):
+            emulator.submit_plan(
+                bundle, replace(plan, backend=SimpleNamespace(name="emulator_fake_fez_asap"))
+            )
+
+    seen_modes: list = []
+
+    class _RecordingSampler:
+        def __init__(self, mode=None, options=None) -> None:
+            seen_modes.append(mode)
+
+        def run(self, pubs, *, shots=None):
+            return SimpleNamespace(job_id=lambda: "ok-1", status=lambda: "QUEUED")
+
+    with mock.patch.object(
+        IBMRuntimeExecutor, "_runtime_classes", return_value=(None, _RecordingSampler, None)
+    ):
+        for selection, target in [
+            ("ibm_stub", real_a),
+            ("auto", real_a),
+            ("emulator:fake_fez", SimpleNamespace(name="emulator_fake_fez")),
+        ]:
+            runner = IBMRuntimeExecutor(
+                backend=selection, shots=16, submit=True, service=ExplodingService()
+            )
+            job = runner.submit_plan(bundle, replace(plan, backend=target))
+            assert job.job_id == "ok-1"
+            assert seen_modes[-1] is target
+
+
+def test_auto_backend_pins_one_device_and_calibration_per_run(tmp_path) -> None:
+    from qiskit.transpiler import InstructionProperties
+
+    from gauge_simulation.runs import create_run
+
+    class _CalibratedLineBackend(NoResetBackend):
+        def __init__(self, name: str, readout_error: float) -> None:
+            super().__init__(num_qubits=8)
+            self.name = name
+            measure = self._target["measure"]
+            for qubit in range(8):
+                measure[(qubit,)] = InstructionProperties(duration=1e-6, error=readout_error)
+
+    alpha = _CalibratedLineBackend("ibm_alpha", 0.01)
+    beta = _CalibratedLineBackend("ibm_beta", 0.09)
+
+    class _AlternatingService:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def least_busy(self, **kwargs):
+            chosen = alpha if self.calls % 2 == 0 else beta
+            self.calls += 1
+            return chosen
+
+    service = _AlternatingService()
+    bundle = _basis_bundle()
+    executor = IBMRuntimeExecutor(
+        backend="auto", shots=32, optimization_level=0, service=service
+    )
+    run = create_run(bundle, executor, bases=("z", "x"), root=tmp_path, run_id="auto")
+    assert service.calls == 1
+    assert run.plans["z"].backend is alpha and run.plans["x"].backend is alpha
+    assert run.manifest.backend == "ibm_alpha"
+    assert run.manifest.calibration["backend"] == "ibm_alpha"
+    assert all(
+        row["readout_error"] == pytest.approx(0.01) for row in run.manifest.calibration["qubits"]
+    )
+
+    plan_beta = executor.compile(bundle, "z", backend=beta)
+    assert service.calls == 1
+    pinned_run = create_run(
+        bundle, executor, bases=("z", "x"), plans={"z": plan_beta}, root=tmp_path, run_id="beta"
+    )
+    assert service.calls == 1
+    assert pinned_run.plans["x"].backend is beta
+    assert pinned_run.manifest.calibration["backend"] == "ibm_beta"
+    assert all(
+        row["readout_error"] == pytest.approx(0.09)
+        for row in pinned_run.manifest.calibration["qubits"]
+    )
+
+    with pytest.raises(ValueError, match="one IBM backend"):
+        executor.compile_for_run(bundle, ("z", "x"), {"z": run.plans["z"], "x": plan_beta})
+    with pytest.raises(ValueError, match="multiple IBM backends"):
+        executor.run_calibration({"z": run.plans["z"], "x": plan_beta})

@@ -21,6 +21,10 @@ the planted model, Aer) until you pass `--submit`.
   without `--submit`. They run on a mock device and use no QPU time, but they
   are created under the profile's instance; agree on it with the project
   owner like a submission.
+- `submit_plan` and `server_dry_run` reject plans whose backend disagrees with
+  the executor's explicit backend selection before creating a sampler, and
+  `backend="auto"` pins one IBM device for all bases of a run so every basis
+  shares one calibration snapshot.
 
 ## IBM heavy-hex runbook
 
@@ -328,7 +332,10 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
 ## Experiment files and the runner
 
 `tools/configs/*.json` describe a batch of runs, one run directory per
-(patch, beta):
+(patch, beta). Each directory name includes a zero-padded batch index (e.g.
+`01`, `02`) so patches with the same shape or nearby beta values cannot
+collide, and `run_experiment_file` checks every target path before creating or
+submitting the first run:
 
 ```bash
 python tools/run_experiment.py tools/configs/pilot_heavy_hex_fez.json --output-root runs
@@ -428,6 +435,7 @@ keys.
 ```
 <root>/<run_id>/
     manifest.json                     RunManifest, schema_version 1
+    .lock                             advisory lock file (created on submit/fetch)
     circuits/<basis>_measured.qpy     measured circuit(s) (+ .txt drawing)
     circuits/<basis>_transpiled.qpy   compiled circuit(s) (+ .txt drawing)
     circuits/<basis>_readout_calibration.qpy
@@ -459,18 +467,38 @@ QPY file per basis.
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the used qubits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, or `INCOMPLETE` when the basis's submission stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`) |
+| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, per-slot `job_statuses`, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`) |
 | `notes` | free text |
 
-**Failures and resubmission.** `submit_run` saves each job in the manifest as soon as
-the provider accepts it, before submitting the next one; an IonQ basis that needs
-several jobs is saved after each of them, as `INCOMPLETE` until all are accepted.
-Calling `submit_run` again after a failure submits only the bases without a live
-job. A failed job (`ERROR`, `CANCELLED`) is submitted again; an `INCOMPLETE` basis
-is refused unless named in `resubmit=[...]`, because that pays again for its
-accepted jobs. Counts belong to the job ids that produced them: after a basis gets
-a new job, fetch and analysis ignore its old `counts/<basis>.json` until the new
-job's counts replace it.
+**Failures and resubmission.** `submit_run`, `record_jobs`, `fetch_results` and
+`refresh_status` take an advisory lock on `.lock` and reload `manifest.json`
+under it so two notebooks sharing a run directory cannot submit the same remote
+basis twice or overwrite each other's updates. Before each remote provider call,
+`submit_run` persists the attempt (`SUBMITTING` for a single-job basis, or
+`INCOMPLETE` with per-slot `metadata["job_statuses"]` for multi-job IonQ bases),
+and then records the returned job id immediately. If a call times out after the
+provider accepts it, automatic retries are refused until you check the provider
+and pass `resubmit=[...]` (in Python on `submit_run` / `Run.submit`).
+
+Calling `submit_run` again preserves live and completed jobs. A single-job basis
+in `ERROR`, `CANCELLED`, or `FAILED` is submitted again. A multi-job IonQ basis
+resumes only confirmed missing (`NOT_SUBMITTED`) or failed groups while keeping
+completed and running jobs, the original `job_groups` and `instance_basis_bits`,
+and each group's original seed; any group with uncertain status (`SUBMITTING`,
+`UNKNOWN`, or missing `job_statuses`) blocks automatic retry until you run
+`refresh_status` / check the provider and pass `resubmit=[basis]`, which
+resubmits only the missing, failed, or uncertain groups (or the whole basis when
+every group is already live or done). Replaced ids stay in
+`metadata["replaced_job_ids"]`. If a multi-run call to
+`run_experiment_file(..., submit=True)` stops part-way, resume each pending
+folder with `Run.load(...).submit(executor)` rather than re-running the batch,
+which creates new timestamped folders.
+
+Counts belong to the job ids that produced them: after a basis gets a new job,
+fetch and analysis ignore its old `counts/<basis>.json` until the new job's
+counts replace it. Passing a stale in-memory handle to `fetch_results(jobs=...)`
+whose job ids disagree with the current manifest is ignored, leaving both the
+current status and stored counts untouched.
 
 `rebuild_bundle(load_run(dir))` rebuilds the circuit bundle from `model`,
 `protocol` and `bundle`. Rebuilders are registered per bundle kind in

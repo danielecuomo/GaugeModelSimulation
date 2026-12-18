@@ -439,6 +439,8 @@ def test_execution_job_combines_statuses_and_identifiers() -> None:
 
     assert combined(JobStatus.DONE, "DONE").status() == "DONE"
     assert combined("DONE", JobStatus.QUEUED, "RUNNING").status() == "QUEUED"
+    assert combined("DONE", "SUBMITTED").status() == "SUBMITTED"
+    assert combined("DONE", "UNKNOWN").status() == "UNKNOWN"
     assert combined("DONE", "ERROR", "QUEUED").status() == "ERROR"
     job = combined("DONE", "DONE")
     assert job.job_ids == ("id0", "id1") and job.job_id == "id0,id1"

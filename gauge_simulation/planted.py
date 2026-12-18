@@ -108,6 +108,7 @@ from __future__ import annotations
 
 from math import inf
 from typing import TYPE_CHECKING, Mapping, Sequence
+import uuid
 
 import numpy as np
 import pandas as pd
@@ -592,7 +593,7 @@ class PlantedExecutor(BackendExecutor):
             input_bits=planted_input_bits(bundle),
         )
         counts, register_counts = format_counts_like_circuit(measured, record_bits, system_bits)
-        identifier = f"planted-{basis}-seed{self.seed}"
+        identifier = f"planted-{basis}-{uuid.uuid4().hex}"
         execution = CircuitExecution(
             bundle=bundle,
             basis=basis,
@@ -607,6 +608,7 @@ class PlantedExecutor(BackendExecutor):
             register_counts=register_counts,
             metadata={
                 "simulator": "planted one-step classical model (no circuit simulation)",
+                "seed": self.seed,
                 "beta": float(bundle.protocol.beta),
                 "angle_mapping": bundle.protocol.angle_mapping,
                 "input_mode": bundle.protocol.input_mode,
@@ -619,6 +621,7 @@ class PlantedExecutor(BackendExecutor):
             raw_job=_PlantedJob(execution, identifier),
             loader=lambda job: job.result(),
             job_id=identifier,
+            metadata={"basis": basis, "shots": self.shots, "seed": self.seed},
         )
 
 

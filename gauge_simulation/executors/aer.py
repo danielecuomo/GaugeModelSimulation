@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 import warnings
 
 from qiskit import QuantumCircuit, transpile
@@ -115,7 +116,7 @@ class AerExecutor(BackendExecutor):
             )
 
         name = backend_name(backend)
-        identifier = raw_job_id(raw_job)
+        identifier = raw_job_id(raw_job) or f"aer-{basis}-{uuid.uuid4().hex}"
 
         def load(job) -> CircuitExecution:
             result = job.result()
