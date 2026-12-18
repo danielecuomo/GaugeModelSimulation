@@ -331,15 +331,17 @@ class Run:
         bundle: CircuitBundle | None = None,
         *,
         resubmit: Sequence[str] = (),
+        rerun: Sequence[str] = (),
     ) -> dict[str, ExecutionJob]:
         """Submit the bases without a job and record each job; see :func:`submit_run`.
 
-        ``bundle`` defaults to the one rebuilt from the manifest.
+        ``bundle`` defaults to the one rebuilt from the manifest. ``resubmit``
+        retries uncertain, missing or failed jobs; ``rerun`` replaces whole bases.
         """
         from .lifecycle import submit_run
 
         bundle = bundle if bundle is not None else rebuild_bundle(self)
-        return submit_run(self, executor, bundle, resubmit=resubmit)
+        return submit_run(self, executor, bundle, resubmit=resubmit, rerun=rerun)
 
     def refresh(self, *, executor: Any = None) -> dict[str, str]:
         """Ask the provider for the status of unfinished jobs; see :func:`refresh_status`."""

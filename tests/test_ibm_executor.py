@@ -703,6 +703,100 @@ def test_submit_plan_rejects_explicit_backend_mismatch() -> None:
             assert seen_modes[-1] is target
 
 
+def test_loaded_run_is_submitted_on_its_own_backend(tmp_path) -> None:
+    """A run loaded from disk has no plans: resubmission must not pick a new device."""
+
+    from qiskit.transpiler import InstructionProperties
+
+    from gauge_simulation.runs import create_run, load_run, submit_run
+
+    class _RemoteLineBackend(NoResetBackend):
+        def __init__(self, name: str) -> None:
+            super().__init__(num_qubits=8)
+            self.name = name
+            measure = self._target["measure"]
+            for qubit in range(8):
+                measure[(qubit,)] = InstructionProperties(duration=1e-6, error=0.02)
+
+    _RemoteLineBackend.__module__ = "qiskit_ibm_runtime.ibm_backend"
+    devices = {name: _RemoteLineBackend(name) for name in ("ibm_alpha", "ibm_beta", "ibm_gamma")}
+
+    class _RotatingService:
+        """least_busy names a different device on every call."""
+
+        def __init__(self) -> None:
+            self.least_busy_calls = 0
+
+        def least_busy(self, **kwargs):
+            chosen = list(devices.values())[self.least_busy_calls % 3]
+            self.least_busy_calls += 1
+            return chosen
+
+        def backend(self, name, **kwargs):
+            return devices[name]
+
+    service = _RotatingService()
+    bundle = _basis_bundle()
+    creator = IBMRuntimeExecutor(backend="auto", shots=32, optimization_level=0, service=service)
+    run = create_run(bundle, creator, bases=("z", "x"), root=tmp_path, run_id="alpha")
+    assert run.manifest.backend == "ibm_alpha" and not run.manifest.local_backend
+    assert service.least_busy_calls == 1
+
+    submitted_on: list = []
+
+    class _RecordingSampler:
+        def __init__(self, mode=None, options=None) -> None:
+            self.mode = mode
+
+        def run(self, pubs, *, shots=None):
+            submitted_on.append(self.mode)
+            identifier = f"job-{len(submitted_on)}"
+            return SimpleNamespace(job_id=lambda: identifier, status=lambda: "QUEUED")
+
+    resumer = IBMRuntimeExecutor(
+        backend="auto", shots=32, optimization_level=0, submit=True, service=service
+    )
+    from qiskit.transpiler import generate_preset_pass_manager
+
+    with mock.patch.object(
+        IBMRuntimeExecutor,
+        "_runtime_classes",
+        return_value=(None, _RecordingSampler, generate_preset_pass_manager),
+    ):
+        jobs = submit_run(load_run(run.path), resumer, bundle)
+    assert set(jobs) == {"z", "x"}
+    assert submitted_on == [devices["ibm_alpha"], devices["ibm_alpha"]]
+    assert service.least_busy_calls == 1  # no device was picked again
+    statuses = {record.basis: record.status for record in load_run(run.path).manifest.jobs}
+    assert statuses == {"z": "QUEUED", "x": "QUEUED"}
+
+    # Local and remote never mix: a saved fake_fez run is not sent to IBM devices by
+    # 'auto', and a run on an IBM device is not sent to a local backend. Both are refused
+    # before a sampler exists, and nothing is recorded.
+    local = create_run(
+        bundle,
+        IBMRuntimeExecutor(backend="fake_fez", shots=32, optimization_level=0),
+        bases=("z", "x"),
+        root=tmp_path,
+        run_id="local",
+    )
+    remote = create_run(bundle, creator, bases=("z", "x"), root=tmp_path, run_id="beta")
+    assert remote.manifest.backend == "ibm_beta"
+    refuse = AssertionError("a mismatched executor must be refused before creating a sampler")
+    with mock.patch.object(IBMRuntimeExecutor, "_runtime_classes", side_effect=refuse):
+        to_devices = IBMRuntimeExecutor(
+            backend="auto", shots=32, submit=True, service=ExplodingService()
+        )
+        with pytest.raises(ValueError, match="local backend 'fake_fez'.*auto"):
+            submit_run(load_run(local.path), to_devices, bundle)
+        to_fake = IBMRuntimeExecutor(
+            backend="fake_fez", shots=32, submit=True, service=ExplodingService()
+        )
+        with pytest.raises(ValueError, match="'ibm_beta'.*'fake_fez'"):
+            submit_run(load_run(remote.path), to_fake, bundle)
+    assert load_run(local.path).manifest.jobs == () and load_run(remote.path).manifest.jobs == ()
+
+
 def test_auto_backend_pins_one_device_and_calibration_per_run(tmp_path) -> None:
     from qiskit.transpiler import InstructionProperties
 

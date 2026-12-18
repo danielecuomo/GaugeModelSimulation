@@ -1050,3 +1050,165 @@ def test_ionq_partial_resume_mixed_statuses_and_unseeded_instances(tmp_path) -> 
     assert completed.metadata["job_groups"] == saved_groups
     assert dyn_backend.calls == 2 + 2
     assert "replaced_job_ids" not in completed.metadata
+
+
+# ------------------------------------------- safe recovery (PR #18 review follow-ups)
+class _Interrupted(BaseException):
+    """Stands in for Ctrl-C or a killed kernel in the middle of a provider call."""
+
+
+class _InterruptedStatusJob(_StoredJob):
+    def status(self):
+        raise _Interrupted("status lookup interrupted")
+
+
+class _InterruptingIonQBackend(_KeepingIonQBackend):
+    """Accepts every job, but the n-th job's status lookup is interrupted."""
+
+    def __init__(self, interrupt_on_call: int) -> None:
+        super().__init__()
+        self.interrupt_on_call, self.calls = interrupt_on_call, 0
+
+    def run(self, run_input, **options):
+        self.calls += 1
+        job = super().run(run_input, **options)
+        if self.calls == self.interrupt_on_call:
+            return _InterruptedStatusJob(job.job_id(), job.result())
+        return job
+
+
+def _ionq_executor(provider, **overrides) -> IonQExecutor:
+    settings = dict(
+        shots=50, input_instances=2, noise_model="ideal", submit=True, seed=11, provider=provider
+    )
+    settings.update(overrides)
+    return IonQExecutor("simulator", **settings)
+
+
+def _ionq_run(tmp_path, executor, run_id: str = "ionq"):
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
+    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
+        run = create_run(bundle, executor, bases=("z",), root=tmp_path, run_id=run_id)
+    return run, bundle
+
+
+@pytest.mark.parametrize(
+    "groups, interrupted", [(3, 2), (2, 2)], ids=["middle-group", "final-group"]
+)
+def test_ionq_job_id_is_saved_before_its_status_is_queried(tmp_path, groups, interrupted) -> None:
+    backend = _InterruptingIonQBackend(interrupt_on_call=interrupted)
+    provider = SimpleNamespace(get_backend=lambda name: backend)
+    executor = _ionq_executor(provider, input_instances=groups)
+    run, bundle = _ionq_run(tmp_path, executor)
+    with pytest.raises(_Interrupted):
+        submit_run(run, executor, bundle)
+
+    record = load_run(run.path).manifest.job("z")
+    assert record.job_ids[interrupted - 1] == f"ionq-{interrupted}"
+    assert record.metadata["job_statuses"][interrupted - 1] == "SUBMITTED"
+
+    # A later session keeps the accepted job and sends only the groups never sent.
+    later = _ionq_executor(provider, input_instances=groups)
+    submit_run(load_run(run.path), later, bundle)
+    assert backend.calls == groups
+    assert refresh_status(load_run(run.path), executor=later) == {"z": "DONE"}
+    fetched = fetch_results(load_run(run.path), executor=later)
+    assert sum(fetched["z"].counts.values()) == 50  # shots split across the groups
+
+
+def test_single_job_id_is_saved_before_its_status_is_queried(tmp_path) -> None:
+    bundle = _basis_bundle()
+    compiler = IBMRuntimeExecutor(backend="fake_fez", shots=4, optimization_level=0)
+    run = create_run(
+        bundle, compiler, bases=("z",), root=tmp_path, run_id="ibm", include_calibration=False
+    )
+    run.manifest = replace(run.manifest, local_backend=False)  # as if on a real QPU
+    run.save()
+
+    class _AcceptsThenInterrupts:
+        provider = "ibm"
+
+        def submit_for_run(self, bundle, basis, plan=None, *, on_job=None) -> ExecutionJob:
+            def status():
+                raise _Interrupted("status lookup interrupted")
+
+            return ExecutionJob(
+                provider="ibm",
+                backend="fake_fez",
+                raw_job=SimpleNamespace(job_id=lambda: "job-z", status=status),
+                loader=lambda raw: raw,
+                metadata={"basis": basis, "shots": 4},
+            )
+
+    with pytest.raises(_Interrupted):
+        submit_run(load_run(run.path), _AcceptsThenInterrupts(), bundle)
+    record = load_run(run.path).manifest.job("z")
+    assert record.job_ids == ("job-z",) and record.status == "SUBMITTED"
+    # The accepted job is kept: nothing is sent again.
+    assert submit_run(load_run(run.path), _AcceptsThenInterrupts(), bundle) == {}
+
+
+def test_repeating_a_recovery_request_sends_no_second_job(tmp_path) -> None:
+    backend = _FailingIonQBackend(fail_on_call=2)
+    executor = _ionq_executor(SimpleNamespace(get_backend=lambda name: backend))
+    run, bundle = _ionq_run(tmp_path, executor)
+    with pytest.raises(TimeoutError):
+        submit_run(run, executor, bundle)
+    assert load_run(run.path).manifest.job("z").metadata["job_statuses"] == ["DONE", "SUBMITTING"]
+
+    calls = backend.calls
+    first = submit_run(load_run(run.path), executor, bundle, resubmit=["z"])
+    # The same request again, e.g. from a second notebook: the retried job is live.
+    assert submit_run(load_run(run.path), executor, bundle, resubmit=["z"]) == {}
+    assert backend.calls == calls + 1
+    record = load_run(run.path).manifest.job("z")
+    assert record.job_ids == first["z"].job_ids and "replaced_job_ids" not in record.metadata
+
+    # rerun replaces the whole basis on purpose; the old ids stay as replaced.
+    submit_run(load_run(run.path), executor, bundle, rerun=["z"])
+    assert backend.calls == calls + 1 + 2
+    assert load_run(run.path).manifest.job("z").metadata["replaced_job_ids"] == list(record.job_ids)
+
+    # A single-job basis: one retry, then the repeated request is a no-op.
+    single = _FailingIonQBackend(fail_on_call=1)
+    one_group = _ionq_executor(SimpleNamespace(get_backend=lambda name: single), input_instances=1)
+    single_run, bundle = _ionq_run(tmp_path, one_group, run_id="single")
+    with pytest.raises(TimeoutError):
+        submit_run(single_run, one_group, bundle)
+    assert load_run(single_run.path).manifest.job("z").status == SUBMITTING
+    for _ in range(2):
+        submit_run(load_run(single_run.path), one_group, bundle, resubmit=["z"])
+    assert single.calls == 2  # the failed call and one retry
+
+
+def test_ionq_resume_reuses_the_saved_seed_and_noise_model(tmp_path) -> None:
+    backend = _FailingIonQBackend(fail_on_call=2)
+    provider = SimpleNamespace(get_backend=lambda name: backend)
+    original = _ionq_executor(provider)
+    run, bundle = _ionq_run(tmp_path, original)
+    with pytest.raises(TimeoutError):
+        submit_run(run, original, bundle)
+
+    # A fresh executor with other defaults: no seed and another noise model.
+    fresh = _ionq_executor(provider, seed=None, noise_model="aria-1")
+    submit_run(load_run(run.path), fresh, bundle, resubmit=["z"])
+    retried = backend.options_log[-1]
+    assert retried["sampler_seed"] == original.job_seed(1, "z")
+    assert retried["noise_model"] == original.effective_noise_model != fresh.effective_noise_model
+    assert load_run(run.path).manifest.job("z").metadata["run_settings"]["seed"] == 11
+
+    # A record that does not store its settings cannot be resumed: refused before sending.
+    stale_backend = _FailingIonQBackend(fail_on_call=2)
+    stale_exec = _ionq_executor(SimpleNamespace(get_backend=lambda name: stale_backend))
+    stale_run, bundle = _ionq_run(tmp_path, stale_exec, run_id="stale")
+    with pytest.raises(TimeoutError):
+        submit_run(stale_run, stale_exec, bundle)
+    stale = load_run(stale_run.path)
+    record = stale.manifest.job("z")
+    metadata = {key: value for key, value in record.metadata.items() if key != "run_settings"}
+    stale.manifest = replace(stale.manifest, jobs=(replace(record, metadata=metadata),))
+    stale.save()
+    calls = stale_backend.calls
+    with pytest.raises(ValueError, match=r"does not store the seed.*rerun=\['z'\]"):
+        submit_run(load_run(stale_run.path), stale_exec, bundle, resubmit=["z"])
+    assert stale_backend.calls == calls

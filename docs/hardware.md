@@ -476,20 +476,28 @@ under it so two notebooks sharing a run directory cannot submit the same remote
 basis twice or overwrite each other's updates. Before each remote provider call,
 `submit_run` persists the attempt (`SUBMITTING` for a single-job basis, or
 `INCOMPLETE` with per-slot `metadata["job_statuses"]` for multi-job IonQ bases),
-and then records the returned job id immediately. If a call times out after the
-provider accepts it, automatic retries are refused until you check the provider
-and pass `resubmit=[...]` (in Python on `submit_run` / `Run.submit`).
+and records each returned job id as `SUBMITTED` before asking the provider for
+its status, so an interrupted status lookup still leaves an id to retrieve. If a
+call times out after the provider accepts it, automatic retries are refused
+until you check the provider and pass `resubmit=[...]` (in Python on
+`submit_run` / `Run.submit`).
 
 Calling `submit_run` again preserves live and completed jobs. A single-job basis
 in `ERROR`, `CANCELLED`, or `FAILED` is submitted again. A multi-job IonQ basis
 resumes only confirmed missing (`NOT_SUBMITTED`) or failed groups while keeping
 completed and running jobs, the original `job_groups` and `instance_basis_bits`,
-and each group's original seed; any group with uncertain status (`SUBMITTING`,
-`UNKNOWN`, or missing `job_statuses`) blocks automatic retry until you run
-`refresh_status` / check the provider and pass `resubmit=[basis]`, which
-resubmits only the missing, failed, or uncertain groups (or the whole basis when
-every group is already live or done). Replaced ids stay in
-`metadata["replaced_job_ids"]`. If a multi-run call to
+and the settings its jobs ran with (`metadata["run_settings"]`: per-group seeds,
+noise model, error mitigation and backend), whatever the resuming executor's
+defaults; a record without them is refused. Any group with uncertain status
+(`SUBMITTING`, `UNKNOWN`, or missing `job_statuses`) blocks automatic retry
+until you run `refresh_status` / check the provider and pass
+`resubmit=[basis]`, which resubmits only the missing, failed, or uncertain
+jobs. Once those are live or done, repeating the same request submits nothing;
+`rerun=[basis]` submits the whole basis again on purpose. Replaced ids stay in
+`metadata["replaced_job_ids"]`. A loaded IBM run has no compiled plans, so
+`submit_run` compiles its bases for the run's own backend (never a device
+`backend='auto'` would pick now) and refuses an executor configured for another
+backend, or `'auto'` for a run on a local backend, before creating a sampler. If a multi-run call to
 `run_experiment_file(..., submit=True)` stops part-way, resume each pending
 folder with `Run.load(...).submit(executor)` rather than re-running the batch,
 which creates new timestamped folders.

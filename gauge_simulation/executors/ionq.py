@@ -683,19 +683,30 @@ class IonQExecutor(BackendExecutor):
         base = int(sequence.generate_state(1)[0])
         return (base + int(job_index) * self.shots) % 2**32
 
-    def _run_options(self, job_index: int, basis: str | None = None) -> dict[str, Any]:
-        seed = self.job_seed(job_index, basis)
+    def _run_settings(self, n_groups: int, basis: str, label: str) -> dict[str, Any]:
+        """Settings the jobs of one basis run with; saved so a resumed group reuses them."""
+
+        return {
+            "backend": label,
+            "seed": self.seed,
+            "noise_model": self.effective_noise_model,
+            "error_mitigation": self.error_mitigation,
+            "job_seeds": [self.job_seed(index, basis) for index in range(n_groups)],
+        }
+
+    def _run_options(self, job_index: int, settings: Mapping[str, Any]) -> dict[str, Any]:
+        seed = settings["job_seeds"][job_index]
         if not self.remote:
             return {} if seed is None else {"seed_simulator": seed}
         options: dict[str, Any] = {}
         if self.is_simulator:
-            options["noise_model"] = self.effective_noise_model
+            options["noise_model"] = settings["noise_model"]
             if seed is not None:
                 options["sampler_seed"] = seed
-        elif self.error_mitigation is not None:
+        elif settings["error_mitigation"] is not None:
             from qiskit_ionq import ErrorMitigation
 
-            options["error_mitigation"] = ErrorMitigation[self.error_mitigation.upper()]
+            options["error_mitigation"] = ErrorMitigation[str(settings["error_mitigation"]).upper()]
         return options
 
     def submit(
@@ -713,12 +724,17 @@ class IonQExecutor(BackendExecutor):
         ``job_ids`` aligned to ``job_groups`` and ``metadata["job_statuses"]``
         marking the in-flight slot ``"SUBMITTING"`` (keeping earlier accepted
         ids), so an interrupted submission blocks accidental duplicates
-        (:func:`..runs.submit_run` uses this).
+        (:func:`..runs.submit_run` uses this). It is called again as soon as
+        the provider returns the job id, with the slot ``"SUBMITTED"``, before
+        the job's status is queried.
 
         Pass ``previous`` (a saved :class:`..runs.JobRecord`) and optional
         ``group_indices`` to resume only those groups while preserving the
         original ``job_groups``, ``instance_shots``, ``instance_basis_bits``,
-        kept provider job ids, and per-group seeds.
+        kept provider job ids, and the saved ``metadata["run_settings"]``
+        (per-group seeds, noise model, error mitigation, backend): the retried
+        groups run with the original settings whatever this executor's
+        defaults, and a record without them is refused before anything is sent.
         """
 
         basis = check_basis(basis)
@@ -763,6 +779,23 @@ class IonQExecutor(BackendExecutor):
             "input_strategy": strategy,
             "dynamic": dynamic,
         }
+        if previous is None:
+            settings = self._run_settings(len(groups), basis, label)
+        else:
+            settings = previous.metadata.get("run_settings")
+            if not isinstance(settings, Mapping) or len(settings.get("job_seeds", ())) != len(groups):
+                raise ValueError(
+                    f"Cannot resume IonQ basis {basis!r}: its record does not store the seed and "
+                    "noise settings its jobs ran with, so a retried group could differ from the "
+                    f"kept ones. Pass rerun=[{basis!r}] to submit the whole basis again."
+                )
+            if str(settings.get("backend")) != str(label):
+                raise ValueError(
+                    f"Cannot resume IonQ basis {basis!r}: its jobs ran on "
+                    f"{settings.get('backend')!r}, but this executor targets {label!r}."
+                )
+            settings = dict(settings)
+        job_metadata["run_settings"] = settings
         job_ids, statuses, to_run = _resolve_resume_state(len(groups), previous, group_indices)
         raw_by_index: dict[int, Any] = {}
         for job_index in to_run:
@@ -785,20 +818,34 @@ class IonQExecutor(BackendExecutor):
             raw = backend.run(
                 run_input,
                 shots=instance_shots[group[0]],
-                **self._run_options(job_index, basis),
+                **self._run_options(job_index, settings),
             )
             raw_by_index[job_index] = raw
             identifier = raw_job_id(raw) or (
                 "" if self.remote else f"ionq-local-{basis}-{job_index}-{uuid.uuid4().hex}"
             )
             job_ids[job_index] = identifier
-            if identifier:
-                try:
-                    statuses[job_index] = job_status_name(raw)
-                except Exception:  # noqa: BLE001 - status may need the network
-                    statuses[job_index] = "SUBMITTED"
-            else:
+            if not identifier:
                 statuses[job_index] = "SUBMITTING"
+                continue
+            # Save the accepted id before asking for its status: an interrupted status
+            # lookup must leave a job that a later session can retrieve.
+            statuses[job_index] = "SUBMITTED"
+            if on_job is not None:
+                on_job(
+                    ExecutionJob(
+                        provider=self.provider,
+                        backend=label,
+                        raw_job=None,
+                        loader=_incomplete_submission,
+                        job_ids=tuple(job_ids),
+                        metadata={**job_metadata, "job_statuses": list(statuses)},
+                    )
+                )
+            try:
+                statuses[job_index] = job_status_name(raw)
+            except Exception:  # noqa: BLE001 - status may need the network
+                statuses[job_index] = "SUBMITTED"
         identifiers = tuple(job_ids)
         raw_jobs = [
             raw_by_index[index]
@@ -820,11 +867,11 @@ class IonQExecutor(BackendExecutor):
                 instance_basis_bits=bits,
                 backend_name=label,
                 job_ids=identifiers,
-                seed=self.seed,
+                seed=settings["seed"],
                 metadata={
                     "input_strategy": strategy,
-                    "noise_model": self.effective_noise_model,
-                    "error_mitigation": self.error_mitigation,
+                    "noise_model": settings["noise_model"],
+                    "error_mitigation": settings["error_mitigation"],
                 },
             )
 

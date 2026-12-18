@@ -708,6 +708,89 @@ class IBMRuntimeExecutor(BackendExecutor):
             compiled[basis] = self.compile(bundle, basis, backend=pinned)
         return compiled
 
+    def _check_run_backend(self, run_backend: str, local_backend: bool) -> None:
+        """Reject an executor whose backend selection disagrees with a saved run's backend.
+
+        ``'auto'`` never resumes a run on a local backend (fake or emulator), which
+        could otherwise reach IBM devices; any other selection must name the run's
+        backend.
+        """
+
+        run_name = str(run_backend).strip()
+        selection = self.backend_selection
+        if isinstance(selection, str):
+            key = selection.strip().lower()
+            if key == "auto":
+                if local_backend or run_name.lower().startswith(("fake_", "emulator_")):
+                    raise ValueError(
+                        f"Run was created on local backend {run_name!r}, but this executor "
+                        "picks IBM devices (backend='auto'). Submit it with "
+                        f"IBMRuntimeExecutor(backend={run_name!r}) or executor_for_run(run)."
+                    )
+                return
+            emulated = parse_emulator_name(selection)
+            if emulated is not None:
+                device, scheduling = emulated
+                suffix = "" if scheduling == "alap" else f"_{scheduling}"
+                expected = f"emulator_{device}{suffix}"
+            else:
+                expected = key
+            label = selection
+        else:
+            expected = backend_name(selection).strip()
+            label = expected
+        if expected.lower() != run_name.lower():
+            raise ValueError(
+                f"Run was created on backend {run_name!r}, but this executor is configured "
+                f"for {label!r}."
+            )
+
+    def compile_for_saved_run(
+        self,
+        bundle: CircuitBundle,
+        bases: Sequence[str],
+        plans: Mapping[str, Any] | None = None,
+        *,
+        run_backend: str,
+        local_backend: bool,
+    ) -> dict[str, Any]:
+        """Plans to submit ``bases`` of a saved run on the run's own backend.
+
+        A run loaded from disk has no compiled plans, and recompiling with
+        ``backend='auto'`` would pick a device per basis. The missing bases are
+        compiled for the manifest's backend instead, and an executor whose
+        selection disagrees with the run (another device, or local versus
+        remote) is rejected before any sampler is created.
+        """
+
+        self._check_run_backend(run_backend, local_backend)
+        compiled: dict[str, Any] = dict(plans or {})
+        for plan in compiled.values():
+            self._check_plan_backend(plan)
+        names = self._single_plan_backend_names(
+            compiled, "All plans in a run must target one IBM backend; got"
+        )
+        if names and names[0].lower() != str(run_backend).strip().lower():
+            raise ValueError(
+                f"Plans target backend {names[0]!r}, but the run was created on {run_backend!r}."
+            )
+        missing = [basis for basis in bases if basis not in compiled]
+        if missing:
+            pinned = next(
+                (plan.backend for plan in compiled.values() if getattr(plan, "backend", None) is not None),
+                None,
+            )
+            if pinned is None:
+                selection = self.backend_selection
+                if isinstance(selection, str) and selection.strip().lower() == "auto":
+                    kwargs = {"instance": self.instance} if self.instance else {}
+                    pinned = self.service.backend(str(run_backend).strip(), **kwargs)
+                else:
+                    pinned = self.resolve_backend()
+            for basis in missing:
+                compiled[basis] = self.compile(bundle, basis, backend=pinned)
+        return compiled
+
     def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:
         self._single_plan_backend_names(
             plans, "Cannot take one calibration snapshot for plans on multiple IBM backends"
