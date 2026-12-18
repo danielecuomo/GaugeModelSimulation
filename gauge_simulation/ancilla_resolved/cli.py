@@ -534,7 +534,7 @@ def _command_jobs(args) -> int:
     pending = [
         record.basis
         for record in run.manifest.jobs
-        if record.status != "DONE" or not run.counts_path(record.basis).exists()
+        if record.status != "DONE" or not run.has_counts(record.basis)
     ]
     report: dict[str, object] = {
         "run_id": run.run_id,

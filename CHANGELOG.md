@@ -11,8 +11,10 @@ Notable changes to `gauge_simulation`, newest first, in the format of
   [`notebooks/paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md), and
   `examples/` and `notebooks/ancilla_resolved/` were replaced by
   [`notebooks/tutorials/00_basic_tutorial.ipynb`](notebooks/tutorials/00_basic_tutorial.ipynb).
-- Four thin wrappers were removed; call what they wrapped: `run_ibm_sampler` →
-  `IBMRuntimeExecutor(..., submit=True).run(bundle, basis=...)`;
+- Five thin wrappers were removed; call what they wrapped: `run_ibm_sampler` (module
+  `backends.ibm` removed) → `IBMRuntimeExecutor(..., submit=True).run(bundle, basis=...)`;
+  `run_quantinuum` (module `backends.quantinuum` removed) →
+  `QuantinuumExecutor(backend, ...).run(bundle, basis=...)`;
   `sampled_record_probabilities` → `decode_counts(bundle, sampled_counts(bundle, ...))`;
   `BetaSweepStudy` and `ArchitectureComparisonStudy` → a loop over
   `GaugeITEExperiment(...).run(...)`.

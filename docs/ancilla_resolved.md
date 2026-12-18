@@ -319,8 +319,8 @@ classDiagram
         kind, physical_layout
     }
     class HoneycombEmbedding {
-        +from_backend(backend, spins)$ HoneycombEmbedding
-        +bundle(spec, beta) CircuitBundle
+        +from_backend(backend, num_spins)$ HoneycombEmbedding
+        +bundle(beta) CircuitBundle
         +check_on(backend) list
     }
     class GaugeITEExperiment {
@@ -435,7 +435,7 @@ classDiagram
     }
     class ReadoutCalibration {
         qubits
-        +from_counts(counts_0, counts_1, qubits)$ ReadoutCalibration
+        +from_counts(zero_counts, one_counts, qubits)$ ReadoutCalibration
     }
     class ReadoutErrors {
         +from_calibration_snapshot(snapshot)$ ReadoutErrors

@@ -35,6 +35,7 @@ from gauge_simulation.ancilla_resolved.executors.factory import (
 from gauge_simulation.ancilla_resolved.measurements import conditioned_energy_from_counts
 from gauge_simulation.ancilla_resolved.runs import (
     BUNDLE_REBUILDERS,
+    INCOMPLETE,
     RunManifest,
     analyse_run,
     create_run,
@@ -672,3 +673,62 @@ def test_counts_of_a_replaced_job_are_not_reused(tmp_path) -> None:
     old = conditioned_energy_from_counts(_basis_bundle(), {"00000": 4}, {"00000": 4})
     assert summary["direct_unconditioned_energy"] == expected["direct_unconditioned_energy"]
     assert expected["direct_unconditioned_energy"] != old["direct_unconditioned_energy"]
+
+
+def test_empty_job_ids_incomplete_counts_and_local_cli_fetch(tmp_path, capsys, monkeypatch) -> None:
+    from gauge_simulation.ancilla_resolved import cli
+    from gauge_simulation.ancilla_resolved.runs import _json
+
+    run = _pending_ibm_run(tmp_path)
+    first = {"job-z": _RuntimeJob("DONE", ["00000"] * 4), "job-x": _RuntimeJob("DONE", ["00000"] * 4)}
+    fetch_results(load_run(run.path), executor=SimpleNamespace(retrieve_job=first.get))
+
+    # Counts without a job_id are not reused for a recorded job with an id.
+    z_path = run.counts_path("z")
+    payload = json.loads(z_path.read_text(encoding="utf-8"))
+    z_path.write_text(json.dumps({**payload, "job_id": None}), encoding="utf-8")
+    assert load_run(run.path).load_counts("z") is None
+
+    # Restore job_id; an INCOMPLETE or empty-id record also ignores old counts,
+    # and empty ids are not appended to replaced_job_ids.
+    z_path.write_text(json.dumps(payload), encoding="utf-8")
+    blank = ExecutionJob(
+        provider="ionq",
+        backend="simulator",
+        raw_job=SimpleNamespace(job_id=lambda: None, status=lambda: "DONE"),
+        job_ids=("",),
+        loader=lambda raw: raw,
+        metadata={"basis": "z", "shots": 4},
+    )
+    record_jobs(load_run(run.path), {"z": blank}, status=INCOMPLETE)
+    reloaded = load_run(run.path)
+    assert reloaded.load_counts("z") is None
+    assert reloaded.manifest.job("z").metadata["replaced_job_ids"] == ["job-z"]
+    z_path.write_text(json.dumps({**payload, "job_id": None}), encoding="utf-8")
+    assert reloaded.load_counts("z") is None
+
+    # Local run whose DONE job was replaced while old counts remain on disk: CLI flags pending.
+    local_run = load_run(run.path)
+    local_run.manifest = replace(local_run.manifest, local_backend=True)
+    local_run.save()
+    z_path.write_text(json.dumps(payload), encoding="utf-8")
+    replacement = ExecutionJob(
+        provider="ibm",
+        backend="fake_fez",
+        raw_job=SimpleNamespace(job_id=lambda: "job-z2", status=lambda: "DONE"),
+        loader=lambda raw: raw,
+        metadata={"basis": "z", "shots": 4},
+    )
+    record_jobs(load_run(run.path), {"z": replacement})
+    assert load_run(run.path).manifest.job("z").metadata["replaced_job_ids"] == ["job-z"]
+    assert cli.main(["jobs", "fetch", str(run.path)]) == 1
+    assert "local backend" in capsys.readouterr().err
+
+    # Atomic JSON write keeps the old file and removes its temp file if replace fails.
+    target = tmp_path / "manifest.json"
+    _json._write_json(target, {"keep": True})
+    monkeypatch.setattr(_json.os, "replace", mock.Mock(side_effect=OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        _json._write_json(target, {"keep": False})
+    assert json.loads(target.read_text(encoding="utf-8")) == {"keep": True}
+    assert list(tmp_path.glob(".manifest.json.*.tmp")) == []

@@ -223,11 +223,13 @@ class Run:
         path = self.counts_path(basis)
         if not path.exists():
             return None
-        payload = json.loads(path.read_text(encoding="utf-8"))
         record = self.manifest.job(basis)
+        if record is not None and record.status == INCOMPLETE:
+            return None
+        payload = json.loads(path.read_text(encoding="utf-8"))
         stored = {part for part in str(payload.get("job_id") or "").split(",") if part}
         recorded = {job_id for job_id in (record.job_ids if record else ()) if job_id}
-        if stored and recorded and stored != recorded:
+        if stored != recorded:
             return None
         return payload
 

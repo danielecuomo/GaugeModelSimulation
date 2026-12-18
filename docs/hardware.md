@@ -466,9 +466,12 @@ QPY file per basis.
 the provider accepts it, before submitting the next one; an IonQ basis that needs
 several jobs is saved after each of them, as `INCOMPLETE` until all are accepted.
 Calling `submit_run` again after a failure submits only the bases without a live
-job. A failed job (`ERROR`, `CANCELLED`) is submitted again; an `INCOMPLETE` basis
-is refused unless named in `resubmit=[...]`, because that pays again for its
-accepted jobs. Counts belong to the job ids that produced them: after a basis gets
+job. A failed job (`ERROR`, `CANCELLED`, `FAILED`) is submitted again; an `INCOMPLETE`
+basis is refused unless named in `resubmit=[...]` (in Python on `submit_run` /
+`Run.submit`), because that pays again for its accepted jobs. If a multi-run call to
+`run_experiment_file(..., submit=True)` stops part-way, resume each pending folder with
+`Run.load(...).submit(executor)` rather than re-running the batch, which creates new
+timestamped folders. Counts belong to the job ids that produced them: after a basis gets
 a new job, fetch and analysis ignore its old `counts/<basis>.json` until the new
 job's counts replace it.
 

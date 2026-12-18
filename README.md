@@ -27,7 +27,7 @@ Most `ancilla_resolved` workflow steps accept both module functions and compact
 [method-style](docs/hardware.md#method-style) calls (e.g. `Run.create`,
 `HoneycombEmbedding.from_backend`, `result.direct_energy()`).
 
-The [class diagrams](docs/ancilla_resolved.md#class-diagrams) show how the `ancilla_resolved` classes fit together.
+For a side-by-side TFIM example see [comparing the two APIs](docs/ancilla_resolved.md#comparing-the-two-apis), and see the [class diagrams](docs/ancilla_resolved.md#class-diagrams) for how the `ancilla_resolved` classes fit together.
 
 ### Ground–State Evaluation (`gauge_simulation.models`)
 

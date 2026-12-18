@@ -274,7 +274,11 @@ def record_jobs(
         previous = records.get(basis)
         if previous is not None:
             replaced = list(previous.metadata.get("replaced_job_ids", ()))
-            replaced += [job_id for job_id in previous.job_ids if job_id not in job_ids]
+            replaced += [
+                job_id
+                for job_id in previous.job_ids
+                if job_id and job_id not in job_ids and job_id not in replaced
+            ]
             if replaced:
                 metadata["replaced_job_ids"] = replaced
         records[basis] = JobRecord(
@@ -342,7 +346,7 @@ def submit_run(
 
     On a remote backend, a basis whose job is alive or done is not submitted
     again, so calling this again after a failure submits only what is
-    missing; a basis whose job failed (``ERROR``, ``CANCELLED``) is submitted
+    missing; a basis whose job failed (``ERROR``, ``CANCELLED``, ``FAILED``) is submitted
     again; an ``"INCOMPLETE"`` basis is refused, since resubmitting it would
     pay for its accepted jobs twice.  ``resubmit`` names bases to submit again
     regardless; their earlier job ids stay in ``metadata["replaced_job_ids"]``.
