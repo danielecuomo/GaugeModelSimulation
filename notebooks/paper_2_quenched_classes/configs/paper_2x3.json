@@ -1,0 +1,12 @@
+{
+  "beta_values": [0.0, 0.25, 0.5, 0.75, 1.0],
+  "selected_beta": 0.75,
+  "shots": 4096,
+  "seed": 2026,
+  "operator_lattice": [2, 2],
+  "class_lattice": [2, 3],
+  "boundary": "open",
+  "angle_mapping": "exact_kraus",
+  "one_step_architecture": "coherent_reuse",
+  "input_mode": "purification"
+}

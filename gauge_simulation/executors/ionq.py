@@ -1,0 +1,804 @@
+"""IonQ executor through qiskit-ionq, with offline dry runs and stand-in testing.
+
+Safety model:
+
+* String backends (``"simulator"``, ``"qpu.aria-1"``, ``"qpu.forte-1"``, ...)
+  and IonQ backend objects are remote.  Submitting to them requires
+  ``submit=True``; otherwise :meth:`IonQExecutor.submit` raises
+  ``PermissionError``.  ``qiskit_ionq.IonQProvider()`` is created only inside
+  ``submit``/retrieval, and reads the token from the ``IONQ_API_KEY``
+  environment variable itself; this module never accepts, stores or logs a
+  token.
+* Any other ``BackendV2`` object (for example ``AerSimulator()``) is a local
+  stand-in for offline tests and runs without ``submit=True``.
+* :meth:`IonQExecutor.compile` is offline.  Constructing a qiskit-ionq
+  backend performs an HTTP request (``helpers.get_n_qubits``), so the dry run
+  transpiles to a generic all-to-all CNOT basis instead; its two-qubit count
+  is the CNOT count that IonQ's compiler maps to native MS/ZZ gates.
+
+Mixed input: with ``mixed_input="random_basis"`` (default) a purification
+input is replaced by ``input_instances`` random basis inputs
+(:mod:`.inputs`), whose counts are summed.  Static circuits go in one
+multi-circuit job per distinct per-instance shot count (one job when
+``shots`` is a multiple of the number of instances); dynamic circuits
+(mid-circuit measurement/reset) use one job per instance, as qiskit-ionq
+requires.  PauliEvolution gates are expanded to standard gates before
+submission so no ``pauliexp`` term-ordering convention is relied upon.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+import warnings
+
+import numpy as np
+from qiskit import QuantumCircuit, transpile
+from scipy.sparse import SparseEfficiencyWarning
+
+from ..circuits import CircuitBundle, add_final_measurements
+from ..execution import CircuitExecution
+from .base import (
+    BASIS_SEED_STREAMS,
+    BackendExecutor,
+    CompiledPlan,
+    ExecutionJob,
+    active_qubits,
+    backend_name,
+    canonical_counts,
+    check_basis,
+    is_dynamic_circuit,
+    raw_job_id,
+    register_marginals,
+    two_qubit_gate_count,
+    two_qubit_gate_counts,
+)
+from .inputs import aggregate_counts, random_basis_instances
+
+
+MIXED_INPUTS = ("random_basis", "purification")
+ERROR_MITIGATION_CHOICES = ("debiasing", "no_debiasing")
+
+#: Simulator noise-model names per IonQ device family.  qiskit-ionq 1.1.1
+#: does not validate names itself (the IonQ API does): its
+#: ``helpers.NATIVE_2Q_BY_FAMILY`` knows the families ``aria`` and ``forte``.
+#: IonQ's simulator guide (docs.ionq.com, "Simulation with noise models",
+#: checked Dec 2026) lists ``"aria-1"``, ``"aria-2"``, ``"forte-1"`` and
+#: ``"forte-enterprise-1"``; ``"aria-2"`` is marked legacy (its QPU was
+#: retired in October 2025, the noise model is still offered).  The
+#: qiskit-ionq README notes that per-shot memory needs a QPU or a noisy
+#: simulator with ``memory=True``, and that mid-circuit measurement runs on
+#: the simulator only with a noise model.
+IONQ_NOISE_MODEL_VARIANTS: Mapping[str, tuple[str, ...]] = {
+    "aria": ("aria-1", "aria-2"),
+    "forte": ("forte-1", "forte-enterprise-1"),
+}
+#: Names IonQ documents as legacy (device retired, noise model kept).
+LEGACY_NOISE_MODELS = ("aria-2",)
+
+#: Basis of the offline all-to-all dry run (two-qubit gate = CNOT).
+GENERIC_ALL_TO_ALL_BASIS = ("rz", "sx", "x", "cx")
+_BACKEND_PATTERN = re.compile(r"^(simulator|qpu(\.[a-z0-9][a-z0-9._-]*)?)$")
+
+
+def supported_noise_models() -> tuple[str, ...]:
+    """``"ideal"`` plus the noise models of the families qiskit-ionq knows.
+
+    All four named models are documented by IonQ; ``"aria-2"`` is legacy
+    (:data:`LEGACY_NOISE_MODELS`).
+    """
+
+    families: Sequence[str]
+    try:
+        from qiskit_ionq.helpers import NATIVE_2Q_BY_FAMILY
+
+        families = tuple(NATIVE_2Q_BY_FAMILY)
+    except ImportError:  # pragma: no cover - optional dependency
+        families = tuple(IONQ_NOISE_MODEL_VARIANTS)
+    names = ["ideal"]
+    for family in families:
+        names.extend(IONQ_NOISE_MODEL_VARIANTS.get(family, (f"{family}-1",)))
+    return tuple(names)
+
+
+def normalize_backend_name(name: str) -> str:
+    """Return ``"simulator"`` or ``"qpu[.<device>]"`` for an IonQ backend name."""
+
+    value = str(name).strip().lower()
+    if value.startswith("ionq_"):
+        value = value[len("ionq_") :]
+    if not _BACKEND_PATTERN.match(value):
+        raise ValueError(
+            f"Unknown IonQ backend {name!r}. Use 'simulator' or 'qpu.<device>' such as "
+            "'qpu.aria-1' or 'qpu.forte-1', or pass a BackendV2 object as a local stand-in."
+        )
+    return value
+
+
+def _is_ionq_backend(backend: Any) -> bool:
+    return type(backend).__module__.split(".")[0] == "qiskit_ionq"
+
+
+def expand_pauli_evolution(circuit: QuantumCircuit) -> QuantumCircuit:
+    """Decompose every ``PauliEvolution`` gate into standard gates."""
+
+    expanded = circuit
+    for _ in range(8):
+        if not any(item.operation.name == "PauliEvolution" for item in expanded.data):
+            return expanded
+        expanded = expanded.decompose(gates_to_decompose=["PauliEvolution"])
+    raise RuntimeError("PauliEvolution gates could not be expanded.")  # pragma: no cover
+
+
+def _transpile_batch(circuits: Sequence[QuantumCircuit], **options: Any) -> list[QuantumCircuit]:
+    """Transpile several circuits with one pass manager, in this process.
+
+    One call builds the pass manager once (per-circuit calls rebuild it from
+    the backend target, ~60 ms each); ``num_processes=1`` avoids forking a
+    multi-threaded interpreter, which is slower for small batches and can
+    deadlock.
+    """
+
+    with warnings.catch_warnings():
+        # PauliEvolution synthesis uses scipy.sparse.expm; its format hints are noise.
+        warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
+        compiled = transpile(list(circuits), num_processes=1, **options)
+    return list(compiled) if isinstance(compiled, list) else [compiled]
+
+
+@dataclass(frozen=True)
+class IonQPlan:
+    """Offline dry run for an IonQ submission: one :class:`CompiledPlan` per input instance."""
+
+    backend_name: str
+    basis: str
+    mixed_input: str
+    input_strategy: str
+    noise_model: str | None
+    error_mitigation: str | None
+    shots: int
+    seed: int | None
+    instances: tuple[CompiledPlan, ...]
+    instance_shots: tuple[int, ...]
+    instance_basis_bits: tuple[tuple[int, ...] | None, ...]
+    job_groups: tuple[tuple[int, ...], ...]
+    dynamic: bool
+    target: str = "generic all-to-all (rz, sx, x, cx); no IonQ backend object is built offline"
+    metadata: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def num_jobs(self) -> int:
+        return len(self.job_groups)
+
+    @property
+    def num_qubits(self) -> int:
+        return max(plan.num_qubits for plan in self.instances)
+
+    @property
+    def two_qubit_gates_per_instance(self) -> tuple[int, ...]:
+        return tuple(plan.two_qubit_gate_count for plan in self.instances)
+
+    @property
+    def problems(self) -> tuple[str, ...]:
+        return tuple(problem for plan in self.instances for problem in plan.problems)
+
+    def to_dict(self) -> dict[str, object]:
+        per_instance = []
+        for index, (plan, shots, bits) in enumerate(
+            zip(self.instances, self.instance_shots, self.instance_basis_bits)
+        ):
+            per_instance.append(
+                {
+                    "index": index,
+                    "basis_bits": None if bits is None else "".join(str(bit) for bit in bits),
+                    "shots": shots,
+                    "num_qubits": plan.num_qubits,
+                    "two_qubit_gate_count": plan.two_qubit_gate_count,
+                    "two_qubit_gate_counts": dict(plan.two_qubit_gate_counts),
+                    "depth": plan.depth,
+                    "dynamic": plan.dynamic,
+                }
+            )
+        gates = self.two_qubit_gates_per_instance
+        return {
+            "provider": "ionq",
+            "backend": self.backend_name,
+            "basis": self.basis,
+            "mixed_input": self.mixed_input,
+            "input_strategy": self.input_strategy,
+            "noise_model": self.noise_model,
+            "error_mitigation": self.error_mitigation,
+            "shots": self.shots,
+            "seed": self.seed,
+            "target": self.target,
+            "dynamic": self.dynamic,
+            "num_instances": len(self.instances),
+            "num_jobs": self.num_jobs,
+            "job_groups": [list(group) for group in self.job_groups],
+            "num_qubits": self.num_qubits,
+            "two_qubit_gates_per_instance": max(gates),
+            "two_qubit_gates_total": int(sum(gates)),
+            "max_depth": max(plan.depth for plan in self.instances),
+            "instances": per_instance,
+            "problems": list(self.problems),
+            "metadata": dict(self.metadata),
+        }
+
+
+def _incomplete_submission(raw: Any) -> CircuitExecution:
+    """Loader of a part-submitted basis: its results cannot be decoded."""
+
+    raise ValueError("This basis was only partly submitted; its results cannot be decoded.")
+
+
+def job_groups_for(
+    instance_shots: Sequence[int], one_per_instance: bool
+) -> tuple[tuple[int, ...], ...]:
+    """Group instance indices into provider jobs.
+
+    ``one_per_instance``: one job per instance (dynamic circuits, and the
+    seeded ideal cloud simulator, see :meth:`IonQExecutor.one_job_per_instance`).
+    Otherwise one multi-circuit job per distinct shot count, because a
+    multi-circuit job applies one ``shots`` value to every circuit.
+    """
+
+    if one_per_instance:
+        return tuple((index,) for index in range(len(instance_shots)))
+    groups: dict[int, list[int]] = {}
+    for index, shots in enumerate(instance_shots):
+        groups.setdefault(int(shots), []).append(index)
+    return tuple(tuple(indices) for _, indices in sorted(groups.items(), key=lambda item: -item[0]))
+
+
+def execution_from_ionq_results(
+    results: Sequence[Any],
+    *,
+    bundle: CircuitBundle,
+    basis: str,
+    measured_circuits: Sequence[QuantumCircuit],
+    transpiled_circuits: Sequence[QuantumCircuit | None] | None,
+    job_groups: Sequence[Sequence[int]],
+    instance_shots: Sequence[int],
+    instance_basis_bits: Sequence[Sequence[int] | None],
+    backend_name: str,
+    job_ids: Sequence[str],
+    seed: int | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> CircuitExecution:
+    """Convert IonQ (or stand-in) results into one aggregated :class:`CircuitExecution`.
+
+    ``results[j]`` is the Qiskit ``Result`` of provider job ``j``; experiment
+    ``k`` of that job is instance ``job_groups[j][k]``.  Each experiment's
+    counts are rewritten in canonical Qiskit key format for its measured
+    circuit (qiskit-ionq returns compact or register-separated keys) and the
+    instances are summed.  All instances share the original bundle's record
+    and system registers, so the aggregate decodes with ``bundle``.
+    """
+
+    basis = check_basis(basis)
+    if len(results) != len(job_groups):
+        raise ValueError(f"Expected {len(job_groups)} job results, received {len(results)}.")
+    per_instance: list[dict[str, object]] = []
+    instance_counts: list[dict[str, int]] = []
+    for job_index, (result, group) in enumerate(zip(results, job_groups)):
+        for position, instance_index in enumerate(group):
+            raw = result.get_counts(position)
+            counts = canonical_counts(raw, measured_circuits[instance_index])
+            instance_counts.append(counts)
+            bits = instance_basis_bits[instance_index]
+            per_instance.append(
+                {
+                    "instance": int(instance_index),
+                    "job_index": job_index,
+                    "experiment_index": position,
+                    "basis_bits": None if bits is None else "".join(str(bit) for bit in bits),
+                    "requested_shots": int(instance_shots[instance_index]),
+                    "shots": int(sum(counts.values())),
+                    "counts": counts,
+                }
+            )
+    counts = aggregate_counts(instance_counts)
+    combined = {
+        "instances": per_instance,
+        "job_groups": [list(group) for group in job_groups],
+        "representative_instance": 0,
+    }
+    combined.update(dict(metadata or {}))
+    transpiled = None
+    if transpiled_circuits:
+        transpiled = transpiled_circuits[0]
+    return CircuitExecution(
+        bundle=bundle,
+        basis=basis,
+        shots=int(sum(counts.values())),
+        seed=seed,
+        measured_circuit=measured_circuits[0],
+        transpiled_circuit=transpiled,
+        counts=counts,
+        backend_name=backend_name,
+        provider="ionq",
+        job_id=",".join(job_ids) if job_ids else None,
+        register_counts=register_marginals(counts, measured_circuits[0]),
+        metadata=combined,
+    )
+
+
+class IonQExecutor(BackendExecutor):
+    """Run ancilla-resolved circuits on IonQ (simulator or QPU) through qiskit-ionq.
+
+    ``noise_model`` applies to the IonQ cloud simulator only (``None`` means
+    ``"ideal"``) and must be one of :func:`supported_noise_models`.
+    ``error_mitigation`` (``"debiasing"``/``"no_debiasing"`` or a
+    ``qiskit_ionq.ErrorMitigation`` member) applies to QPUs only.  ``seed``
+    fixes the random-basis instances, the transpiler and the per-job
+    simulator seeds (:meth:`job_seed`); with a seed, the ideal cloud
+    simulator runs one job per instance (:meth:`one_job_per_instance`).
+    """
+
+    provider = "ionq"
+
+    def __init__(
+        self,
+        backend: str | Any = "simulator",
+        *,
+        shots: int = 1024,
+        input_instances: int = 32,
+        mixed_input: str = "random_basis",
+        noise_model: str | None = None,
+        error_mitigation: Any = None,
+        submit: bool = False,
+        seed: int | None = 2026,
+        optimization_level: int = 1,
+        provider: Any = None,
+    ) -> None:
+        if isinstance(shots, bool) or int(shots) != shots or int(shots) <= 0:
+            raise ValueError("shots must be a positive integer.")
+        if (
+            isinstance(input_instances, bool)
+            or int(input_instances) != input_instances
+            or int(input_instances) <= 0
+        ):
+            raise ValueError("input_instances must be a positive integer.")
+        mixed = str(mixed_input).lower()
+        if mixed not in MIXED_INPUTS:
+            raise ValueError(
+                f"mixed_input must be one of {list(MIXED_INPUTS)}; got {mixed_input!r}."
+            )
+        if optimization_level not in range(4):
+            raise ValueError("optimization_level must be 0, 1, 2, or 3 (IonQ recommends 0 or 1).")
+
+        if isinstance(backend, str):
+            self.backend_selection: str | Any = normalize_backend_name(backend)
+            self.remote = True
+            self.is_simulator = self.backend_selection == "simulator"
+            self.backend_label = self.backend_selection
+        else:
+            if not callable(getattr(backend, "run", None)):
+                raise ValueError("backend must be an IonQ backend name or a BackendV2 object.")
+            self.backend_selection = backend
+            self.remote = _is_ionq_backend(backend)
+            self.is_simulator = bool(getattr(backend, "_simulator", not self.remote))
+            self.backend_label = backend_name(backend)
+
+        self.noise_model = self._validated_noise_model(noise_model)
+        self.error_mitigation = self._validated_error_mitigation(error_mitigation)
+        self.shots = int(shots)
+        self.input_instances = int(input_instances)
+        self.mixed_input = mixed
+        self.hardware_submission_enabled = bool(submit)
+        self.seed = seed
+        self.optimization_level = int(optimization_level)
+        self._provider = provider
+        self._backend_object: Any = None
+
+    # ------------------------------------------------------------ validation
+    def _validated_noise_model(self, noise_model: str | None) -> str | None:
+        if noise_model is None:
+            return None
+        name = str(noise_model).strip().lower()
+        allowed = supported_noise_models()
+        if name not in allowed:
+            raise ValueError(
+                f"Unknown IonQ noise_model {noise_model!r}; allowed values: {list(allowed)}. "
+                "Re-check the list against IonQ's current simulator documentation."
+            )
+        if not (self.remote and self.is_simulator):
+            raise ValueError(
+                "noise_model applies to the IonQ cloud simulator only "
+                f"(backend {self.backend_label!r}); omit it for QPUs and local stand-ins."
+            )
+        return name
+
+    def _validated_error_mitigation(self, value: Any) -> str | None:
+        if value is None:
+            return None
+        member = getattr(value, "name", None)
+        name = str(member if member is not None else value).strip().lower()
+        if name not in ERROR_MITIGATION_CHOICES:
+            raise ValueError(
+                f"error_mitigation must be one of {list(ERROR_MITIGATION_CHOICES)} or a "
+                f"qiskit_ionq.ErrorMitigation member; got {value!r}."
+            )
+        if not self.remote or self.is_simulator:
+            raise ValueError(
+                f"error_mitigation applies to IonQ QPUs only (backend {self.backend_label!r})."
+            )
+        return name
+
+    @property
+    def effective_noise_model(self) -> str | None:
+        if self.remote and self.is_simulator:
+            return self.noise_model or "ideal"
+        return None
+
+    # -------------------------------------------------------------- instances
+    def input_strategy(self, bundle: CircuitBundle) -> str:
+        """``"random_basis"`` when the purification input is replaced, else ``"bundle"``."""
+
+        if (
+            self.mixed_input == "random_basis"
+            and getattr(bundle, "kind", "generic") == "generic"
+            and bundle.protocol.input_mode == "purification"
+        ):
+            return "random_basis"
+        return "bundle"
+
+    def instances(self, bundle: CircuitBundle) -> list[tuple[CircuitBundle, int]]:
+        """``(bundle, shots)`` pairs that are actually executed."""
+
+        if self.input_strategy(bundle) == "random_basis":
+            return random_basis_instances(bundle, self.input_instances, self.shots, self.seed)
+        return [(bundle, self.shots)]
+
+    def one_job_per_instance(self, dynamic: bool) -> bool:
+        """Whether every instance gets its own provider job.
+
+        Dynamic circuits always do.  So does the ideal IonQ cloud simulator
+        when a seed is set: qiskit-ionq (1.1.1 and main, December 2026) draws
+        the counts of every circuit of a job client-side from
+        ``numpy.random.RandomState(sampler_seed)``, so the circuits of one
+        seeded job reuse the same random numbers.  For 32 random-basis
+        instances in one job this made the spread of the energy about 3.4
+        times its reported standard error.  One job per instance gives every
+        circuit its own ``sampler_seed``; ``seed=None`` keeps multi-circuit
+        jobs with fresh randomness for each circuit.
+        """
+
+        if dynamic:
+            return True
+        return (
+            self.remote
+            and self.is_simulator
+            and self.effective_noise_model == "ideal"
+            and self.seed is not None
+        )
+
+    def _check_dynamic_support(self, dynamic: bool) -> None:
+        if dynamic and self.remote and self.is_simulator and self.effective_noise_model == "ideal":
+            raise ValueError(
+                "Dynamic circuits (mid-circuit measurement/reset) return per-shot register "
+                "data on the IonQ simulator only with a noise model; pass e.g. "
+                "noise_model='aria-1' or use a QPU."
+            )
+
+    # ---------------------------------------------------------------- compile
+    def compile(self, bundle: CircuitBundle, basis: str = "ancilla") -> IonQPlan:
+        """Offline dry run on a generic all-to-all target; never contacts IonQ."""
+
+        basis = check_basis(basis)
+        variants = self.instances(bundle)
+        measured_circuits = [
+            add_final_measurements(variant, basis=basis) for variant, _ in variants
+        ]
+        compiled_circuits = _transpile_batch(
+            measured_circuits,
+            basis_gates=list(GENERIC_ALL_TO_ALL_BASIS),
+            optimization_level=self.optimization_level,
+            seed_transpiler=self.seed,
+        )
+        plans = []
+        for measured, compiled in zip(measured_circuits, compiled_circuits):
+            plans.append(
+                CompiledPlan(
+                    provider=self.provider,
+                    backend_name=self.backend_label,
+                    basis=basis,
+                    measured_circuit=measured,
+                    transpiled_circuit=compiled,
+                    optimization_level=self.optimization_level,
+                    num_qubits=int(measured.num_qubits),
+                    physical_qubits=active_qubits(compiled),
+                    depth=int(compiled.depth() or 0),
+                    two_qubit_gate_counts=two_qubit_gate_counts(compiled),
+                    two_qubit_gate_count=two_qubit_gate_count(compiled),
+                    swap_count=0,
+                    initial_layout=None,
+                    final_layout=None,
+                    dynamic=is_dynamic_circuit(measured),
+                    metadata={"target": "generic all-to-all"},
+                )
+            )
+        dynamic = any(plan.dynamic for plan in plans)
+        self._check_dynamic_support(dynamic)
+        instance_shots = tuple(shots for _, shots in variants)
+        return IonQPlan(
+            backend_name=self.backend_label,
+            basis=basis,
+            mixed_input=self.mixed_input,
+            input_strategy=self.input_strategy(bundle),
+            noise_model=self.effective_noise_model,
+            error_mitigation=self.error_mitigation,
+            shots=self.shots,
+            seed=self.seed,
+            instances=tuple(plans),
+            instance_shots=instance_shots,
+            instance_basis_bits=tuple(variant.protocol.basis_bits for variant, _ in variants),
+            job_groups=job_groups_for(instance_shots, self.one_job_per_instance(dynamic)),
+            dynamic=dynamic,
+            metadata={"remote": self.remote, "submit_enabled": self.hardware_submission_enabled},
+        )
+
+    # ----------------------------------------------------------------- submit
+    def _resolve_backend(self) -> Any:
+        if not isinstance(self.backend_selection, str):
+            return self.backend_selection
+        if self._backend_object is None:
+            provider = self._provider
+            if provider is None:
+                try:
+                    from qiskit_ionq import IonQProvider
+                except ImportError as exc:  # pragma: no cover - optional dependency
+                    raise ImportError(
+                        "Install the [ionq] extra (qiskit-ionq) to submit to IonQ."
+                    ) from exc
+                provider = IonQProvider()  # token from IONQ_API_KEY, read by qiskit-ionq
+                self._provider = provider
+            self._backend_object = provider.get_backend(self.backend_selection)
+        return self._backend_object
+
+    def _transpile(self, measured: Sequence[QuantumCircuit], backend: Any) -> list[QuantumCircuit]:
+        circuits = [expand_pauli_evolution(item) if self.remote else item for item in measured]
+        return _transpile_batch(
+            circuits,
+            backend=backend,
+            optimization_level=self.optimization_level,
+            seed_transpiler=self.seed,
+        )
+
+    def job_seed(self, job_index: int, basis: str | None = None) -> int | None:
+        """Simulator seed of provider job ``job_index`` (``None`` without a seed).
+
+        Aer seeds shot ``i`` of a per-shot (dynamic-circuit) simulation with
+        ``seed + i``, so consecutive seeds replay almost the same random
+        stream: one-job-per-instance runs seeded ``seed + job_index`` gave
+        strongly correlated instances and a far too small error bar.  Job
+        seeds therefore start from a hash of ``seed`` and of ``basis`` (runs
+        with nearby seeds, and the bases of one run, are unrelated) and are
+        spaced by the total shot count (the jobs of one basis never share a
+        stream).  The result fits IonQ's 32-bit ``sampler_seed``.
+        :meth:`submit` passes the basis; ``basis=None`` hashes the seed alone.
+        """
+
+        if self.seed is None:
+            return None
+        if basis is None:
+            sequence = np.random.SeedSequence(int(self.seed))
+        else:
+            stream = BASIS_SEED_STREAMS[check_basis(basis)]
+            sequence = np.random.SeedSequence(int(self.seed), spawn_key=(stream,))
+        base = int(sequence.generate_state(1)[0])
+        return (base + int(job_index) * self.shots) % 2**32
+
+    def _run_options(self, job_index: int, basis: str | None = None) -> dict[str, Any]:
+        seed = self.job_seed(job_index, basis)
+        if not self.remote:
+            return {} if seed is None else {"seed_simulator": seed}
+        options: dict[str, Any] = {}
+        if self.is_simulator:
+            options["noise_model"] = self.effective_noise_model
+            if seed is not None:
+                options["sampler_seed"] = seed
+        elif self.error_mitigation is not None:
+            from qiskit_ionq import ErrorMitigation
+
+            options["error_mitigation"] = ErrorMitigation[self.error_mitigation.upper()]
+        return options
+
+    def submit(
+        self,
+        bundle: CircuitBundle,
+        basis: str = "ancilla",
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
+    ) -> ExecutionJob:
+        """Submit one basis: one provider job per group of input instances.
+
+        ``on_job`` is called after every accepted provider job while groups
+        remain, with an :class:`ExecutionJob` of the jobs accepted so far and
+        the full retrieval metadata, so a caller can save their ids before the
+        next job is submitted (:func:`..runs.submit_run` does).
+        """
+
+        basis = check_basis(basis)
+        if self.remote and not self.hardware_submission_enabled:
+            raise PermissionError(
+                "IonQ submission is locked. Set submit=True in Python or add --submit on "
+                "the command line after reviewing the dry run (compile() or --dry-run)."
+            )
+        variants = self.instances(bundle)
+        measured = [add_final_measurements(variant, basis=basis) for variant, _ in variants]
+        dynamic = any(is_dynamic_circuit(circuit) for circuit in measured)
+        self._check_dynamic_support(dynamic)
+        backend = self._resolve_backend()
+        transpiled = self._transpile(measured, backend)
+        instance_shots = tuple(shots for _, shots in variants)
+        bits = tuple(variant.protocol.basis_bits for variant, _ in variants)
+        groups = job_groups_for(instance_shots, self.one_job_per_instance(dynamic))
+        label = (
+            backend_name(backend)
+            if not isinstance(self.backend_selection, str)
+            else self.backend_label
+        )
+        job_metadata = {
+            "basis": basis,
+            "job_groups": [list(group) for group in groups],
+            "instance_shots": list(instance_shots),
+            "instance_basis_bits": [
+                None if row is None else "".join(str(bit) for bit in row) for row in bits
+            ],
+            "input_strategy": self.input_strategy(bundle),
+            "dynamic": dynamic,
+        }
+        raw_jobs = []
+        for job_index, group in enumerate(groups):
+            circuits = [transpiled[index] for index in group]
+            run_input = circuits[0] if len(circuits) == 1 else circuits
+            raw_jobs.append(
+                backend.run(
+                    run_input,
+                    shots=instance_shots[group[0]],
+                    **self._run_options(job_index, basis),
+                )
+            )
+            if on_job is not None and len(raw_jobs) < len(groups):
+                on_job(
+                    ExecutionJob(
+                        provider=self.provider,
+                        backend=label,
+                        raw_jobs=raw_jobs,
+                        loader=_incomplete_submission,
+                        job_ids=tuple(raw_job_id(job) or "" for job in raw_jobs),
+                        metadata=job_metadata,
+                    )
+                )
+        identifiers = tuple(raw_job_id(job) or "" for job in raw_jobs)
+
+        def load(raw) -> CircuitExecution:
+            jobs = raw if isinstance(raw, tuple) else (raw,)
+            return execution_from_ionq_results(
+                [job.result() for job in jobs],
+                bundle=bundle,
+                basis=basis,
+                measured_circuits=measured,
+                transpiled_circuits=transpiled,
+                job_groups=groups,
+                instance_shots=instance_shots,
+                instance_basis_bits=bits,
+                backend_name=label,
+                job_ids=identifiers,
+                seed=self.seed,
+                metadata={
+                    "input_strategy": self.input_strategy(bundle),
+                    "noise_model": self.effective_noise_model,
+                    "error_mitigation": self.error_mitigation,
+                },
+            )
+
+        return ExecutionJob(
+            provider=self.provider,
+            backend=label,
+            raw_jobs=raw_jobs,
+            loader=load,
+            job_ids=identifiers,
+            metadata=job_metadata,
+        )
+
+    def submit_for_run(
+        self,
+        bundle: CircuitBundle,
+        basis: str,
+        plan: Any = None,
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
+    ) -> ExecutionJob:
+        """Submit one basis of a saved run (recompiled with the same seeded instances)."""
+
+        return self.submit(bundle, basis, on_job=on_job)
+
+    # -------------------------------------------------------------- retrieval
+    def retrieve_job(self, job_id: str):
+        """Fetch a submitted IonQ job by id (creates the provider lazily; network)."""
+
+        if not self.remote:
+            raise ValueError("Local stand-in jobs cannot be retrieved by id.")
+        return self._resolve_backend().retrieve_job(str(job_id))
+
+    # --------------------------------------------------- run-lifecycle hooks
+    def run_options(self) -> dict[str, Any]:
+        return {
+            "noise_model": self.noise_model,
+            "error_mitigation": self.error_mitigation,
+            "input_instances": self.input_instances,
+            "mixed_input": self.mixed_input,
+        }
+
+    def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:
+        return not bool(self.remote)
+
+    @classmethod
+    def from_manifest(
+        cls,
+        manifest: Any,
+        *,
+        profile: str | None = None,
+        instance: str | None = None,
+    ) -> IonQExecutor:
+        return cls(manifest.backend, shots=manifest.shots, seed=manifest.seed)
+
+    @classmethod
+    def fetch_job_record_with(
+        cls,
+        retriever: Any,
+        run: Any,
+        record: Any,
+        bundle: CircuitBundle,
+    ) -> tuple[str, CircuitExecution | None, float | None]:
+        raw_jobs = [retriever.retrieve_job(job_id) for job_id in record.job_ids]
+        status = ExecutionJob(
+            provider="ionq", backend=run.manifest.backend, raw_jobs=raw_jobs, loader=lambda raw: raw
+        ).status()
+        if status != "DONE":
+            return status, None, None
+        metadata = record.metadata
+        groups = [tuple(int(index) for index in group) for group in metadata["job_groups"]]
+        instance_shots = [int(value) for value in metadata["instance_shots"]]
+        bits = [
+            None if value is None else tuple(int(bit) for bit in str(value))
+            for value in metadata["instance_basis_bits"]
+        ]
+        measured = run.load_circuits(record.basis, "measured")
+        if len(measured) != len(instance_shots):
+            measured = [measured[0]] * len(instance_shots)  # all instances share registers
+        execution = execution_from_ionq_results(
+            [job.result() for job in raw_jobs],
+            bundle=bundle,
+            basis=record.basis,
+            measured_circuits=measured,
+            transpiled_circuits=None,
+            job_groups=groups,
+            instance_shots=instance_shots,
+            instance_basis_bits=bits,
+            backend_name=run.manifest.backend,
+            job_ids=list(record.job_ids),
+            seed=run.manifest.seed,
+            metadata={"input_strategy": metadata.get("input_strategy")},
+        )
+        return status, execution, None
+
+
+__all__ = [
+    "ERROR_MITIGATION_CHOICES",
+    "GENERIC_ALL_TO_ALL_BASIS",
+    "IONQ_NOISE_MODEL_VARIANTS",
+    "IonQExecutor",
+    "IonQPlan",
+    "LEGACY_NOISE_MODELS",
+    "MIXED_INPUTS",
+    "execution_from_ionq_results",
+    "expand_pauli_evolution",
+    "job_groups_for",
+    "normalize_backend_name",
+    "supported_noise_models",
+]

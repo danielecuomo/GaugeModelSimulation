@@ -1,4 +1,5 @@
-# Tested with Python 3.12.2
+# Exact versions tested with Python 3.12.2. NumPy 1.26.4 and SciPy 1.13.1 have no
+# prebuilt packages for Python 3.13 or later; there, use `pip install -e .` instead.
 
 numpy==1.26.4
 scipy==1.13.1
