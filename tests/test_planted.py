@@ -370,7 +370,7 @@ def test_basis_inputs_record_means_and_gauge_invariant_law(mode, bits) -> None:
 
 
 def test_planted_executor_is_reproducible_with_independent_basis_streams(tmp_path) -> None:
-    from gauge_simulation.ancilla_resolved.runs import create_run, fetch_results, record_jobs
+    from gauge_simulation.runs import create_run, fetch_results, record_jobs
 
     spec = TFIMSpec.rectangular(2, 2)
     bundle = build_tfim_circuit(spec, ITEProtocol(beta=0.8))

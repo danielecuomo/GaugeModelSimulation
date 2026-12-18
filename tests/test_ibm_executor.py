@@ -706,7 +706,7 @@ def test_submit_plan_rejects_explicit_backend_mismatch() -> None:
 def test_auto_backend_pins_one_device_and_calibration_per_run(tmp_path) -> None:
     from qiskit.transpiler import InstructionProperties
 
-    from gauge_simulation.ancilla_resolved.runs import create_run
+    from gauge_simulation.runs import create_run
 
     class _CalibratedLineBackend(NoResetBackend):
         def __init__(self, name: str, readout_error: float) -> None:

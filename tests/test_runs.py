@@ -696,8 +696,8 @@ def test_counts_of_a_replaced_job_are_not_reused(tmp_path) -> None:
 
 
 def test_empty_job_ids_incomplete_counts_and_local_cli_fetch(tmp_path, capsys, monkeypatch) -> None:
-    from gauge_simulation.ancilla_resolved import cli
-    from gauge_simulation.ancilla_resolved.runs import _json
+    from gauge_simulation import cli
+    from gauge_simulation.runs import _json
 
     run = _pending_ibm_run(tmp_path)
     first = {"job-z": _RuntimeJob("DONE", ["00000"] * 4), "job-x": _RuntimeJob("DONE", ["00000"] * 4)}

@@ -28,11 +28,7 @@ Most workflow steps of the shared code accept both module functions and compact
 [method-style](docs/hardware.md#method-style) calls (e.g. `Run.create`,
 `HoneycombEmbedding.from_backend`, `result.direct_energy()`).
 
-<<<<<<< HEAD
-For a side-by-side TFIM example see [comparing the two APIs](docs/ancilla_resolved.md#comparing-the-two-apis), and see the [class diagrams](docs/ancilla_resolved.md#class-diagrams) for how the `ancilla_resolved` classes fit together.
-=======
-The [class diagrams](docs/guide.md#class-diagrams) show how the classes of the shared code fit together.
->>>>>>> origin/hardware_run
+For a side-by-side TFIM example see [comparing with the shared API](docs/thermal_ite.md#comparing-with-the-shared-api), and see the [class diagrams](docs/guide.md#class-diagrams) for how the classes of the shared code fit together.
 
 ### Ground–State Evaluation (`gauge_simulation.thermal_ite`)
 
