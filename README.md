@@ -27,6 +27,8 @@ Most `ancilla_resolved` workflow steps accept both module functions and compact
 [method-style](docs/hardware.md#method-style) calls (e.g. `Run.create`,
 `HoneycombEmbedding.from_backend`, `result.direct_energy()`).
 
+The [class diagrams](docs/ancilla_resolved.md#class-diagrams) show how the `ancilla_resolved` classes fit together.
+
 ### Ground–State Evaluation (`gauge_simulation.models`)
 
 The package allows you to obtain both the **approximate** ground–state energy
