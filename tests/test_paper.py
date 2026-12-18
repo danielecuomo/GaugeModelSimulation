@@ -12,15 +12,15 @@ import pandas as pd
 import pytest
 from scipy.sparse import SparseEfficiencyWarning
 
-from gauge_simulation.ancilla_resolved import cli
-from gauge_simulation.ancilla_resolved.models import TFIMSpec
-from gauge_simulation.ancilla_resolved.paper import (
+from gauge_simulation import cli, quenched_classes
+from gauge_simulation.models import TFIMSpec
+from gauge_simulation.quenched_classes.analysis import (
     elementary_identity_report,
     input_state_report,
     operator_certification_study,
     resource_table,
 )
-from gauge_simulation.ancilla_resolved.plotting import (
+from gauge_simulation.quenched_classes.plotting import (
     plot_certification_summary,
     plot_class_energies,
     plot_class_probabilities,
@@ -28,10 +28,10 @@ from gauge_simulation.ancilla_resolved.plotting import (
     plot_probability_diagnostics,
     plot_reconstruction,
 )
-from gauge_simulation.ancilla_resolved.workflows import reproduce_paper_results
+from gauge_simulation.quenched_classes import reproduce_paper_results
 
 ROOT = Path(__file__).resolve().parents[1]
-PAPER_CONFIG = ROOT / "notebooks" / "paper_2_adisa_2026_quenched" / "configs" / "paper_2x3.json"
+PAPER_CONFIG = ROOT / "notebooks" / "paper_2_quenched_classes" / "configs" / "paper_2x3.json"
 
 EXPECTED_TABLE_SHAPES = {
     "circuit_branch_probabilities.csv": (40960, 8),
@@ -246,7 +246,7 @@ def test_cli_paper_parses_defaults_and_config(monkeypatch, tmp_path: Path, capsy
         )
         return {}
 
-    monkeypatch.setattr(cli, "reproduce_paper_results", fake_reproduce)
+    monkeypatch.setattr(quenched_classes, "reproduce_paper_results", fake_reproduce)
 
     exit_code = cli.main(["paper", "--output", str(tmp_path / "default_out")])
     assert exit_code == 0
@@ -285,15 +285,15 @@ def test_cli_paper_config_keeps_defaults_and_rejects_unsupported_keys(
 ) -> None:
     import inspect
 
-    from gauge_simulation.ancilla_resolved import workflows
-
-    signature = inspect.signature(workflows.reproduce_paper_results)
+    signature = inspect.signature(quenched_classes.reproduce_paper_results)
     assert cli._PAPER_DEFAULTS == {
         key: signature.parameters[key].default for key in cli._PAPER_DEFAULTS
     }
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(
-        cli, "reproduce_paper_results", lambda output_dir, **settings: calls.append(settings)
+        quenched_classes,
+        "reproduce_paper_results",
+        lambda output_dir, **settings: calls.append(settings),
     )
     partial = tmp_path / "partial.json"
     partial.write_text(json.dumps({"shots": 128, "class_lattice": [2, 3]}), encoding="utf-8")

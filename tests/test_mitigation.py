@@ -10,12 +10,12 @@ import warnings
 import numpy as np
 import pytest
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, planted
-from gauge_simulation.ancilla_resolved.backends import exact_probability_dict
-from gauge_simulation.ancilla_resolved.circuits import add_final_measurements, build_tfim_circuit
-from gauge_simulation.ancilla_resolved.executors.ibm import calibration_snapshot, fake_backend
-from gauge_simulation.ancilla_resolved.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
-from gauge_simulation.ancilla_resolved.mitigation import (
+from gauge_simulation import ITEProtocol, TFIMSpec, planted
+from gauge_simulation.backends import exact_probability_dict
+from gauge_simulation.circuits import add_final_measurements, build_tfim_circuit
+from gauge_simulation.executors.ibm import calibration_snapshot, fake_backend
+from gauge_simulation.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
+from gauge_simulation.mitigation import (
     ReadoutErrors,
     ReadoutMitigator,
     is_simulated_backend_name,
@@ -174,7 +174,7 @@ def test_sampled_readout_noise_is_removed() -> None:
     from qiskit_aer import AerSimulator
     from qiskit_aer.noise import NoiseModel, ReadoutError
 
-    from gauge_simulation.ancilla_resolved.executors import AerExecutor
+    from gauge_simulation.executors import AerExecutor
 
     spec = EMBEDDING.spec()
     bundle = build_heavy_hex_bundle(EMBEDDING, spec, 1.0, input_strategy="zero")
@@ -201,7 +201,7 @@ def test_sampled_readout_noise_is_removed() -> None:
 
 
 def test_count_keys_decode_in_classical_bit_order() -> None:
-    from gauge_simulation.ancilla_resolved.mitigation import _little_endian_bit_matrix
+    from gauge_simulation.mitigation import _little_endian_bit_matrix
 
     np.testing.assert_array_equal(
         _little_endian_bit_matrix(["10 011", "00 001"], 5), [[1, 1, 0, 0, 1], [1, 0, 0, 0, 0]]
@@ -216,8 +216,8 @@ def test_mitigation_keeps_the_public_names_of_the_single_module() -> None:
 
     import typing
 
-    from gauge_simulation.ancilla_resolved import mitigation
-    from gauge_simulation.ancilla_resolved.mitigation import ReadoutSource
+    from gauge_simulation import mitigation
+    from gauge_simulation.mitigation import ReadoutSource
 
     for name in (
         "CALIBRATION_PREPARATIONS",

@@ -16,16 +16,16 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import Delay
 from qiskit_ibm_runtime.fake_provider import FakeGuadalupeV2, FakeManilaV2
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec, planted
-from gauge_simulation.ancilla_resolved.backends import DeviceLikeEmulator
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.executors import IBMRuntimeExecutor
-from gauge_simulation.ancilla_resolved.executors.ibm import (
+from gauge_simulation import ITEProtocol, TFIMSpec, planted
+from gauge_simulation.backends import DeviceLikeEmulator
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.executors import IBMRuntimeExecutor
+from gauge_simulation.executors.ibm import (
     calibration_snapshot,
     parse_emulator_name,
 )
-from gauge_simulation.ancilla_resolved.mitigation import ReadoutErrors
-from gauge_simulation.ancilla_resolved.runs import (
+from gauge_simulation.mitigation import ReadoutErrors
+from gauge_simulation.runs import (
     analyse_run,
     create_run,
     fetch_results,

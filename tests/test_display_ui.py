@@ -8,7 +8,7 @@ from unittest import mock
 import pandas as pd
 from qiskit_ibm_runtime.fake_provider import FakeFez
 
-from gauge_simulation.ancilla_resolved import (
+from gauge_simulation import (
     GaugeITEExperiment,
     HoneycombEmbedding,
     IBMRuntimeExecutor,
@@ -17,8 +17,8 @@ from gauge_simulation.ancilla_resolved import (
     Run,
     TFIMSpec,
 )
-from gauge_simulation.ancilla_resolved.cli import main
-from gauge_simulation.ancilla_resolved.executors import AerExecutor
+from gauge_simulation.cli import main
+from gauge_simulation.executors import AerExecutor
 
 
 def test_notebook_html_cards_and_escaping(tmp_path) -> None:

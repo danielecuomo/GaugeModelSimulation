@@ -17,22 +17,22 @@ from qiskit.transpiler.passes import ALAPScheduleAnalysis, ASAPScheduleAnalysis,
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez, FakeSherbrooke, FakeTorino
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, PlantedExecutor
-from gauge_simulation.ancilla_resolved.backends import (
+from gauge_simulation import ITEProtocol, PlantedExecutor
+from gauge_simulation.backends import (
     default_simulator,
     exact_class_probabilities,
     exact_probability_dict,
     sampled_counts,
 )
-from gauge_simulation.ancilla_resolved.circuits import (
+from gauge_simulation.circuits import (
     add_final_measurements,
     build_tfim_circuit,
     bundle_resource_row,
 )
-from gauge_simulation.ancilla_resolved.execution import decode_counts
-from gauge_simulation.ancilla_resolved.executors.base import is_dynamic_circuit
-from gauge_simulation.ancilla_resolved.executors import IBMRuntimeExecutor
-from gauge_simulation.ancilla_resolved.heavy_hex import (
+from gauge_simulation.execution import decode_counts
+from gauge_simulation.executors.base import is_dynamic_circuit
+from gauge_simulation.executors import IBMRuntimeExecutor
+from gauge_simulation.heavy_hex import (
     MAX_COUPLER_ERROR,
     HoneycombEmbedding,
     build_heavy_hex_bundle,
@@ -44,12 +44,12 @@ from gauge_simulation.ancilla_resolved.heavy_hex import (
     logical_two_qubit_pairs,
     qubit_error_scores,
 )
-from gauge_simulation.ancilla_resolved.measurements import (
+from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     direct_energy_from_counts,
     displayed_bits_little_endian,
 )
-from gauge_simulation.ancilla_resolved.planted import (
+from gauge_simulation.planted import (
     cycle_flux_expectations,
     native_class_probabilities,
     native_energy,

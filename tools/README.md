@@ -14,7 +14,7 @@ batch campaigns from the terminal.
 | File | Purpose | Notes |
 |---|---|---|
 | [`run_experiment.py`](run_experiment.py) | Run a declarative JSON batch-experiment file (one run directory per `(patch, beta)`); dry run by default, `--submit` to send | User-facing; `gauge-ite` has no JSON batch subcommand yet. Tested in `tests/test_hardware_workflow.py` and demonstrated in [`07_experiment_files_and_preflight.ipynb`](../notebooks/tutorials/07_experiment_files_and_preflight.ipynb). |
-| [`execute_notebooks.py`](execute_notebooks.py) | Re-execute stored notebooks top to bottom in place (defaults to `notebooks/tutorials/` and `notebooks/paper_2_adisa_2026_quenched/`) | Maintainer tool; requires `pip install -e ".[notebook]"`. |
+| [`execute_notebooks.py`](execute_notebooks.py) | Re-execute stored notebooks top to bottom in place (defaults to `notebooks/tutorials/` and `notebooks/paper_2_quenched_classes/`) | Maintainer tool; requires `pip install -e ".[notebook]"`. |
 
 `configs/` holds the three shipped campaign files consumed by `run_experiment.py`
 (pass explicit paths, e.g. `python tools/run_experiment.py tools/configs/pilot_heavy_hex_fez.json --output-root runs`):

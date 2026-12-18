@@ -9,19 +9,19 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from gauge_simulation.ancilla_resolved.circuits import add_final_measurements, build_tfim_circuit
-from gauge_simulation.ancilla_resolved.execution import CircuitExecution, decode_counts
-from gauge_simulation.ancilla_resolved.executors import AerExecutor, BackendExecutor, ExecutionJob
-from gauge_simulation.ancilla_resolved.experiments import GaugeITEExperiment
-from gauge_simulation.ancilla_resolved.measurements import (
+from gauge_simulation.circuits import add_final_measurements, build_tfim_circuit
+from gauge_simulation.execution import CircuitExecution, decode_counts
+from gauge_simulation.executors import AerExecutor, BackendExecutor, ExecutionJob
+from gauge_simulation.experiments import GaugeITEExperiment
+from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     direct_energy_from_counts,
     joint_count_table,
     term_correlators_from_counts,
 )
-from gauge_simulation.ancilla_resolved.models import TFIMSpec
-from gauge_simulation.ancilla_resolved.protocols import ITEProtocol
-from gauge_simulation.ancilla_resolved.runs import Run, analyse_run, load_run, refresh_status
+from gauge_simulation.models import TFIMSpec
+from gauge_simulation.protocols import ITEProtocol
+from gauge_simulation.runs import Run, analyse_run, load_run, refresh_status
 
 
 def _assert_same(actual: Any, expected: Any) -> None:
@@ -145,13 +145,13 @@ def test_custom_executor_hooks_drive_run_lifecycle_without_provider_branches(tmp
 def test_honeycomb_embedding_bundle_and_experiment_methods_match_functions() -> None:
     from qiskit_ibm_runtime.fake_provider import FakeFez, FakeTorino
 
-    from gauge_simulation.ancilla_resolved import (
+    from gauge_simulation import (
         CircuitBundle,
         HoneycombEmbedding,
         PlantedExecutor,
     )
-    from gauge_simulation.ancilla_resolved.circuits import bundle_resource_row
-    from gauge_simulation.ancilla_resolved.heavy_hex import (
+    from gauge_simulation.circuits import bundle_resource_row
+    from gauge_simulation.heavy_hex import (
         build_heavy_hex_bundle,
         check_layout_on_backend,
         embed_honeycomb,
@@ -200,8 +200,8 @@ def test_with_protocol_keeps_execution_settings_and_heavy_hex_limits() -> None:
 
     from qiskit_ibm_runtime.fake_provider import FakeFez
 
-    from gauge_simulation.ancilla_resolved import HoneycombEmbedding
-    from gauge_simulation.ancilla_resolved.config import ExecutionConfig
+    from gauge_simulation import HoneycombEmbedding
+    from gauge_simulation.config import ExecutionConfig
 
     execution = ExecutionConfig(shots=777, seed=5)
     generic = GaugeITEExperiment(

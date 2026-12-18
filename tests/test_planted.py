@@ -9,25 +9,25 @@ import numpy as np
 import pytest
 from qiskit_aer import AerSimulator
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, PlantedExecutor, TFIMSpec
-from gauge_simulation.ancilla_resolved.backends import (
+from gauge_simulation import ITEProtocol, PlantedExecutor, TFIMSpec
+from gauge_simulation.backends import (
     exact_class_probabilities,
     exact_conditioned_energies,
     exact_probability_dict,
     sampled_counts,
 )
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.circuits.primitive import ite_angle
-from gauge_simulation.ancilla_resolved.execution import decode_counts
-from gauge_simulation.ancilla_resolved.measurements import (
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.circuits.primitive import ite_angle
+from gauge_simulation.execution import decode_counts
+from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     cycle_fluxes_from_counts,
     direct_energy_from_counts,
     displayed_bits_little_endian,
     term_correlators_from_counts,
 )
-from gauge_simulation.ancilla_resolved.models import pauli_term_matrix
-from gauge_simulation.ancilla_resolved.planted import (
+from gauge_simulation.models import pauli_term_matrix
+from gauge_simulation.planted import (
     cycle_flux_expectations,
     native_class_probabilities,
     native_energy,
@@ -37,8 +37,8 @@ from gauge_simulation.ancilla_resolved.planted import (
     planted_comparison,
     sample_planted_bits,
 )
-from gauge_simulation.ancilla_resolved.thermodynamics import class_prior_from_random_bonds
-from gauge_simulation.ancilla_resolved.topology import honeycomb_patch
+from gauge_simulation.thermodynamics import class_prior_from_random_bonds
+from gauge_simulation.topology import honeycomb_patch
 
 MIXED_2X2 = dict(gamma=[0.4, 0.7, 1.0, 0.2], eta=0.6, compiled_bond_signs=(1, -1, -1, 1))
 

@@ -28,11 +28,11 @@ import time
 import numpy as np
 from qiskit_aer import AerSimulator
 
-from gauge_simulation.ancilla_resolved import ITEProtocol, TFIMSpec
-from gauge_simulation.ancilla_resolved.backends import exact_conditioned_energies
-from gauge_simulation.ancilla_resolved.circuits import build_tfim_circuit
-from gauge_simulation.ancilla_resolved.executors import AerExecutor, IonQExecutor
-from gauge_simulation.ancilla_resolved.measurements import (
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.backends import exact_conditioned_energies
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.executors import AerExecutor, IonQExecutor
+from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     joint_count_table,
 )

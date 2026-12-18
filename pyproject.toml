@@ -40,7 +40,7 @@ Issues = "https://github.com/danielecuomo/GaugeModelSimulation/issues"
 Documentation = "https://github.com/danielecuomo/GaugeModelSimulation/blob/main/docs/README.md"
 
 [project.scripts]
-gauge-ite = "gauge_simulation.ancilla_resolved.cli:main"
+gauge-ite = "gauge_simulation.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["gauge_simulation*"]
