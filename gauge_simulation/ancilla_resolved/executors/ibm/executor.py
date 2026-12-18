@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 import warnings
 
@@ -619,7 +619,12 @@ class IBMRuntimeExecutor(BackendExecutor):
             return {"error": f"{type(exc).__name__}: {exc}"}
 
     def submit_for_run(
-        self, bundle: CircuitBundle, basis: str, plan: Any = None
+        self,
+        bundle: CircuitBundle,
+        basis: str,
+        plan: Any = None,
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
     ) -> ExecutionJob:
         if plan is not None:
             return self.submit_plan(bundle, plan)

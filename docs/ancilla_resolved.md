@@ -280,3 +280,189 @@ clarify the workflow:
 All subpackages (`circuits/`, `heavy_hex/`, `executors/ibm/`, `mitigation/`,
 `runs/`) re-export their public symbols from `__init__.py`, and optional
 provider SDKs (`qiskit-ibm-runtime`, `qiskit-ionq`) are loaded lazily.
+
+### Class diagrams
+
+Solid arrows are fields (the class keeps a reference), dashed arrows are
+method arguments and return values, filled diamonds mark parts a class owns,
+and hollow triangles mark inheritance. `GaugeITEExperiment` builds its
+executor from `ExecutionConfig` with `create_executor` unless one is passed.
+Colours group the classes: teal for the entry points, navy for the abstract
+executor base, slate for the executors, blue for the model and circuit
+inputs, green for results (darker for `ExperimentResult`), aqua for the
+run-directory records and plans, lime for readout errors, and dashed grey
+for a Qiskit class.
+
+**Experiments and execution**
+
+```mermaid
+%%{init: {"theme": "base", "look": "classic", "themeVariables": {"primaryColor": "#F2F6F9", "primaryBorderColor": "#76889C", "primaryTextColor": "#577086", "lineColor": "#577086", "textColor": "#577086"}}}%%
+classDiagram
+    direction TB
+    class TFIMSpec {
+        lattice
+        gamma, eta
+        compiled_bond_signs
+    }
+    class ITEProtocol {
+        beta, steps
+        architecture, angle_mapping
+        input_mode
+    }
+    class ExecutionConfig {
+        provider, backend
+        shots, seed, submit
+    }
+    class CircuitBundle {
+        circuit
+        layout
+        kind, physical_layout
+    }
+    class HoneycombEmbedding {
+        +from_backend(backend, spins)$ HoneycombEmbedding
+        +bundle(spec, beta) CircuitBundle
+        +check_on(backend) list
+    }
+    class GaugeITEExperiment {
+        spec: TFIMSpec
+        protocol: ITEProtocol
+        +run(observable) ExperimentResult
+        +submit(basis) ExecutionJob
+        +execute(basis) CircuitExecution
+    }
+    class ExperimentResult {
+        config: ExperimentConfig
+        analysis
+        +direct_energy()
+        +conditioned_energy()
+    }
+    class CircuitExecution {
+        basis, shots, seed
+        counts
+        job_id, backend_name
+    }
+    class BackendExecutor {
+        <<abstract>>
+        +submit(bundle, basis)* ExecutionJob
+        +run(bundle, basis) CircuitExecution
+    }
+    class ExecutionJob {
+        job_ids
+        +status() str
+        +result() CircuitExecution
+    }
+    class AerSimulator {
+        <<qiskit-aer>>
+    }
+    CircuitBundle --> TFIMSpec : spec
+    CircuitBundle --> ITEProtocol : protocol
+    GaugeITEExperiment --> ExecutionConfig : execution_config
+    GaugeITEExperiment --> CircuitBundle : bundle
+    GaugeITEExperiment --> BackendExecutor : executor
+    GaugeITEExperiment ..> ExperimentResult : run() returns
+    ExperimentResult --> CircuitBundle : bundle
+    ExperimentResult "1" *-- "1..*" CircuitExecution : executions
+    CircuitExecution --> CircuitBundle : bundle
+    HoneycombEmbedding ..> CircuitBundle : bundle() builds
+    BackendExecutor ..> ExecutionJob : submit() returns
+    BackendExecutor ..> CircuitExecution : run() returns
+    ExecutionJob ..> CircuitExecution : result() returns
+    BackendExecutor <|-- AerExecutor
+    BackendExecutor <|-- PlantedExecutor
+    BackendExecutor <|-- IBMRuntimeExecutor
+    BackendExecutor <|-- IonQExecutor
+    BackendExecutor <|-- QuantinuumExecutor
+    AerSimulator <|-- DeviceLikeEmulator
+    IBMRuntimeExecutor ..> DeviceLikeEmulator : emulator backends
+    style GaugeITEExperiment fill:#165E63,stroke:#0E4347,color:#FFFFFF
+    style BackendExecutor fill:#13293D,stroke:#577086,color:#FFFFFF
+    style TFIMSpec fill:#C0DEFF,stroke:#4F7BA8,color:#1C2F44
+    style ITEProtocol fill:#C0DEFF,stroke:#4F7BA8,color:#1C2F44
+    style ExecutionConfig fill:#C0DEFF,stroke:#4F7BA8,color:#1C2F44
+    style CircuitBundle fill:#C0DEFF,stroke:#4F7BA8,color:#1C2F44
+    style HoneycombEmbedding fill:#C0DEFF,stroke:#4F7BA8,color:#1C2F44
+    style AerExecutor fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style PlantedExecutor fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style IBMRuntimeExecutor fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style IonQExecutor fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style QuantinuumExecutor fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style DeviceLikeEmulator fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style ExperimentResult fill:#78D3B1,stroke:#166E54,color:#133529
+    style CircuitExecution fill:#B0E1CA,stroke:#358264,color:#153528
+    style ExecutionJob fill:#B0E1CA,stroke:#358264,color:#153528
+    style AerSimulator fill:#E8EBEF,stroke:#76889C,color:#1C2F44,stroke-dasharray:4 3
+```
+
+**Run directories**
+
+```mermaid
+%%{init: {"theme": "base", "look": "classic", "themeVariables": {"primaryColor": "#F2F6F9", "primaryBorderColor": "#76889C", "primaryTextColor": "#577086", "lineColor": "#577086", "textColor": "#577086"}}}%%
+classDiagram
+    direction TB
+    class Run {
+        path
+        +create(bundle, executor)$ Run
+        +load(path)$ Run
+        +submit(executor)
+        +refresh()
+        +fetch()
+        +analyse()
+        +rebuild_bundle() CircuitBundle
+        +load_readout_calibration(basis) ReadoutCalibration
+    }
+    class RunManifest {
+        provider, backend, shots, bases
+        calibration
+        compile_stats
+    }
+    class JobRecord {
+        basis
+        job_ids
+        status
+        counts_path
+    }
+    class CompiledPlan {
+        measured_circuit
+        transpiled_circuit
+        depth, physical_qubits
+    }
+    class IonQPlan {
+        job_groups
+        instance_shots
+    }
+    class BackendExecutor {
+        <<abstract>>
+    }
+    class ReadoutCalibration {
+        qubits
+        +from_counts(counts_0, counts_1, qubits)$ ReadoutCalibration
+    }
+    class ReadoutErrors {
+        +from_calibration_snapshot(snapshot)$ ReadoutErrors
+    }
+    Run "1" *-- "1" RunManifest : manifest
+    RunManifest "1" *-- "0..*" JobRecord : jobs
+    Run --> CompiledPlan : plans
+    Run --> IonQPlan : plans
+    IonQPlan "1" *-- "1..*" CompiledPlan : instances
+    BackendExecutor <|-- IBMRuntimeExecutor
+    BackendExecutor <|-- IonQExecutor
+    IBMRuntimeExecutor ..> CompiledPlan : compile() returns
+    IonQExecutor ..> IonQPlan : compile() returns
+    Run ..> BackendExecutor : submit and fetch with
+    Run ..> CircuitBundle : rebuild_bundle()
+    Run ..> ReadoutCalibration : load_readout_calibration()
+    ReadoutCalibration --> ReadoutErrors : errors
+    Run ..> ReadoutErrors : analyse() uses the snapshot
+    style Run fill:#165E63,stroke:#0E4347,color:#FFFFFF
+    style BackendExecutor fill:#13293D,stroke:#577086,color:#FFFFFF
+    style IBMRuntimeExecutor fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style IonQExecutor fill:#92A6C1,stroke:#2A496F,color:#13293D
+    style RunManifest fill:#86CCCF,stroke:#006C72,color:#0A3537
+    style JobRecord fill:#86CCCF,stroke:#006C72,color:#0A3537
+    style CompiledPlan fill:#86CCCF,stroke:#006C72,color:#0A3537
+    style IonQPlan fill:#86CCCF,stroke:#006C72,color:#0A3537
+    style ReadoutCalibration fill:#C1E4AF,stroke:#5D8049,color:#24331B
+    style ReadoutErrors fill:#C1E4AF,stroke:#5D8049,color:#24331B
+    style CircuitBundle fill:#C0DEFF,stroke:#4F7BA8,color:#1C2F44
+```
