@@ -1,4 +1,4 @@
-# Cuomo & van Leeuwen (2026) — original TFIM/XY notebooks
+# Cuomo & van Leeuwen (2026) — TFIM/XY notebooks
 
 These seven notebooks accompany:
 
@@ -6,9 +6,8 @@ These seven notebooks accompany:
 > gauge-invariant models"*, *Physica Scripta* **101**, 135106 (2026).
 > DOI: [10.1088/1402-4896/ae4dce](https://doi.org/10.1088/1402-4896/ae4dce).
 
-They use the legacy object-oriented TFIM/XY API (`gauge_simulation.models`,
-`gauge_simulation.plotting`, `gauge_simulation.core`, also available via
-`gauge_simulation.legacy`).
+They use the object-oriented TFIM/XY API (`gauge_simulation.models`,
+`gauge_simulation.plotting`, `gauge_simulation.core`).
 
 ## Notebooks
 
@@ -21,10 +20,10 @@ They use the legacy object-oriented TFIM/XY API (`gauge_simulation.models`,
   [`TFImodel.ipynb`](TFImodel.ipynb),
   [`TFImodelExtended.ipynb`](TFImodelExtended.ipynb),
   [`XYmodel.ipynb`](XYmodel.ipynb),
-  [`XYmodelExtended.ipynb`](XYmodelExtended.ipynb) — original model-specific
+  [`XYmodelExtended.ipynb`](XYmodelExtended.ipynb) — model-specific
   derivations.
 
-For the newer ancilla-resolved extension, see
-[comparing with the legacy API](../../docs/ancilla_resolved.md#comparing-with-the-legacy-api),
+For the ancilla-resolved extension, see
+[comparing the two APIs](../../docs/ancilla_resolved.md#comparing-the-two-apis),
 [`../tutorials/`](../tutorials/README.md), and
 [`../paper_2_adisa_2026_quenched/`](../paper_2_adisa_2026_quenched/README.md).

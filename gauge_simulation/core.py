@@ -210,11 +210,6 @@ def tfim_generalized(lattice_size: list[int], trotter_steps: int) -> dict:
     
     num_qubits = rows * cols
 
-    if rows == 1 or cols == 1:
-        dimension = 1
-    else:
-        dimension = 2
-
     zz_interaction_list = get_nearest_neighbor_interactions(lattice_size)
     total_hamiltonian_terms = num_qubits + len(zz_interaction_list)
     total_num_qubits = 2*num_qubits + total_hamiltonian_terms
@@ -332,11 +327,6 @@ def xy_generalized(lattice_size: list[int], trotter_steps: int) -> dict:
         raise ValueError("Both rows and cols must be positive integers.")
     
     num_qubits = rows * cols
-
-    if rows == 1 or cols == 1:
-        dimension = 1
-    else:
-        dimension = 2
 
     interaction_list = get_nearest_neighbor_interactions(lattice_size)
     total_hamiltonian_terms = 2 * len(interaction_list)

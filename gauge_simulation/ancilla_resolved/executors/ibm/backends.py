@@ -111,10 +111,6 @@ def supports_dynamic_circuits(backend: Any) -> bool:
     return {"measure", "reset"}.issubset(_operation_names(backend))
 
 
-#: Backward-compatible name used by earlier releases.
-supports_measure_reset = supports_dynamic_circuits
-
-
 def coupling_edges(backend: Any) -> tuple[tuple[int, int], ...]:
     """Directed coupling edges ``(control, target)`` of a backend, sorted."""
 

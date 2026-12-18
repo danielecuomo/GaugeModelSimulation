@@ -189,10 +189,9 @@ def run_aer_experiment(
     backend=None,
     optimization_level: int = 0,
 ) -> CircuitExecution:
-    """Backward-compatible convenience wrapper around :class:`AerExecutor`.
+    """Run one measurement basis of a bundle on Aer; a shortcut for :class:`AerExecutor`.
 
-    New code can use :class:`gauge_simulation.ancilla_resolved.executors.AerExecutor` directly.  The
-    import is local so importing the core package never opens a provider
+    The import is local so importing the core package never opens a provider
     session and keeps backend dependencies isolated from the physics code.
     """
 

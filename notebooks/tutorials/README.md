@@ -77,7 +77,7 @@ The full procedures, including the budget, are in [`docs/hardware.md`](../../doc
 
 ## Related material
 
-- [Comparing with the legacy API](../../docs/ancilla_resolved.md#comparing-with-the-legacy-api):
-  side-by-side snippet of the original Cuomo & van Leeuwen (2026) API and `ancilla_resolved`.
+- [Comparing the two APIs](../../docs/ancilla_resolved.md#comparing-the-two-apis):
+  the same energy from the TFIM/XY API of Cuomo & van Leeuwen (2026) and from `ancilla_resolved`.
 - [`../../docs/`](../../docs/README.md): extension guide, conventions, physics derivations, hardware runbook.
 - [`../../tools/`](../../tools/README.md): auxiliary maintenance tools, JSON batch runner, and offline validation studies quoted in the docs.
