@@ -451,6 +451,7 @@ def test_same_job_calibration_runs_is_stored_and_drives_the_analysis(tmp_path) -
     )
     later = load_run(run.path)
     later.manifest = replace(later.manifest, local_backend=False)
+    later.save()
     refetched = fetch_results(later, executor=stub, bundle=bundle, refetch=True)
     assert set(refetched) == set(BASES)
     again = load_run(run.path).load_readout_calibration("x")

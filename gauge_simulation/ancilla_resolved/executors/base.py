@@ -266,7 +266,29 @@ class CompiledPlan:
 
 
 _FINAL_FAILURE_STATES = ("ERROR", "CANCELLED", "FAILED")
-_PROGRESS_ORDER = ("INITIALIZING", "VALIDATING", "QUEUED", "RUNNING", "DONE")
+_PROGRESS_ORDER = ("SUBMITTED", "INITIALIZING", "VALIDATING", "QUEUED", "RUNNING", "DONE")
+
+
+def combine_job_statuses(statuses: Sequence[str]) -> str:
+    """Combine per-job statuses: identical statuses pass through, failures
+    dominate, unknown states beat partial progress, otherwise the least
+    advanced state is reported."""
+
+    if not statuses:
+        return "UNKNOWN"
+    normalized = [str(status).upper() for status in statuses]
+    unique = set(normalized)
+    if len(unique) == 1:
+        return normalized[0]
+    for failure in _FINAL_FAILURE_STATES:
+        if failure in unique:
+            return failure
+    if unique - set(_PROGRESS_ORDER):
+        return "UNKNOWN"
+    for status in _PROGRESS_ORDER:
+        if status in unique:
+            return status
+    return "UNKNOWN"
 
 
 class ExecutionJob:
@@ -334,17 +356,10 @@ class ExecutionJob:
 
     def status(self) -> str:
         """Combined status: identical statuses pass through, failures dominate,
-        otherwise the least advanced state is reported."""
+        unknown states beat partial progress, otherwise the least advanced state
+        is reported."""
 
-        statuses = self.statuses()
-        unique = set(statuses)
-        if len(unique) == 1:
-            return statuses[0]
-        for failure in _FINAL_FAILURE_STATES:
-            if failure in unique:
-                return failure
-        ranked = [status for status in _PROGRESS_ORDER if status in unique]
-        return ranked[0] if ranked else "UNKNOWN"
+        return combine_job_statuses(self.statuses())
 
     def result(self) -> CircuitExecution:
         if self._execution is None:
@@ -534,6 +549,7 @@ __all__ = [
     "canonical_counts",
     "check_basis",
     "check_seed",
+    "combine_job_statuses",
     "is_dynamic_circuit",
     "job_status_name",
     "raw_job_id",

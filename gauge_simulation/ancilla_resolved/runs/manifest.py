@@ -26,8 +26,12 @@ CIRCUIT_STAGES = ("measured", "transpiled", "readout_calibration")
 DONE = "DONE"
 RETRIEVE_FAILED = "RETRIEVE_FAILED"
 #: Status of a basis whose submission stopped part-way: some of its provider jobs
-#: (IonQ groups) were accepted and recorded, the rest were never submitted.
+#: (IonQ groups) were accepted and recorded, the rest were never submitted or had
+#: uncertain outcomes.
 INCOMPLETE = "INCOMPLETE"
+#: Status persisted right before calling a provider to submit a job, so a timeout
+#: after acceptance blocks automatic retries until the outcome is checked.
+SUBMITTING = "SUBMITTING"
 
 
 @dataclass(frozen=True)
@@ -35,12 +39,15 @@ class JobRecord:
     """Provider job(s) of one measurement basis.
 
     ``status`` is the provider status (``"QUEUED"``, ``"DONE"``, ...),
-    ``"RETRIEVE_FAILED"``, or ``"INCOMPLETE"`` when the basis's submission
-    stopped part-way (``job_ids`` then holds the jobs that were accepted).
-    ``counts_path`` is relative to the run directory and set once counts are
-    stored.  ``metadata`` keeps what re-fetching needs (IonQ job grouping,
-    instance shots and basis bits) and, after a resubmission, the
-    ``replaced_job_ids`` of the earlier jobs.
+    ``"RETRIEVE_FAILED"``, ``"SUBMITTING"`` (persisted before calling the
+    provider so an interrupted submission is not automatically retried), or
+    ``"INCOMPLETE"`` when a multi-job basis's submission stopped part-way
+    (``job_ids`` holds the jobs accepted so far, aligned with ``job_groups``,
+    and ``metadata["job_statuses"]`` tracks each slot). ``counts_path`` is
+    relative to the run directory and set once counts are stored. ``metadata``
+    keeps what re-fetching and resuming need (IonQ job grouping, per-slot
+    ``job_statuses``, instance shots and basis bits) and, after a resubmission,
+    the ``replaced_job_ids`` of the earlier jobs.
     """
 
     basis: str
@@ -195,6 +202,13 @@ class Run:
         _write_json(self.manifest_path, self.manifest.to_dict())
         return self.manifest_path
 
+    def reload(self) -> RunManifest:
+        """Re-read ``manifest.json`` from disk and replace :attr:`manifest`."""
+
+        data = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        self.manifest = RunManifest.from_dict(data)
+        return self.manifest
+
     def circuit_path(self, basis: str, stage: str = "measured") -> Path:
         if stage not in CIRCUIT_STAGES:
             raise ValueError(f"stage must be one of {list(CIRCUIT_STAGES)}.")
@@ -224,7 +238,7 @@ class Run:
         if not path.exists():
             return None
         record = self.manifest.job(basis)
-        if record is not None and record.status == INCOMPLETE:
+        if record is not None and record.status in (INCOMPLETE, SUBMITTING):
             return None
         payload = json.loads(path.read_text(encoding="utf-8"))
         stored = {part for part in str(payload.get("job_id") or "").split(",") if part}

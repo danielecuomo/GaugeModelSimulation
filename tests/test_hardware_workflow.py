@@ -245,6 +245,7 @@ def test_jobs_status_and_fetch_by_id_for_remote_runs(tmp_path, capsys) -> None:
     )
     run = load_run(report["run_dir"])
     run.manifest = replace(run.manifest, local_backend=False)  # as if sent to ibm_fez
+    run.save()
     handles = {
         basis: ExecutionJob(
             provider="ibm",
