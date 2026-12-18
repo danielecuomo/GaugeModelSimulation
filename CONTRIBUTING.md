@@ -64,7 +64,7 @@ within the supported version ranges.
 ## Notebooks
 
 Stored notebooks in `notebooks/tutorials/` and
-`notebooks/paper_2_adisa_2026_quenched/` are kept **with their
+`notebooks/paper_2_quenched_classes/` are kept **with their
 outputs** so they can be read on GitHub without executing them. After editing a notebook, re-execute it cleanly from top
 to bottom in a fresh kernel:
 
@@ -85,17 +85,20 @@ Static checks in `tests/test_notebooks.py` enforce:
 
 - **Thermal ITE (`gauge_simulation.thermal_ite`):** keep `build_hamiltonian`,
   `GaugeModel` and `plot_simulation_results` working, so the notebooks in
-  `notebooks/paper_1_cuomo_2026_ite/` stay reproducible.
-- **Adisa & Cuomo (2026) API:** preserve the public helpers used by
-  `gauge_simulation.quenched_classes.analysis` and the `gauge-ite run --save`
+  `notebooks/paper_1_thermal_ite/` stay reproducible.
+- **Quenched classes (`gauge_simulation.quenched_classes`):** preserve the public
+  helpers used by `quenched_classes.analysis` and the `gauge-ite run --save`
   folder layout documented in [docs/data_dictionary.md](docs/data_dictionary.md).
 - **Optional providers:** keep `qiskit-ibm-runtime` and `qiskit-ionq` loaded
   lazily so importing `gauge_simulation` does not import them.
+- **Layout:** shared code sits at the top of `gauge_simulation` and never imports
+  `thermal_ite` or `quenched_classes`; code that only one method needs goes in its
+  subpackage.
 - **Architecture:** pure numerical modules (`thermodynamics.py`,
-  `operational.py`, `measurements.py`, `simulation.py`, `estimators.py`) stay
+  `measurements.py`, `simulation.py`, `quenched_classes/operational.py`) stay
   functional; use classes where state, lifecycle, or provider polymorphism
   clarify the code. See the architecture table in
-  [docs/ancilla_resolved.md](docs/ancilla_resolved.md#package-architecture).
+  [docs/guide.md](docs/guide.md#package-architecture).
 
 ## Pull requests
 

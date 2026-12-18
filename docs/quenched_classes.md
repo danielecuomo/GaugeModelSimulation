@@ -1,4 +1,13 @@
-# Paper-to-code map
+# Quenched classes
+
+`gauge_simulation.quenched_classes` holds what only Adisa & Cuomo (2026,
+[arXiv:2610.38707](https://arxiv.org/abs/2610.38707)) needs: operator certification
+(`operational.py`), the quenched free-energy study (`studies.py`), the paper's tables
+(`analysis.py`) and figures (`plotting.py`), and `reproduce_paper_results` (`reproduce.py`).
+Its notebooks are in
+[`notebooks/paper_2_quenched_classes/`](../notebooks/paper_2_quenched_classes/README.md).
+
+## Paper-to-code map
 
 | Paper result | Calculation | Primary table or figure |
 |---|---|---|
@@ -13,9 +22,9 @@
 | Energy reconstruction | `gauge_simulation.thermodynamics.reconstruction_table` | `energy_reconstruction` |
 
 Run `gauge-ite paper --output artifacts/paper` (default config:
-[`notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json`](../notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json))
+[`notebooks/paper_2_quenched_classes/configs/paper_2x3.json`](../notebooks/paper_2_quenched_classes/configs/paper_2x3.json))
 to rebuild all 17 CSV tables and 6 principal figures (PNG + PDF) with the fixed
 default seed, or open
-[`notebooks/paper_2_adisa_2026_quenched/paper_reproduction.ipynb`](../notebooks/paper_2_adisa_2026_quenched/paper_reproduction.ipynb).
+[`notebooks/paper_2_quenched_classes/paper_reproduction.ipynb`](../notebooks/paper_2_quenched_classes/paper_reproduction.ipynb).
 The manuscript source and its LaTeX build products are intentionally not part
 of this source-code repository.

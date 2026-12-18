@@ -1,9 +1,9 @@
-# Adisa & Cuomo (2026) — reproduction and notebooks
+# Adisa & Cuomo (2026) — quenched classes: reproduction and notebooks
 
 These notebooks and the fixed configuration accompany *Quenched Thermodynamics
 from Ancilla-Assisted Imaginary-Time Evolution* (Adisa & Cuomo,
 [arXiv:2610.38707](https://arxiv.org/abs/2610.38707)) and use
-`gauge_simulation`. All three notebooks
+`gauge_simulation` and its `quenched_classes` subpackage. All three notebooks
 are stored **with their outputs**, each executed top to bottom in one fresh
 kernel so they can be read directly on GitHub without running anything.
 
@@ -19,7 +19,7 @@ the fixed paper settings):
 ```bash
 gauge-ite paper --output artifacts/paper
 # or with the explicit config file:
-gauge-ite paper --config notebooks/paper_2_adisa_2026_quenched/configs/paper_2x3.json --output artifacts/paper
+gauge-ite paper --config notebooks/paper_2_quenched_classes/configs/paper_2x3.json --output artifacts/paper
 ```
 
 Outputs are written under `artifacts/paper/` (gitignored):
@@ -32,7 +32,7 @@ uses a 2×2 open lattice for exact operator certification and a 2×3 open lattic
 for gauge-class probabilities and class-conditioned energies. The seed controls
 finite-shot simulator samples only; exact tables do not depend on the seed.
 
-See [`docs/paper_code_map.md`](../../docs/paper_code_map.md) for the direct
+See [`docs/quenched_classes.md`](../../docs/quenched_classes.md) for the direct
 link between each paper result and the function that calculates it.
 
 ## Notebooks
@@ -56,5 +56,5 @@ link between each paper result and the function that calculates it.
 To re-execute these notebooks in place:
 
 ```bash
-python tools/execute_notebooks.py notebooks/paper_2_adisa_2026_quenched
+python tools/execute_notebooks.py notebooks/paper_2_quenched_classes
 ```

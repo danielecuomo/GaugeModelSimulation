@@ -31,7 +31,7 @@ from gauge_simulation.quenched_classes.plotting import (
 from gauge_simulation.quenched_classes import reproduce_paper_results
 
 ROOT = Path(__file__).resolve().parents[1]
-PAPER_CONFIG = ROOT / "notebooks" / "paper_2_adisa_2026_quenched" / "configs" / "paper_2x3.json"
+PAPER_CONFIG = ROOT / "notebooks" / "paper_2_quenched_classes" / "configs" / "paper_2x3.json"
 
 EXPECTED_TABLE_SHAPES = {
     "circuit_branch_probabilities.csv": (40960, 8),

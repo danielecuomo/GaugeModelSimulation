@@ -1,11 +1,14 @@
-# Ancilla-resolved TFIM extension
+# Guide to `gauge_simulation`
 
-`gauge_simulation` is the integrated Qiskit extension for ancilla-resolved imaginary-time simulation
-of transverse-field Ising models. It builds the circuits, retains every
-ancilla outcome, converts the measured records into gauge-flux classes, and
-computes class-conditioned thermodynamic quantities.
+`gauge_simulation` runs ancilla-assisted imaginary-time evolution of gauge-structured spin
+models. Its shared code builds transverse-field Ising (TFIM) circuits, retains every ancilla
+outcome, converts the measured records into gauge-flux classes, and computes
+class-conditioned thermodynamic quantities. Two subpackages hold what only one method needs:
+[`thermal_ite`](thermal_ite.md), the TFIM and XY thermal curves of Cuomo & van Leeuwen
+(2026), and [`quenched_classes`](quenched_classes.md), the operator certification, quenched
+free-energy study, tables and figures of Adisa & Cuomo (2026).
 
-The package supports:
+The shared code supports:
 
 - exact-Kraus and linear elementary-angle mappings;
 - one or more imaginary-time steps;
@@ -200,44 +203,12 @@ method on `HoneycombEmbedding`, `CircuitBundle`, `GaugeITEExperiment`, `Run`,
 and `ExperimentResult`; see [Method style](hardware.md#method-style) for the
 mapping.
 
-## Comparing the two APIs
+## Thermal ITE (TFIM and XY)
 
-The TFIM/XY API of Cuomo & van Leeuwen (2026) (`gauge_simulation.thermal_ite.models`,
-`gauge_simulation.thermal_ite.plotting`) also covers the **XY**
-model, which `ancilla_resolved` does not implement. On the uniform clean TFIM,
-both APIs give the same exact ground energy (checked by
-`tests/test_integration.py`):
-
-```python
-from gauge_simulation.thermal_ite import models
-from gauge_simulation import ITEProtocol, TFIMSpec, clean_ground_energy
-from gauge_simulation.circuits import build_tfim_circuit
-
-# TFIM/XY API (Cuomo & van Leeuwen, 2026)
-model = models.build_hamiltonian("tfim", [1, 2], trotter_steps=1)
-print(f"TFIM/XY exact ground energy: {model.exact_ground_state():.8f}")
-
-# Ancilla-resolved API (explicit specification and protocol)
-spec = TFIMSpec.rectangular(rows=1, cols=2)
-protocol = ITEProtocol(
-    beta=0.75,
-    steps=1,
-    angle_mapping="linear",        # angle convention of the TFIM/XY API
-    architecture="coherent_reuse", # ancilla schedule of the TFIM/XY API
-    input_mode="purification",     # input preparation of the TFIM/XY API
-)
-bundle = build_tfim_circuit(spec, protocol)
-print(f"Extension exact ground energy: {clean_ground_energy(spec):.8f}")
-print(f"Extension circuit qubits: {bundle.circuit.num_qubits}")
-print(f"Interpretation: {bundle.interpretation}")
-```
-
-```text
-TFIM/XY exact ground energy: -1.75620368
-Extension exact ground energy: -1.75620368
-Extension circuit qubits: 7
-Interpretation: one-step sign-configured product formula
-```
+`gauge_simulation.thermal_ite` keeps the one-call API of Cuomo & van Leeuwen (2026),
+including the **XY** model, on top of the shared circuits and exact solvers; see
+[thermal_ite.md](thermal_ite.md), which also builds the same TFIM circuit with the shared
+API.
 
 ## Notebooks
 
@@ -255,13 +226,16 @@ Tutorials `01–08` in [`notebooks/tutorials/`](../notebooks/tutorials/README.md
 then build up the workflow step by step,
 from the one-step instrument to a rehearsal of the hardware pilot.
 
-`notebooks/paper_2_adisa_2026_quenched/` contains the executed quickstart, 47-cell teaching
+`notebooks/paper_1_thermal_ite/` holds the notebooks of Cuomo & van Leeuwen (2026); see
+[thermal_ite.md](thermal_ite.md).
+
+`notebooks/paper_2_quenched_classes/` contains the executed quickstart, 47-cell teaching
 walkthrough, reproduction notebook, and `configs/paper_2x3.json` for Adisa &
 Cuomo (2026, arXiv:2610.38707), matching `gauge-ite paper`. Additional
 reference pages live in `docs/`:
 [concepts](concepts.md), [circuit architectures](circuit_architectures.md),
 [gauge classes](gauge_classes.md), [data dictionary](data_dictionary.md), and
-[paper-to-code map](paper_code_map.md).
+[paper-to-code map](quenched_classes.md).
 
 ## Package architecture
 
@@ -275,12 +249,16 @@ clarify the workflow:
 | Circuits | `circuits/` (`primitive.py`, `tfim.py`), `heavy_hex/` (`target.py`, `embedding.py`, `circuit.py`, `layout.py`) | Generic TFIM circuits and SWAP-free IBM heavy-hex embeddings (`HoneycombEmbedding`, `CircuitBundle`) |
 | Execution | `executors/` (`base.py`, `aer.py`, `ibm/`, `ionq.py`, `quantinuum.py`, `factory.py`), `backends/` | Polymorphic `BackendExecutor` interface with offline dry runs, submission locks and local device-like emulation |
 | Run lifecycle | `runs/` (`manifest.py`, `lifecycle.py`, `analysis.py`, `batch.py`) | Provider-agnostic reproducible run directories (`Run`, `RunManifest`) and experiment-file runner |
-| Physics & mitigation | `branches.py`, `measurements.py`, `planted.py`, `mitigation/` (`models.py`, `correlations.py`, `mitigator.py`), `thermodynamics.py`, `operational.py` | Count decoding, correlator/flux/energy estimators, exact planted reference, readout mitigation and ED thermodynamics |
-| Facades, paper & UI | `experiments.py`, `workflows.py`, `paper.py`, `plotting.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, Adisa & Cuomo (2026) table/figure reproduction (`reproduce_paper_results`, `gauge-ite paper`), Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
+| Physics & mitigation | `branches.py`, `measurements.py`, `planted.py`, `mitigation/` (`models.py`, `correlations.py`, `mitigator.py`), `thermodynamics.py` | Count decoding, correlator/flux/energy estimators, exact planted reference, readout mitigation and ED thermodynamics |
+| Facades & UI | `experiments.py`, `workflows.py`, `display.py`, `cli.py` | `GaugeITEExperiment` (generic or `from_bundle`), `ExperimentResult`, Jupyter `_repr_html_()` cards and `gauge-ite` CLI (`--format text` or `json`) |
+| Thermal ITE | `thermal_ite/` (`models.py`, `hamiltonian.py`, `xy.py`, `plotting.py`) | `build_hamiltonian`, `GaugeModel`: TFIM and XY thermal curves of Cuomo & van Leeuwen (2026) |
+| Quenched classes | `quenched_classes/` (`analysis.py`, `operational.py`, `studies.py`, `reproduce.py`, `plotting.py`) | Operator certification, `QuenchedFreeEnergyStudy`, and every table and figure of Adisa & Cuomo (2026) (`reproduce_paper_results`, `gauge-ite paper`) |
 
 All subpackages (`circuits/`, `heavy_hex/`, `executors/ibm/`, `mitigation/`,
-`runs/`) re-export their public symbols from `__init__.py`, and optional
-provider SDKs (`qiskit-ibm-runtime`, `qiskit-ionq`) are loaded lazily.
+`runs/`, `thermal_ite/`, `quenched_classes/`) re-export their public symbols from
+`__init__.py`, and optional provider SDKs (`qiskit-ibm-runtime`, `qiskit-ionq`) are loaded
+lazily. The shared code never imports `thermal_ite` or `quenched_classes`; the CLI loads
+`quenched_classes` only for `gauge-ite paper`.
 
 ### Class diagrams
 

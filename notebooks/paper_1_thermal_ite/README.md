@@ -1,4 +1,4 @@
-# Cuomo & van Leeuwen (2026) — TFIM/XY notebooks
+# Cuomo & van Leeuwen (2026) — thermal ITE for the TFIM and XY models
 
 These seven notebooks accompany:
 
@@ -6,8 +6,8 @@ These seven notebooks accompany:
 > gauge-invariant models"*, *Physica Scripta* **101**, 135106 (2026).
 > DOI: [10.1088/1402-4896/ae4dce](https://doi.org/10.1088/1402-4896/ae4dce).
 
-They use the object-oriented TFIM/XY API (`gauge_simulation.thermal_ite.models`,
-`gauge_simulation.thermal_ite.plotting`).
+They use `gauge_simulation.thermal_ite` (`models.build_hamiltonian`, `GaugeModel`,
+`plotting.plot_simulation_results`); see [docs/thermal_ite.md](../../docs/thermal_ite.md).
 
 ## Notebooks
 
@@ -23,7 +23,7 @@ They use the object-oriented TFIM/XY API (`gauge_simulation.thermal_ite.models`,
   [`XYmodelExtended.ipynb`](XYmodelExtended.ipynb) — model-specific
   derivations.
 
-For the ancilla-resolved extension, see
-[comparing the two APIs](../../docs/ancilla_resolved.md#comparing-the-two-apis),
+For the shared code, see [the guide](../../docs/guide.md),
+[comparing with the shared API](../../docs/thermal_ite.md#comparing-with-the-shared-api),
 [`../tutorials/`](../tutorials/README.md), and
-[`../paper_2_adisa_2026_quenched/`](../paper_2_adisa_2026_quenched/README.md).
+[`../paper_2_quenched_classes/`](../paper_2_quenched_classes/README.md).

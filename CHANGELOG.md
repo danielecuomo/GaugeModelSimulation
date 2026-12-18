@@ -7,8 +7,20 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 
 ### Breaking changes
 
+- The package layout changed:
+  - the shared code moved up from `gauge_simulation.ancilla_resolved` to `gauge_simulation`
+    (for example `from gauge_simulation import TFIMSpec`);
+  - the TFIM/XY API of Cuomo & van Leeuwen (2026) moved to `gauge_simulation.thermal_ite`
+    (`from gauge_simulation.thermal_ite import models, plotting`); `gauge_simulation.core` is
+    gone, and `GaugeModel.circuit(beta)` replaces `GaugeModel.qc` and `GaugeModel.params`;
+  - the reproduction of Adisa & Cuomo (2026) moved to `gauge_simulation.quenched_classes`
+    (`reproduce_paper_results`, `run_paper_analysis`, `save_result_tables`,
+    `QuenchedFreeEnergyStudy`, `operational_class_energy_sweep`), and
+    `ancilla_resolved.paper` is now `quenched_classes.analysis`;
+  - `ancilla_resolved.estimators` (`effective_sample_size`, `reweight_class_observables`) was
+    removed; nothing used it.
 - The notebooks of Cuomo & van Leeuwen (2026) moved to
-  [`notebooks/paper_1_cuomo_2026_ite/`](notebooks/paper_1_cuomo_2026_ite/README.md), and
+  [`notebooks/paper_1_thermal_ite/`](notebooks/paper_1_thermal_ite/README.md), and
   `examples/` and `notebooks/ancilla_resolved/` were replaced by
   [`notebooks/tutorials/00_basic_tutorial.ipynb`](notebooks/tutorials/00_basic_tutorial.ipynb).
 - Four thin wrappers were removed; call what they wrapped: `run_ibm_sampler` →
@@ -32,8 +44,9 @@ Notable changes to `gauge_simulation`, newest first, in the format of
   `--dry-run`, `--format`, and `--provider-option`.
 - General lattices (`GraphLattice`) and the closed-form planted reference model
   (`PlantedExecutor`).
-- Reproduction of Adisa & Cuomo (2026): `gauge-ite paper`, three notebooks, and five
-  reference docs.
+- Reproduction of Adisa & Cuomo (2026): `gauge-ite paper`, three notebooks
+  ([`notebooks/paper_2_quenched_classes/`](notebooks/paper_2_quenched_classes/README.md)),
+  and five reference docs.
 - Executed tutorials (`notebooks/tutorials/00–08`), a [docs index](docs/README.md),
   [CONTRIBUTING.md](CONTRIBUTING.md), [tools/](tools/README.md), and CI on Python 3.11–3.14.
 
