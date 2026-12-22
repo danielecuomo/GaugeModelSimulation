@@ -819,6 +819,12 @@ def _without_error(metadata: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in metadata.items() if key != "error"}
 
 
+def _is_collected(run: Run, record: JobRecord) -> bool:
+    """Whether the basis is ``DONE`` with counts of its own job ids stored."""
+
+    return record.status == DONE and run.has_counts(record.basis)
+
+
 def _pending_records(
     run: Run, jobs: Mapping[str, ExecutionJob], refetch: bool
 ) -> list[JobRecord]:
@@ -832,7 +838,7 @@ def _pending_records(
         record
         for record in run.manifest.jobs
         if record.status not in (INCOMPLETE, SUBMITTING)
-        and (refetch or record.status != DONE or not run.has_counts(record.basis))
+        and (refetch or not _is_collected(run, record))
     ]
     missing_local = [record.basis for record in pending if record.basis not in jobs]
     if run.manifest.local_backend and missing_local:
@@ -950,6 +956,8 @@ def fetch_results(
     Supplied ``jobs`` handles whose job ids do not match the current manifest are
     ignored so a stale handle cannot overwrite a replacement's status or counts;
     the manifest is also re-checked under the run-directory lock before saving.
+    If another session has changed a record since it was read, that change is kept
+    and only counts that are still missing are saved.
     Returns the executions fetched by this call.
     """
 
@@ -961,51 +969,45 @@ def fetch_results(
     if not pending:
         return {}
     bundle = bundle or rebuild_bundle(run)
-    outcomes: dict[
-        str, tuple[tuple[str, ...], str, CircuitExecution | None, Any, dict[str, Any]]
-    ] = {}
+    outcomes: list[tuple[JobRecord, JobRecord, CircuitExecution | None, Any]] = []
     for record in pending:
         if record.basis in jobs and not _handle_matches_record(jobs[record.basis], record):
             continue
-        record_copy = replace(record, metadata=dict(record.metadata))
+        answer = replace(record, metadata=_without_error(record.metadata))
         try:
             if record.basis in jobs:
-                status, execution, usage = _in_memory_result(run, record_copy, jobs[record.basis])
+                status, execution, usage = _in_memory_result(run, answer, jobs[record.basis])
             else:
                 executor = _retriever(run, executor)
-                status, execution, usage = _retrieved_result(run, record_copy, executor, bundle)
+                status, execution, usage = _retrieved_result(run, answer, executor, bundle)
         except Exception as exc:  # noqa: BLE001 - keep other bases fetchable
-            outcomes[record.basis] = (
-                record.job_ids,
-                RETRIEVE_FAILED,
-                None,
-                None,
-                _with_error(record_copy.metadata, exc),
-            )
-            continue
-        outcomes[record.basis] = (record.job_ids, status, execution, usage, record_copy.metadata)
+            status, execution, usage = RETRIEVE_FAILED, None, None
+            answer = replace(answer, metadata=_with_error(answer.metadata, exc))
+        outcomes.append((record, replace(answer, status=status), execution, usage))
     fetched: dict[str, CircuitExecution] = {}
     if not outcomes:
         return fetched
     with lock_run_dir(run.path):
         run.reload()
         updated = {record.basis: record for record in run.manifest.jobs}
-        for basis, (expected_ids, status, execution, usage, metadata) in outcomes.items():
+        for asked, answer, execution, usage in outcomes:
+            basis = asked.basis
             current = updated.get(basis)
-            if current is None or current.job_ids != expected_ids:
+            if current is None or current.job_ids != asked.job_ids:
                 continue
-            merged = {**current.metadata, **metadata}
-            if "error" not in metadata:
-                merged = _without_error(merged)
+            if execution is not None:
+                fetched[basis] = execution
+            if current != asked and (execution is None or _is_collected(run, current)):
+                continue  # another session saved a newer record; only missing counts are added
             if execution is None:
-                updated[basis] = replace(current, status=status, metadata=merged)
+                updated[basis] = answer
                 continue
+            merged = {**current.metadata, **answer.metadata}
             if len(current.job_ids) > 1:
                 merged["job_statuses"] = [DONE] * len(current.job_ids)
             updated[basis] = _stored_record(
                 run, replace(current, metadata=merged), execution, usage
             )
-            fetched[basis] = execution
         run.manifest = replace(
             run.manifest, jobs=tuple(updated[record.basis] for record in run.manifest.jobs)
         )
@@ -1051,7 +1053,8 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
     session).  For multi-job (IonQ) bases, each accepted job is queried
     individually and stored in ``metadata["job_statuses"]``.  Query errors, and
     an executor whose ``provider`` is not the run's, keep the old status and
-    store the message in ``metadata["error"]``.  Returns ``{basis: status}``.
+    store the message in ``metadata["error"]``.  If another session has changed a
+    record since it was read, that change is kept.  Returns ``{basis: status}``.
     """
 
     run = _as_run(run)
@@ -1059,7 +1062,7 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
         run.reload()
         snapshot = list(run.manifest.jobs)
         is_local = run.manifest.local_backend
-    changes: dict[str, tuple[tuple[str, ...], str, dict[str, Any]]] = {}
+    changes: list[tuple[JobRecord, JobRecord]] = []
     for record in snapshot:
         if record.status in (DONE, SUBMITTING) or is_local:
             continue
@@ -1073,22 +1076,16 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
                 raw_jobs = [executor.retrieve_job(job_id) for job_id in record.job_ids]
                 status = combine_job_statuses([job_status_name(job) for job in raw_jobs])
                 metadata = _without_error(record.metadata)
-            changes[record.basis] = (record.job_ids, status, metadata)
         except Exception as exc:  # noqa: BLE001 - report, keep the other bases
-            changes[record.basis] = (
-                record.job_ids,
-                record.status,
-                _with_error(record.metadata, exc),
-            )
+            status, metadata = record.status, _with_error(record.metadata, exc)
+        changes.append((record, replace(record, status=status, metadata=metadata)))
     if changes:
         with lock_run_dir(run.path):
             run.reload()
             updated = {record.basis: record for record in run.manifest.jobs}
-            for basis, (expected_ids, status, metadata) in changes.items():
-                current = updated.get(basis)
-                if current is None or current.job_ids != expected_ids:
-                    continue
-                updated[basis] = replace(current, status=status, metadata=metadata)
+            for asked, answer in changes:
+                if updated.get(asked.basis) == asked:  # else another session saved a newer record
+                    updated[asked.basis] = answer
             run.manifest = replace(
                 run.manifest, jobs=tuple(updated[record.basis] for record in run.manifest.jobs)
             )

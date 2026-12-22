@@ -537,6 +537,11 @@ counts replace it. Passing a stale in-memory handle to `fetch_results(jobs=...)`
 whose job ids disagree with the current manifest is ignored, leaving both the
 current status and stored counts untouched.
 
+`refresh_status` and `fetch_results` wait for the provider without holding the lock, so
+an answer can arrive after another session has updated the same record. The updated
+record is then kept, so a late `RUNNING` never replaces a saved `DONE`; a late answer can
+only add counts that are still missing. The next refresh picks up anything else it had.
+
 `rebuild_bundle(load_run(dir))` rebuilds the circuit bundle from `model`,
 `protocol` and `bundle`. Rebuilders are registered per bundle kind in
 `runs.BUNDLE_REBUILDERS`: `generic` and `heavy_hex`.
