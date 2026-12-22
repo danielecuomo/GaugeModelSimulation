@@ -101,7 +101,7 @@ Most workflow steps of the shared code accept both module functions and compact
 [method-style](docs/hardware.md#method-style) calls (e.g. `Run.create`,
 `HoneycombEmbedding.from_backend`, `result.direct_energy()`).
 
-The [class diagrams](docs/guide.md#class-diagrams) show how the classes of the shared code fit together.
+For a side-by-side TFIM example see [comparing with the shared API](docs/thermal_ite.md#comparing-with-the-shared-api), and see the [class diagrams](docs/guide.md#class-diagrams) for how the classes of the shared code fit together.
 
 ## Repository layout
 

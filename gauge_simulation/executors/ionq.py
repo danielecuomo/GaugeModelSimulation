@@ -30,15 +30,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
+import uuid
 import warnings
 
 import numpy as np
 from qiskit import QuantumCircuit, transpile
 from scipy.sparse import SparseEfficiencyWarning
 
-from ..circuits import CircuitBundle, add_final_measurements
+from ..circuits import CircuitBundle, add_final_measurements, build_tfim_circuit
 from ..execution import CircuitExecution
 from .base import (
     BASIS_SEED_STREAMS,
@@ -49,7 +50,9 @@ from .base import (
     backend_name,
     canonical_counts,
     check_basis,
+    combine_job_statuses,
     is_dynamic_circuit,
+    job_status_name,
     raw_job_id,
     register_marginals,
     two_qubit_gate_count,
@@ -325,6 +328,95 @@ def execution_from_ionq_results(
     )
 
 
+class _KeptIonQJob:
+    """Lazy reference to a previously accepted IonQ job preserved during a partial resume."""
+
+    def __init__(self, identifier: str, retrieve: Callable[[str], Any]) -> None:
+        self._identifier = identifier
+        self._retrieve = retrieve
+
+    def job_id(self) -> str:
+        return self._identifier
+
+    def status(self) -> Any:
+        if not self._identifier:
+            return "UNKNOWN"
+        return self._retrieve(self._identifier).status()
+
+    def result(self) -> Any:
+        if not self._identifier:
+            raise RuntimeError("IonQ job group has no recorded job id.")
+        return self._retrieve(self._identifier).result()
+
+
+def _variants_from_metadata(
+    bundle: CircuitBundle, metadata: Mapping[str, Any]
+) -> tuple[
+    list[tuple[CircuitBundle, int]],
+    tuple[tuple[int, ...], ...],
+    tuple[int, ...],
+    tuple[tuple[int, ...] | None, ...],
+]:
+    """Rebuild instance bundles, groups and shots from a saved ``JobRecord.metadata``."""
+
+    required = ("job_groups", "instance_shots", "instance_basis_bits")
+    if not all(key in metadata for key in required):
+        raise ValueError(
+            "Cannot resume IonQ basis: JobRecord.metadata must contain job_groups, "
+            "instance_shots, and instance_basis_bits."
+        )
+    groups = tuple(tuple(int(index) for index in group) for group in metadata["job_groups"])
+    instance_shots = tuple(int(value) for value in metadata["instance_shots"])
+    raw_bits = metadata["instance_basis_bits"]
+    if len(raw_bits) != len(instance_shots):
+        raise ValueError("instance_basis_bits and instance_shots lengths do not match.")
+    if not groups or any(not group for group in groups):
+        raise ValueError("job_groups must be a non-empty sequence of non-empty index lists.")
+    if any(index < 0 or index >= len(instance_shots) for group in groups for index in group):
+        raise ValueError("job_groups contains an out-of-range instance index.")
+    bits: tuple[tuple[int, ...] | None, ...] = tuple(
+        None if value is None else tuple(int(bit) for bit in str(value)) for value in raw_bits
+    )
+    variants: list[tuple[CircuitBundle, int]] = []
+    for row, shots in zip(bits, instance_shots):
+        if row is None:
+            variants.append((bundle, shots))
+        else:
+            protocol = replace(bundle.protocol, input_mode="basis", basis_bits=row)
+            variants.append((build_tfim_circuit(bundle.spec, protocol), shots))
+    return variants, groups, instance_shots, bits
+
+
+def _resolve_resume_state(
+    n_groups: int, previous: Any, group_indices: Sequence[int] | None
+) -> tuple[list[str], list[str], list[int]]:
+    """Initial slot ids, per-slot statuses and indices to submit for a basis."""
+
+    if previous is None:
+        job_ids = [""] * n_groups
+        statuses = ["NOT_SUBMITTED"] * n_groups
+    else:
+        prev_ids = list(previous.job_ids)
+        job_ids = [prev_ids[i] if i < len(prev_ids) else "" for i in range(n_groups)]
+        prev_statuses = previous.metadata.get("job_statuses")
+        if (
+            isinstance(prev_statuses, Sequence)
+            and not isinstance(prev_statuses, str)
+            and len(prev_statuses) == n_groups
+        ):
+            statuses = [str(value).upper() for value in prev_statuses]
+        else:
+            statuses = ["SUBMITTED" if job_ids[i] else "NOT_SUBMITTED" for i in range(n_groups)]
+    if group_indices is None:
+        to_run = list(range(n_groups))
+    else:
+        to_run = list(dict.fromkeys(int(index) for index in group_indices))
+        bad = [index for index in to_run if index < 0 or index >= n_groups]
+        if bad:
+            raise ValueError(f"group_indices out of range for {n_groups} group(s): {bad}.")
+    return job_ids, statuses, to_run
+
+
 class IonQExecutor(BackendExecutor):
     """Run ancilla-resolved circuits on IonQ (simulator or QPU) through qiskit-ionq.
 
@@ -591,19 +683,30 @@ class IonQExecutor(BackendExecutor):
         base = int(sequence.generate_state(1)[0])
         return (base + int(job_index) * self.shots) % 2**32
 
-    def _run_options(self, job_index: int, basis: str | None = None) -> dict[str, Any]:
-        seed = self.job_seed(job_index, basis)
+    def _run_settings(self, n_groups: int, basis: str, label: str) -> dict[str, Any]:
+        """Settings the jobs of one basis run with; saved so a resumed group reuses them."""
+
+        return {
+            "backend": label,
+            "seed": self.seed,
+            "noise_model": self.effective_noise_model,
+            "error_mitigation": self.error_mitigation,
+            "job_seeds": [self.job_seed(index, basis) for index in range(n_groups)],
+        }
+
+    def _run_options(self, job_index: int, settings: Mapping[str, Any]) -> dict[str, Any]:
+        seed = settings["job_seeds"][job_index]
         if not self.remote:
             return {} if seed is None else {"seed_simulator": seed}
         options: dict[str, Any] = {}
         if self.is_simulator:
-            options["noise_model"] = self.effective_noise_model
+            options["noise_model"] = settings["noise_model"]
             if seed is not None:
                 options["sampler_seed"] = seed
-        elif self.error_mitigation is not None:
+        elif settings["error_mitigation"] is not None:
             from qiskit_ionq import ErrorMitigation
 
-            options["error_mitigation"] = ErrorMitigation[self.error_mitigation.upper()]
+            options["error_mitigation"] = ErrorMitigation[str(settings["error_mitigation"]).upper()]
         return options
 
     def submit(
@@ -612,13 +715,26 @@ class IonQExecutor(BackendExecutor):
         basis: str = "ancilla",
         *,
         on_job: Callable[[ExecutionJob], None] | None = None,
+        previous: Any = None,
+        group_indices: Sequence[int] | None = None,
     ) -> ExecutionJob:
         """Submit one basis: one provider job per group of input instances.
 
-        ``on_job`` is called after every accepted provider job while groups
-        remain, with an :class:`ExecutionJob` of the jobs accepted so far and
-        the full retrieval metadata, so a caller can save their ids before the
-        next job is submitted (:func:`..runs.submit_run` does).
+        ``on_job`` is called right before each provider job is sent, with
+        ``job_ids`` aligned to ``job_groups`` and ``metadata["job_statuses"]``
+        marking the in-flight slot ``"SUBMITTING"`` (keeping earlier accepted
+        ids), so an interrupted submission blocks accidental duplicates
+        (:func:`..runs.submit_run` uses this). It is called again as soon as
+        the provider returns the job id, with the slot ``"SUBMITTED"``, before
+        the job's status is queried.
+
+        Pass ``previous`` (a saved :class:`..runs.JobRecord`) and optional
+        ``group_indices`` to resume only those groups while preserving the
+        original ``job_groups``, ``instance_shots``, ``instance_basis_bits``,
+        kept provider job ids, and the saved ``metadata["run_settings"]``
+        (per-group seeds, noise model, error mitigation, backend): the retried
+        groups run with the original settings whatever this executor's
+        defaults, and a record without them is refused before anything is sent.
         """
 
         basis = check_basis(basis)
@@ -627,15 +743,27 @@ class IonQExecutor(BackendExecutor):
                 "IonQ submission is locked. Set submit=True in Python or add --submit on "
                 "the command line after reviewing the dry run (compile() or --dry-run)."
             )
-        variants = self.instances(bundle)
+        if previous is not None:
+            variants, saved_groups, instance_shots, bits = _variants_from_metadata(
+                bundle, previous.metadata
+            )
+            strategy = str(previous.metadata.get("input_strategy") or self.input_strategy(bundle))
+        else:
+            variants = self.instances(bundle)
+            saved_groups = None
+            instance_shots = tuple(shots for _, shots in variants)
+            bits = tuple(variant.protocol.basis_bits for variant, _ in variants)
+            strategy = self.input_strategy(bundle)
         measured = [add_final_measurements(variant, basis=basis) for variant, _ in variants]
         dynamic = any(is_dynamic_circuit(circuit) for circuit in measured)
         self._check_dynamic_support(dynamic)
         backend = self._resolve_backend()
         transpiled = self._transpile(measured, backend)
-        instance_shots = tuple(shots for _, shots in variants)
-        bits = tuple(variant.protocol.basis_bits for variant, _ in variants)
-        groups = job_groups_for(instance_shots, self.one_job_per_instance(dynamic))
+        groups = (
+            saved_groups
+            if saved_groups is not None
+            else job_groups_for(instance_shots, self.one_job_per_instance(dynamic))
+        )
         label = (
             backend_name(backend)
             if not isinstance(self.backend_selection, str)
@@ -648,32 +776,83 @@ class IonQExecutor(BackendExecutor):
             "instance_basis_bits": [
                 None if row is None else "".join(str(bit) for bit in row) for row in bits
             ],
-            "input_strategy": self.input_strategy(bundle),
+            "input_strategy": strategy,
             "dynamic": dynamic,
         }
-        raw_jobs = []
-        for job_index, group in enumerate(groups):
+        if previous is None:
+            settings = self._run_settings(len(groups), basis, label)
+        else:
+            settings = previous.metadata.get("run_settings")
+            if not isinstance(settings, Mapping) or len(settings.get("job_seeds", ())) != len(groups):
+                raise ValueError(
+                    f"Cannot resume IonQ basis {basis!r}: its record does not store the seed and "
+                    "noise settings its jobs ran with, so a retried group could differ from the "
+                    f"kept ones. Pass rerun=[{basis!r}] to submit the whole basis again."
+                )
+            if str(settings.get("backend")) != str(label):
+                raise ValueError(
+                    f"Cannot resume IonQ basis {basis!r}: its jobs ran on "
+                    f"{settings.get('backend')!r}, but this executor targets {label!r}."
+                )
+            settings = dict(settings)
+        job_metadata["run_settings"] = settings
+        job_ids, statuses, to_run = _resolve_resume_state(len(groups), previous, group_indices)
+        raw_by_index: dict[int, Any] = {}
+        for job_index in to_run:
+            group = groups[job_index]
             circuits = [transpiled[index] for index in group]
             run_input = circuits[0] if len(circuits) == 1 else circuits
-            raw_jobs.append(
-                backend.run(
-                    run_input,
-                    shots=instance_shots[group[0]],
-                    **self._run_options(job_index, basis),
-                )
-            )
-            if on_job is not None and len(raw_jobs) < len(groups):
+            job_ids[job_index] = ""
+            statuses[job_index] = "SUBMITTING"
+            if on_job is not None:
                 on_job(
                     ExecutionJob(
                         provider=self.provider,
                         backend=label,
-                        raw_jobs=raw_jobs,
+                        raw_job=None,
                         loader=_incomplete_submission,
-                        job_ids=tuple(raw_job_id(job) or "" for job in raw_jobs),
-                        metadata=job_metadata,
+                        job_ids=tuple(job_ids),
+                        metadata={**job_metadata, "job_statuses": list(statuses)},
                     )
                 )
-        identifiers = tuple(raw_job_id(job) or "" for job in raw_jobs)
+            raw = backend.run(
+                run_input,
+                shots=instance_shots[group[0]],
+                **self._run_options(job_index, settings),
+            )
+            raw_by_index[job_index] = raw
+            identifier = raw_job_id(raw) or (
+                "" if self.remote else f"ionq-local-{basis}-{job_index}-{uuid.uuid4().hex}"
+            )
+            job_ids[job_index] = identifier
+            if not identifier:
+                statuses[job_index] = "SUBMITTING"
+                continue
+            # Save the accepted id before asking for its status: an interrupted status
+            # lookup must leave a job that a later session can retrieve.
+            statuses[job_index] = "SUBMITTED"
+            if on_job is not None:
+                on_job(
+                    ExecutionJob(
+                        provider=self.provider,
+                        backend=label,
+                        raw_job=None,
+                        loader=_incomplete_submission,
+                        job_ids=tuple(job_ids),
+                        metadata={**job_metadata, "job_statuses": list(statuses)},
+                    )
+                )
+            try:
+                statuses[job_index] = job_status_name(raw)
+            except Exception:  # noqa: BLE001 - status may need the network
+                statuses[job_index] = "SUBMITTED"
+        identifiers = tuple(job_ids)
+        raw_jobs = [
+            raw_by_index[index]
+            if index in raw_by_index
+            else _KeptIonQJob(identifiers[index], self.retrieve_job)
+            for index in range(len(groups))
+        ]
 
         def load(raw) -> CircuitExecution:
             jobs = raw if isinstance(raw, tuple) else (raw,)
@@ -688,11 +867,11 @@ class IonQExecutor(BackendExecutor):
                 instance_basis_bits=bits,
                 backend_name=label,
                 job_ids=identifiers,
-                seed=self.seed,
+                seed=settings["seed"],
                 metadata={
-                    "input_strategy": self.input_strategy(bundle),
-                    "noise_model": self.effective_noise_model,
-                    "error_mitigation": self.error_mitigation,
+                    "input_strategy": strategy,
+                    "noise_model": settings["noise_model"],
+                    "error_mitigation": settings["error_mitigation"],
                 },
             )
 
@@ -702,7 +881,7 @@ class IonQExecutor(BackendExecutor):
             raw_jobs=raw_jobs,
             loader=load,
             job_ids=identifiers,
-            metadata=job_metadata,
+            metadata={**job_metadata, "job_statuses": list(statuses)},
         )
 
     def submit_for_run(
@@ -716,6 +895,21 @@ class IonQExecutor(BackendExecutor):
         """Submit one basis of a saved run (recompiled with the same seeded instances)."""
 
         return self.submit(bundle, basis, on_job=on_job)
+
+    def resume_for_run(
+        self,
+        bundle: CircuitBundle,
+        basis: str,
+        record: Any,
+        group_indices: Sequence[int],
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
+    ) -> ExecutionJob:
+        """Resume only ``group_indices`` of a saved multi-job basis, keeping other jobs."""
+
+        return self.submit(
+            bundle, basis, on_job=on_job, previous=record, group_indices=group_indices
+        )
 
     # -------------------------------------------------------------- retrieval
     def retrieve_job(self, job_id: str):
@@ -755,10 +949,30 @@ class IonQExecutor(BackendExecutor):
         record: Any,
         bundle: CircuitBundle,
     ) -> tuple[str, CircuitExecution | None, float | None]:
-        raw_jobs = [retriever.retrieve_job(job_id) for job_id in record.job_ids]
-        status = ExecutionJob(
-            provider="ionq", backend=run.manifest.backend, raw_jobs=raw_jobs, loader=lambda raw: raw
-        ).status()
+        raw_jobs: list[Any] = []
+        statuses: list[str] = []
+        errors: list[str] = []
+        for job_id in record.job_ids:
+            if not job_id:
+                raw_jobs.append(None)
+                statuses.append("UNKNOWN")
+                continue
+            try:
+                raw = retriever.retrieve_job(job_id)
+                raw_jobs.append(raw)
+                statuses.append(job_status_name(raw))
+            except Exception as exc:  # noqa: BLE001 - inspect remaining jobs in the group
+                raw_jobs.append(None)
+                statuses.append("UNKNOWN")
+                errors.append(f"{job_id}: {type(exc).__name__}: {exc}")
+        record.metadata["job_statuses"] = statuses
+        if errors:
+            record.metadata["error"] = "; ".join(errors)
+            if all(raw is None for raw in raw_jobs):
+                return "RETRIEVE_FAILED", None, None
+        else:
+            record.metadata.pop("error", None)
+        status = combine_job_statuses(statuses)
         if status != "DONE":
             return status, None, None
         metadata = record.metadata

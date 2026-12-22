@@ -369,17 +369,35 @@ def test_basis_inputs_record_means_and_gauge_invariant_law(mode, bits) -> None:
     assert np.all(np.abs(sampled - predictions["record_mean"]) < 5 / np.sqrt(20000))
 
 
-def test_planted_executor_is_reproducible_with_independent_basis_streams() -> None:
+def test_planted_executor_is_reproducible_with_independent_basis_streams(tmp_path) -> None:
+    from gauge_simulation.runs import create_run, fetch_results, record_jobs
+
     spec = TFIMSpec.rectangular(2, 2)
     bundle = build_tfim_circuit(spec, ITEProtocol(beta=0.8))
     first = PlantedExecutor(shots=500, seed=5)
     job = first.submit(bundle, "z")
-    assert job.status() == "DONE" and job.job_id == "planted-z-seed5"
-    assert job.result().counts == PlantedExecutor(shots=500, seed=5).run(bundle, "z").counts
+    second_job = PlantedExecutor(shots=500, seed=5).submit(bundle, "z")
+    assert job.status() == "DONE" and job.job_id is not None and job.job_id.startswith("planted-z-")
+    assert second_job.job_id != job.job_id
+    assert job.metadata["seed"] == 5 and job.result().metadata["seed"] == 5
+    assert job.result().counts == second_job.result().counts
     record_z = cycle_fluxes_from_counts(bundle, first.run(bundle, "z").counts, "z")
     record_x = cycle_fluxes_from_counts(bundle, first.run(bundle, "x").counts, "x")
     assert record_z["measured"].iloc[0] != record_x["measured"].iloc[0]
-    assert sum(PlantedExecutor(shots=50, seed=None).run(bundle, "ancilla").counts.values()) == 50
+
+    unseeded = PlantedExecutor(shots=200, seed=None)
+    unseeded_a = unseeded.submit(bundle, "z")
+    unseeded_b = unseeded.submit(bundle, "z")
+    assert unseeded_a.job_id != unseeded_b.job_id
+    assert unseeded_a.metadata["seed"] is None and unseeded_a.result().metadata["seed"] is None
+    assert sum(unseeded_a.result().counts.values()) == 200
+    run = create_run(bundle, unseeded, bases=("z",), root=tmp_path, run_id="unseeded")
+    record_jobs(run, {"z": unseeded_a})
+    fetch_results(run, jobs={"z": unseeded_a}, bundle=bundle)
+    record_jobs(run, {"z": unseeded_b})
+    fetched = fetch_results(run, jobs={"z": unseeded_b}, bundle=bundle)
+    assert fetched["z"].job_id == unseeded_b.job_id
+    assert run.load_counts("z") == unseeded_b.result().counts
 
 
 def test_term_correlators_from_counts_on_known_counts() -> None:
@@ -392,3 +410,38 @@ def test_term_correlators_from_counts_on_known_counts() -> None:
     # bond: s * z0 * z1 = (+1)(-1)(+1) = -1; field 0: s * x0 = (-1)(-1) = +1; field 1: +1.
     assert list(table["measured"]) == [-1.0, 1.0, 1.0]
     assert list(table["basis"]) == ["z", "x", "x"]
+
+
+@pytest.mark.parametrize("architecture", ["fresh_trajectory", "measure_reset_trajectory"])
+def test_multi_step_count_estimators_use_final_record_step(architecture: str) -> None:
+    def _key(bits: list[int]) -> str:
+        return "".join(str(bit) for bit in reversed(bits))
+
+    spec = TFIMSpec.rectangular(
+        1, 2, gamma=[0.7], eta=[0.3, -1.1], compiled_bond_signs=[-1]
+    )
+    bundle = build_tfim_circuit(spec, ITEProtocol(beta=0.8, steps=2, architecture=architecture))
+    # Two steps of 3 record bits (bond, field0, field1) followed by 2 system bits.
+    z_a = _key([0, 0, 0] + [1, 1, 0] + [1, 0])  # final s=(-1, -1, +1), z=(-1, +1) -> bond -1
+    z_b = _key([1, 1, 1] + [0, 0, 1] + [1, 0])  # final s=(+1, +1, -1), z=(-1, +1) -> bond +1
+    x_a = _key([1, 1, 1] + [0, 0, 1] + [0, 1])  # final s=(+1, +1, -1), x=(+1, -1) -> f=(+1, +1)
+    z_counts = {z_a: 3, z_b: 1}
+    x_counts = {x_a: 4}
+    energy, _ = direct_energy_from_counts(bundle, z_counts, x_counts)
+    conditioned = conditioned_energy_from_counts(bundle, z_counts, x_counts)
+    assert energy == pytest.approx(conditioned["direct_unconditioned_energy"])
+    correlators = term_correlators_from_counts(bundle, z_counts, x_counts)
+    # bond s*z0*z1: 3*(+1) + 1*(-1) = +0.5; fields: +1.0, +1.0 (step 0 alone would give -0.5, -1, -1).
+    assert list(correlators["measured"]) == pytest.approx([0.5, 1.0, 1.0])
+
+    square = TFIMSpec.rectangular(2, 2, compiled_bond_signs=[1, 1, 1, 1])
+    sq_bundle = build_tfim_circuit(
+        square, ITEProtocol(beta=0.6, steps=2, architecture=architecture)
+    )
+    # Step 0 has all +1 bonds (flux +1); step 1 flips one bond (flux -1).
+    sq_key = _key([0, 0, 0, 0, 0, 0, 0, 0] + [1, 0, 0, 0, 0, 1, 0, 1] + [0, 1, 1, 0])
+    fluxes = cycle_fluxes_from_counts(sq_bundle, {sq_key: 5}, "z")
+    assert list(fluxes["measured"]) == [-1.0]
+    sq_energy, _ = direct_energy_from_counts(sq_bundle, {sq_key: 5}, {sq_key: 5})
+    sq_conditioned = conditioned_energy_from_counts(sq_bundle, {sq_key: 5}, {sq_key: 5})
+    assert sq_energy == pytest.approx(sq_conditioned["direct_unconditioned_energy"])

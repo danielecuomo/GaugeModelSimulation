@@ -9,6 +9,7 @@ from typing import Any
 
 from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec
+from ._json import _safe_name
 from .analysis import analyse_run
 from .lifecycle import create_run, fetch_results, submit_run
 from .manifest import protocol_from_dict
@@ -16,6 +17,32 @@ from .manifest import protocol_from_dict
 
 def _beta_label(beta: float) -> str:
     return f"beta{beta:g}".replace(".", "p")
+
+
+def _patch_label(patch: Mapping[str, Any]) -> str:
+    if patch["type"] == "heavy_hex":
+        return f"hh{patch['spins']}"
+    return f"{patch['rows']}x{patch['cols']}"
+
+
+def _planned_run_ids(config: Mapping[str, Any], stamp: str, output_root: Path) -> list[str]:
+    entries = [(patch, beta) for patch in config["patches"] for beta in config["betas"]]
+    width = max(2, len(str(len(entries))))
+    run_ids = [
+        _safe_name(
+            f"{stamp}-{config['name']}-{index:0{width}d}-{_patch_label(patch)}-{_beta_label(beta)}"
+        )
+        for index, (patch, beta) in enumerate(entries, start=1)
+    ]
+    seen: set[Path] = set()
+    for run_id in run_ids:
+        target = output_root / run_id
+        if target in seen:
+            raise FileExistsError(f"Duplicate run directory {target} in experiment file.")
+        if target.exists():
+            raise FileExistsError(f"Run directory {target} already exists; choose another run_id.")
+        seen.add(target)
+    return run_ids
 
 
 def _experiment_executor(config: Mapping[str, Any], submit: bool) -> Any:
@@ -76,7 +103,7 @@ def _experiment_bundles(config: Mapping[str, Any], executor: Any):
                     patch["basis_bits"],
                     gate_order=config["gate_order"],
                 )
-                yield f"hh{patch['spins']}", beta, bundle, planted_predictions(spec, beta)
+                yield _patch_label(patch), beta, bundle, planted_predictions(spec, beta)
             continue
         spec = TFIMSpec.rectangular(
             patch["rows"],
@@ -96,7 +123,7 @@ def _experiment_bundles(config: Mapping[str, Any], executor: Any):
                     predictions = planted_predictions(spec, beta, protocol.angle_mapping)
                 except ValueError:
                     predictions = None
-            yield f"{patch['rows']}x{patch['cols']}", beta, bundle, predictions
+            yield _patch_label(patch), beta, bundle, predictions
 
 
 def run_preflight(compile_stats: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
@@ -165,15 +192,18 @@ def run_experiment_file(
     else:
         config = validate_experiment_file(experiment)
     stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_ids = _planned_run_ids(config, stamp, Path(output_root))
     executor = _experiment_executor(config, submit)
     rows: list[dict[str, Any]] = []
-    for label, beta, bundle, predictions in _experiment_bundles(config, executor):
+    for run_id, (label, beta, bundle, predictions) in zip(
+        run_ids, _experiment_bundles(config, executor), strict=True
+    ):
         run = create_run(
             bundle,
             executor,
             bases=config["bases"],
             root=output_root,
-            run_id=f"{stamp}-{config['name']}-{label}-{_beta_label(beta)}",
+            run_id=run_id,
             predictions=predictions,
             notes=config["description"] or config["notes"],
         )

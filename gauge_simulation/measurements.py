@@ -174,7 +174,17 @@ def _decoded_signs(
     counts: Mapping[str, int],
     with_system: bool,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+    """Return final-step record signs, optional system signs, and shot weights."""
+
     n_record = bundle.layout.num_record_bits
+    n_terms = bundle.spec.num_terms
+    expected_rows = (
+        1 if bundle.protocol.architecture == "coherent_reuse" else int(bundle.protocol.steps)
+    )
+    if n_record != expected_rows * n_terms:
+        raise ValueError(
+            f"Expected {expected_rows * n_terms} record bits, received {n_record}."
+        )
     n_system = bundle.spec.num_system_qubits
     total = n_record + (n_system if with_system else 0)
     keys = [key for key, value in counts.items() if int(value) > 0]
@@ -183,7 +193,7 @@ def _decoded_signs(
     bits = np.array([displayed_bits_little_endian(key, total) for key in keys], dtype=np.int8)
     weights = np.array([int(counts[key]) for key in keys], dtype=float)
     signs = 1 - 2 * bits
-    record = signs[:, :n_record]
+    record = signs[:, n_record - n_terms : n_record]
     system = signs[:, n_record:] if with_system else None
     return record, system, weights
 

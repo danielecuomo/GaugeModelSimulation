@@ -125,3 +125,22 @@ def test_ibm_local_sampler_seed_is_derived_per_basis() -> None:
     assert executor.sampler_options == {"simulator": {"seed_simulator": 7}}  # unchanged
     unseeded = IBMRuntimeExecutor(shots=10, backend="fake_fez")
     assert unseeded._sampler_options_for("z") is None
+
+
+def test_aer_executor_gives_every_submission_a_unique_job_id() -> None:
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.5))
+    executor = AerExecutor(shots=16, seed=None, method="statevector")
+    first = executor.submit(bundle, "z")
+    second = executor.submit(bundle, "z")
+    assert first.job_id and second.job_id and first.job_id != second.job_id
+
+    class _IdlessBackend(AerSimulator):
+        def run(self, circuits, **options):  # type: ignore[override]
+            job = super().run(circuits, **options)
+            job.job_id = lambda: None
+            return job
+
+    idless = AerExecutor(shots=16, seed=None, backend=_IdlessBackend(method="statevector"))
+    a = idless.submit(bundle, "z")
+    b = idless.submit(bundle, "z")
+    assert a.job_id and b.job_id and a.job_id != b.job_id

@@ -14,14 +14,22 @@ from qiskit import QuantumCircuit, qpy
 
 from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
-from ..executors.base import _FINAL_FAILURE_STATES, ExecutionJob, check_basis
+from ..executors.base import (
+    _FINAL_FAILURE_STATES,
+    _PROGRESS_ORDER,
+    ExecutionJob,
+    check_basis,
+    combine_job_statuses,
+    job_status_name,
+)
 from ..workflows import bundle_description, circuit_resources, environment_report, lattice_label
-from ._json import _clean, _safe_name, _utc_now, _write_json
+from ._json import _clean, _safe_name, _utc_now, _write_json, lock_run_dir
 from .manifest import (
     DONE,
     INCOMPLETE,
     MANIFEST_NAME,
     RETRIEVE_FAILED,
+    SUBMITTING,
     JobRecord,
     Run,
     RunManifest,
@@ -90,6 +98,9 @@ def _compile_plans(
 ) -> dict[str, Any]:
     """Given plans, plus ``executor.compile`` for the other bases when it exists."""
 
+    compile_for_run = _hook(executor, "compile_for_run")
+    if compile_for_run is not None:
+        return dict(compile_for_run(bundle, bases, plans))
     compiled: dict[str, Any] = dict(plans or {})
     compile_plan = getattr(executor, "compile", None)
     for basis in bases:
@@ -248,20 +259,13 @@ def _job_status(job: ExecutionJob) -> str:
         return "SUBMITTED"
 
 
-def record_jobs(
+def _record_jobs_unlocked(
     run: Run,
     jobs: Mapping[str, ExecutionJob],
     *,
     submitted_utc: str | None = None,
     status: str | None = None,
 ) -> Run:
-    """Store job ids, status, shots and re-fetch metadata of submitted jobs.
-
-    ``status`` overrides the status the jobs report (:func:`submit_run` records
-    ``"INCOMPLETE"`` while a basis is still being submitted).  When a basis
-    already had other jobs, their ids stay in ``metadata["replaced_job_ids"]``.
-    """
-
     records = {record.basis: record for record in run.manifest.jobs}
     stamp = submitted_utc or _utc_now()
     for basis, job in jobs.items():
@@ -274,7 +278,11 @@ def record_jobs(
         previous = records.get(basis)
         if previous is not None:
             replaced = list(previous.metadata.get("replaced_job_ids", ()))
-            replaced += [job_id for job_id in previous.job_ids if job_id not in job_ids]
+            replaced += [
+                job_id
+                for job_id in previous.job_ids
+                if job_id and job_id not in job_ids and job_id not in replaced
+            ]
             if replaced:
                 metadata["replaced_job_ids"] = replaced
         records[basis] = JobRecord(
@@ -293,33 +301,174 @@ def record_jobs(
     return run
 
 
-def _needs_submission(run: Run, basis: str, resubmit: set[str]) -> bool:
-    """Whether :func:`submit_run` submits ``basis``; refuses a part-submitted one."""
+def _restore_job_record_unlocked(run: Run, basis: str, previous: JobRecord | None) -> None:
+    records = {record.basis: record for record in run.manifest.jobs}
+    if previous is None:
+        records.pop(basis, None)
+    else:
+        records[basis] = previous
+    order = list(run.manifest.bases) + sorted(set(records) - set(run.manifest.bases))
+    run.manifest = replace(
+        run.manifest, jobs=tuple(records[name] for name in order if name in records)
+    )
+    run.save()
+
+
+def record_jobs(
+    run: Run,
+    jobs: Mapping[str, ExecutionJob],
+    *,
+    submitted_utc: str | None = None,
+    status: str | None = None,
+) -> Run:
+    """Store job ids, status, shots and re-fetch metadata of submitted jobs.
+
+    Acquires the run-directory lock and reloads ``manifest.json`` before writing.
+    ``status`` overrides the status the jobs report (:func:`submit_run` records
+    ``"SUBMITTING"`` before sending a job and ``"INCOMPLETE"`` while a multi-job
+    basis is still being submitted).  When a basis already had other jobs, their
+    ids stay in ``metadata["replaced_job_ids"]``.
+    """
+
+    with lock_run_dir(run.path):
+        run.reload()
+        return _record_jobs_unlocked(run, jobs, submitted_utc=submitted_utc, status=status)
+
+
+def _record_group_count(record: JobRecord) -> int:
+    groups = record.metadata.get("job_groups")
+    if isinstance(groups, list) and len(groups) > 1:
+        return len(groups)
+    return len(record.job_ids) if len(record.job_ids) > 1 else 1
+
+
+def _submission_plan(
+    run: Run, basis: str, resubmit: set[str], rerun: set[str] = frozenset()
+) -> tuple[bool, list[int] | None]:
+    """Return ``(submit, group_indices)`` for ``basis``; refuse uncertain outcomes.
+
+    ``group_indices`` is ``None`` for a full submission or a sorted list of
+    multi-job slots to resume while keeping already-live or completed jobs.
+    ``resubmit`` retries only uncertain, missing or failed jobs, so repeating
+    the same request is a no-op once they are live; ``rerun`` submits the whole
+    basis again.
+    """
 
     record = run.manifest.job(basis)
-    if record is None or basis in resubmit or run.manifest.local_backend:
-        return True
-    if record.status == INCOMPLETE:
-        raise ValueError(
-            f"Basis {basis!r} of run {run.run_id!r} was only partly submitted: the provider "
-            f"accepted job(s) {', '.join(record.job_ids)} before the submission stopped. "
-            "Submitting it again would pay for them twice. Cancel them with the provider "
-            f"if needed, then pass resubmit=[{basis!r}] to submit the whole basis again."
-        )
-    return record.status in _FINAL_FAILURE_STATES
+    if record is None or run.manifest.local_backend or basis in rerun:
+        return True, None
+    n_groups = _record_group_count(record)
+    if n_groups == 1:
+        if basis in resubmit:
+            accepted = bool(record.job_ids) and all(record.job_ids)
+            return not (accepted and record.status in _PROGRESS_ORDER), None
+        if record.status in (SUBMITTING, INCOMPLETE):
+            raise ValueError(
+                f"Basis {basis!r} of run {run.run_id!r} has an uncertain submission status "
+                f"({record.status}). The provider may already have accepted the job; check "
+                f"with the provider, then pass resubmit=[{basis!r}] to submit it again."
+            )
+        return record.status in _FINAL_FAILURE_STATES, None
+
+    ids = [record.job_ids[i] if i < len(record.job_ids) else "" for i in range(n_groups)]
+    stored = record.metadata.get("job_statuses")
+    if isinstance(stored, list) and len(stored) == n_groups:
+        statuses = [str(value).upper() for value in stored]
+    elif record.status == DONE and all(ids):
+        statuses = [DONE] * n_groups
+    else:
+        statuses = ["UNKNOWN"] * n_groups
+
+    confirmed_retry: list[int] = []
+    uncertain: list[int] = []
+    kept_ids: list[str] = []
+    for index, (job_id, state) in enumerate(zip(ids, statuses)):
+        if job_id and state in _PROGRESS_ORDER:
+            kept_ids.append(job_id)
+        elif (not job_id and state == "NOT_SUBMITTED") or (
+            job_id and state in _FINAL_FAILURE_STATES
+        ):
+            confirmed_retry.append(index)
+        else:
+            uncertain.append(index)
+
+    if basis not in resubmit:
+        if uncertain:
+            kept = f" (keeping accepted job(s) {', '.join(kept_ids)})" if kept_ids else ""
+            raise ValueError(
+                f"Basis {basis!r} of run {run.run_id!r} has job group(s) with uncertain status "
+                f"at index {uncertain}{kept}. Retrying automatically could duplicate a paid job. "
+                f"Run refresh_status or check the provider, then pass resubmit=[{basis!r}] to "
+                "submit only the missing, failed, or uncertain groups."
+            )
+        if confirmed_retry:
+            return True, confirmed_retry
+        return False, None
+
+    targets = sorted(set(confirmed_retry) | set(uncertain))
+    return (True, targets) if targets else (False, None)
 
 
-def _submit_basis(run: Run, executor: Any, bundle: CircuitBundle, basis: str) -> ExecutionJob:
-    """Submit one basis; jobs accepted while it is still incomplete are saved at once."""
+def _write_submitting_placeholder(run: Run, basis: str) -> None:
+    placeholder = ExecutionJob(
+        provider=run.manifest.provider,
+        backend=run.manifest.backend,
+        raw_job=None,
+        job_ids=(),
+        loader=lambda _raw: _raw,
+        metadata={"basis": basis, "shots": run.manifest.shots},
+    )
+    _record_jobs_unlocked(run, {basis: placeholder}, status=SUBMITTING)
+
+
+def _progress_status(job: ExecutionJob) -> str:
+    """Status of a submission snapshot, decided without asking the provider."""
+
+    ids = tuple(job.job_ids)
+    statuses = job.metadata.get("job_statuses")
+    normalized = (
+        [str(value).upper() for value in statuses]
+        if isinstance(statuses, list) and len(statuses) == len(ids)
+        else []
+    )
+    if (
+        not ids
+        or any(not job_id for job_id in ids)
+        or any(state in (SUBMITTING, "NOT_SUBMITTED") for state in normalized)
+    ):
+        return INCOMPLETE if len(ids) > 1 else SUBMITTING
+    return combine_job_statuses(normalized) if normalized else "SUBMITTED"
+
+
+def _final_submitted_status(run: Run, job: ExecutionJob) -> str:
+    statuses = job.metadata.get("job_statuses")
+    if isinstance(statuses, list) and len(statuses) == len(job.job_ids) and len(job.job_ids) > 1:
+        normalized = [str(value).upper() for value in statuses]
+        if any(not job_id for job_id in job.job_ids) or any(
+            state in (SUBMITTING, "NOT_SUBMITTED") for state in normalized
+        ):
+            return INCOMPLETE
+        return combine_job_statuses(normalized)
+    if not run.manifest.local_backend and (
+        not job.job_ids or any(not job_id for job_id in job.job_ids)
+    ):
+        return SUBMITTING
+    return _job_status(job)
+
+
+def _submit_basis(
+    run: Run,
+    executor: Any,
+    bundle: CircuitBundle,
+    basis: str,
+    save_progress: Callable[[ExecutionJob], None],
+) -> ExecutionJob:
+    """Submit one basis; progress snapshots are persisted via ``save_progress``."""
 
     plan = run.plans.get(basis)
     submit_for_run = getattr(executor, "submit_for_run", None)
     if callable(submit_for_run):
-
-        def save_accepted(job: ExecutionJob) -> None:
-            record_jobs(run, {basis: job}, status=INCOMPLETE)
-
-        return submit_for_run(bundle, basis, plan, on_job=save_accepted)
+        return submit_for_run(bundle, basis, plan, on_job=save_progress)
     submit_plan = getattr(executor, "submit_plan", None)
     if plan is not None and callable(submit_plan) and getattr(plan, "instances", None) is None:
         return submit_plan(bundle, plan)
@@ -332,21 +481,30 @@ def submit_run(
     bundle: CircuitBundle,
     *,
     resubmit: Sequence[str] = (),
+    rerun: Sequence[str] = (),
 ) -> dict[str, ExecutionJob]:
-    """Submit the bases of ``run`` that need a job; save each job once it is accepted.
+    """Submit the bases of ``run`` that need a job; lock and persist before sending.
 
-    The manifest is written after every accepted job, before the next one is
-    submitted (IonQ: after every provider job of a basis, recorded as
-    ``"INCOMPLETE"`` until the basis is complete), so a failure part-way keeps
-    the ids of the jobs already accepted.
+    Acquires the run-directory lock and reloads ``manifest.json`` before
+    deciding what to submit, so concurrent sessions cannot submit the same
+    remote basis twice.  Before each provider call, the attempt is written to
+    ``manifest.json`` (``"SUBMITTING"`` for a single-job basis, or
+    ``"INCOMPLETE"`` with per-slot ``metadata["job_statuses"]`` for multi-job
+    IonQ bases); if a call times out after the provider accepts it, automatic
+    retries are refused until the outcome is checked and the basis is named in
+    ``resubmit``.
 
-    On a remote backend, a basis whose job is alive or done is not submitted
-    again, so calling this again after a failure submits only what is
-    missing; a basis whose job failed (``ERROR``, ``CANCELLED``) is submitted
-    again; an ``"INCOMPLETE"`` basis is refused, since resubmitting it would
-    pay for its accepted jobs twice.  ``resubmit`` names bases to submit again
-    regardless; their earlier job ids stay in ``metadata["replaced_job_ids"]``.
-    Local runs submit every basis: their results live only in this session.
+    On a remote backend, live or completed jobs are preserved.  Single-job bases
+    whose status is ``ERROR``, ``CANCELLED``, or ``FAILED`` are submitted again.
+    Multi-job bases (IonQ) resume only confirmed missing (``NOT_SUBMITTED``) or
+    failed groups while keeping completed/running jobs, original groupings, and
+    per-group seeds; any group with uncertain status (``SUBMITTING``,
+    ``UNKNOWN``) blocks automatic retry.  Passing ``resubmit=[basis]`` resubmits
+    only the uncertain, missing, or failed job(s) of a basis; once they are live
+    or done, repeating the same call submits nothing.  ``rerun=[basis]`` submits
+    the whole basis again even when its jobs are live or done.  Replaced job ids
+    stay in ``metadata["replaced_job_ids"]``.  Local runs submit every basis:
+    their results live only in this session.
 
     IBM plans recorded by :func:`create_run` in this session are submitted
     as compiled (``submit_plan``); other executors resubmit from the bundle
@@ -355,14 +513,69 @@ def submit_run(
     """
 
     again = {check_basis(basis) for basis in resubmit}
-    unknown = sorted(again - set(run.manifest.bases))
-    if unknown:
-        raise ValueError(f"resubmit names bases that run {run.run_id!r} does not have: {unknown}")
-    todo = [basis for basis in run.manifest.bases if _needs_submission(run, basis, again)]
+    whole = {check_basis(basis) for basis in rerun}
     jobs: dict[str, ExecutionJob] = {}
-    for basis in todo:
-        jobs[basis] = _submit_basis(run, executor, bundle, basis)
-        record_jobs(run, {basis: jobs[basis]})
+    with lock_run_dir(run.path):
+        run.reload()
+        for option, names in (("resubmit", again), ("rerun", whole)):
+            unknown = sorted(names - set(run.manifest.bases))
+            if unknown:
+                raise ValueError(
+                    f"{option} names bases that run {run.run_id!r} does not have: {unknown}"
+                )
+        plan_list: list[tuple[str, list[int] | None]] = []
+        for basis in run.manifest.bases:
+            should_submit, retry_groups = _submission_plan(run, basis, again, whole)
+            if should_submit:
+                plan_list.append((basis, retry_groups))
+        resume_hook = _hook(executor, "resume_for_run")
+        for basis, retry_groups in plan_list:
+            if retry_groups is not None and resume_hook is None:
+                raise ValueError(
+                    f"Executor {type(executor).__name__!r} does not support resuming individual "
+                    f"job groups for basis {basis!r}."
+                )
+        fresh = tuple(basis for basis, retry_groups in plan_list if retry_groups is None)
+        saved_run_plans = _hook(executor, "compile_for_saved_run")
+        if fresh and saved_run_plans is not None:
+            # A loaded run has no compiled plans: compile them for the run's own backend
+            # (never a newly selected one) and refuse a mismatched executor before any
+            # provider call.
+            current = {basis: run.plans[basis] for basis in fresh if basis in run.plans}
+            run.plans.update(
+                saved_run_plans(
+                    bundle,
+                    fresh,
+                    current,
+                    run_backend=run.manifest.backend,
+                    local_backend=run.manifest.local_backend,
+                )
+            )
+        for basis, retry_groups in plan_list:
+            previous = run.manifest.job(basis)
+
+            def save_progress(job: ExecutionJob, target: str = basis) -> None:
+                _record_jobs_unlocked(run, {target: job}, status=_progress_status(job))
+
+            wrote_placeholder = False
+            if retry_groups is None and resume_hook is None and not run.manifest.local_backend:
+                _write_submitting_placeholder(run, basis)
+                wrote_placeholder = True
+            try:
+                if retry_groups is not None and resume_hook is not None:
+                    job = resume_hook(bundle, basis, previous, retry_groups, on_job=save_progress)
+                else:
+                    job = _submit_basis(run, executor, bundle, basis, save_progress)
+            except PermissionError:
+                if wrote_placeholder:
+                    _restore_job_record_unlocked(run, basis, previous)
+                raise
+            jobs[basis] = job
+            if job.job_ids and all(job.job_ids):
+                # Save the accepted ids before asking the provider for their status, so
+                # an interrupted status lookup leaves a job that can be retrieved.
+                _record_jobs_unlocked(run, {basis: job}, status=_progress_status(job))
+            _record_jobs_unlocked(run, {basis: job}, status=_final_submitted_status(run, job))
     return jobs
 
 
@@ -414,13 +627,13 @@ def _pending_records(
     """Records still to fetch; a local run must have their jobs in ``jobs``.
 
     A record is pending unless it is ``DONE`` with counts of its own job ids
-    stored; ``INCOMPLETE`` records (part-submitted bases) are never fetched.
+    stored; ``INCOMPLETE`` and ``SUBMITTING`` records are never fetched.
     """
 
     pending = [
         record
         for record in run.manifest.jobs
-        if record.status != INCOMPLETE
+        if record.status not in (INCOMPLETE, SUBMITTING)
         and (refetch or record.status != DONE or not run.has_counts(record.basis))
     ]
     missing_local = [record.basis for record in pending if record.basis not in jobs]
@@ -432,10 +645,35 @@ def _pending_records(
     return pending
 
 
-def _in_memory_result(run: Run, handle: ExecutionJob):
+def _handle_job_ids(handle: ExecutionJob) -> tuple[str, ...]:
+    raw_ids = getattr(handle, "job_ids", None)
+    if raw_ids is not None:
+        return tuple(str(value) for value in raw_ids if str(value))
+    single = getattr(handle, "job_id", None)
+    if single is None:
+        return ()
+    return tuple(part for part in str(single).split(",") if part)
+
+
+def _handle_matches_record(handle: ExecutionJob, record: JobRecord) -> bool:
+    recorded = tuple(job_id for job_id in record.job_ids if job_id)
+    return bool(recorded) and _handle_job_ids(handle) == recorded
+
+
+def _in_memory_result(run: Run, record: JobRecord, handle: ExecutionJob):
     """(status, execution or None, usage seconds) of a job from this session."""
 
-    status = _job_status(handle)
+    if len(record.job_ids) > 1 and callable(getattr(handle, "statuses", None)):
+        try:
+            statuses = [str(value).upper() for value in handle.statuses()]
+        except Exception:  # noqa: BLE001 - status needs the network for remote jobs
+            status = "SUBMITTED"
+        else:
+            if len(statuses) == len(record.job_ids):
+                record.metadata["job_statuses"] = statuses
+            status = combine_job_statuses(statuses)
+    else:
+        status = _job_status(handle)
     if status != DONE and not run.manifest.local_backend:
         return status, None, None
     execution = handle.result()
@@ -510,69 +748,151 @@ def fetch_results(
     status; retrieval errors set ``RETRIEVE_FAILED`` with the message in
     ``metadata["error"]``.  Records already ``DONE`` with stored counts of their
     own job ids are skipped unless ``refetch``; counts left by a replaced job
-    are fetched over.  ``INCOMPLETE`` records are not fetched.  Returns the
-    executions fetched by this call.
+    are fetched over.  ``INCOMPLETE`` and ``SUBMITTING`` records are not fetched.
+    Supplied ``jobs`` handles whose job ids do not match the current manifest are
+    ignored so a stale handle cannot overwrite a replacement's status or counts;
+    the manifest is also re-checked under the run-directory lock before saving.
+    Returns the executions fetched by this call.
     """
 
     run = _as_run(run)
     jobs = dict(jobs or {})
-    pending = _pending_records(run, jobs, refetch)
+    with lock_run_dir(run.path):
+        run.reload()
+        pending = _pending_records(run, jobs, refetch)
     if not pending:
         return {}
     bundle = bundle or rebuild_bundle(run)
-    fetched: dict[str, CircuitExecution] = {}
-    updated = {record.basis: record for record in run.manifest.jobs}
+    outcomes: dict[
+        str, tuple[tuple[str, ...], str, CircuitExecution | None, Any, dict[str, Any]]
+    ] = {}
     for record in pending:
+        if record.basis in jobs and not _handle_matches_record(jobs[record.basis], record):
+            continue
+        record_copy = replace(record, metadata=dict(record.metadata))
         try:
             if record.basis in jobs:
-                status, execution, usage = _in_memory_result(run, jobs[record.basis])
+                status, execution, usage = _in_memory_result(run, record_copy, jobs[record.basis])
             else:
                 executor = _retriever(run, executor)
-                status, execution, usage = _retrieved_result(run, record, executor, bundle)
+                status, execution, usage = _retrieved_result(run, record_copy, executor, bundle)
         except Exception as exc:  # noqa: BLE001 - keep other bases fetchable
-            updated[record.basis] = replace(
-                record, status=RETRIEVE_FAILED, metadata=_with_error(record.metadata, exc)
+            outcomes[record.basis] = (
+                record.job_ids,
+                RETRIEVE_FAILED,
+                None,
+                None,
+                _with_error(record_copy.metadata, exc),
             )
             continue
-        if execution is None:
-            updated[record.basis] = replace(record, status=status)
-            continue
-        updated[record.basis] = _stored_record(run, record, execution, usage)
-        fetched[record.basis] = execution
-    run.manifest = replace(
-        run.manifest, jobs=tuple(updated[record.basis] for record in run.manifest.jobs)
-    )
-    run.save()
+        outcomes[record.basis] = (record.job_ids, status, execution, usage, record_copy.metadata)
+    fetched: dict[str, CircuitExecution] = {}
+    if not outcomes:
+        return fetched
+    with lock_run_dir(run.path):
+        run.reload()
+        updated = {record.basis: record for record in run.manifest.jobs}
+        for basis, (expected_ids, status, execution, usage, metadata) in outcomes.items():
+            current = updated.get(basis)
+            if current is None or current.job_ids != expected_ids:
+                continue
+            merged = {**current.metadata, **metadata}
+            if "error" not in metadata:
+                merged = _without_error(merged)
+            if execution is None:
+                updated[basis] = replace(current, status=status, metadata=merged)
+                continue
+            if len(current.job_ids) > 1:
+                merged["job_statuses"] = [DONE] * len(current.job_ids)
+            updated[basis] = _stored_record(
+                run, replace(current, metadata=merged), execution, usage
+            )
+            fetched[basis] = execution
+        run.manifest = replace(
+            run.manifest, jobs=tuple(updated[record.basis] for record in run.manifest.jobs)
+        )
+        run.save()
     return fetched
+
+
+def _refresh_multi_job_record(record: JobRecord, executor: Any) -> tuple[str, dict[str, Any]]:
+    n_groups = _record_group_count(record)
+    ids = [record.job_ids[i] if i < len(record.job_ids) else "" for i in range(n_groups)]
+    prior = record.metadata.get("job_statuses")
+    prior_list = (
+        [str(value).upper() for value in prior]
+        if isinstance(prior, list) and len(prior) == n_groups
+        else []
+    )
+    statuses: list[str] = []
+    errors: list[str] = []
+    for index, job_id in enumerate(ids):
+        if not job_id:
+            statuses.append(prior_list[index] if prior_list else "UNKNOWN")
+            continue
+        try:
+            statuses.append(job_status_name(executor.retrieve_job(job_id)))
+        except Exception as exc:  # noqa: BLE001 - inspect remaining jobs in the group
+            statuses.append("UNKNOWN")
+            errors.append(f"{job_id}: {type(exc).__name__}: {exc}")
+    metadata = dict(record.metadata)
+    metadata["job_statuses"] = statuses
+    if errors:
+        metadata["error"] = "; ".join(errors)
+    else:
+        metadata.pop("error", None)
+    if record.status == INCOMPLETE or any(not job_id for job_id in ids):
+        return INCOMPLETE, metadata
+    return combine_job_statuses(statuses), metadata
 
 
 def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, str]:
     """Ask the provider for the status of every unfinished job; update the manifest.
 
     Local runs keep their recorded status (their jobs lived in the submitting
-    session).  Query errors, and an executor whose ``provider`` is not the
-    run's, keep the old status and store the message in ``metadata["error"]``.
-    Returns ``{basis: status}``.
+    session).  For multi-job (IonQ) bases, each accepted job is queried
+    individually and stored in ``metadata["job_statuses"]``.  Query errors, and
+    an executor whose ``provider`` is not the run's, keep the old status and
+    store the message in ``metadata["error"]``.  Returns ``{basis: status}``.
     """
 
     run = _as_run(run)
-    updated = []
-    for record in run.manifest.jobs:
-        if record.status in (DONE, INCOMPLETE) or run.manifest.local_backend:
-            updated.append(record)
+    with lock_run_dir(run.path):
+        run.reload()
+        snapshot = list(run.manifest.jobs)
+        is_local = run.manifest.local_backend
+    changes: dict[str, tuple[tuple[str, ...], str, dict[str, Any]]] = {}
+    for record in snapshot:
+        if record.status in (DONE, SUBMITTING) or is_local:
+            continue
+        if record.status == INCOMPLETE and not any(record.job_ids):
             continue
         try:
             executor = _retriever(run, executor)
-            raw_jobs = [executor.retrieve_job(job_id) for job_id in record.job_ids]
-            status = ExecutionJob(
-                provider=run.manifest.provider,
-                backend=run.manifest.backend,
-                raw_jobs=raw_jobs,
-                loader=lambda raw: raw,
-            ).status()
-            updated.append(replace(record, status=status, metadata=_without_error(record.metadata)))
+            if record.status == INCOMPLETE or _record_group_count(record) > 1:
+                status, metadata = _refresh_multi_job_record(record, executor)
+            else:
+                raw_jobs = [executor.retrieve_job(job_id) for job_id in record.job_ids]
+                status = combine_job_statuses([job_status_name(job) for job in raw_jobs])
+                metadata = _without_error(record.metadata)
+            changes[record.basis] = (record.job_ids, status, metadata)
         except Exception as exc:  # noqa: BLE001 - report, keep the other bases
-            updated.append(replace(record, metadata=_with_error(record.metadata, exc)))
-    run.manifest = replace(run.manifest, jobs=tuple(updated))
-    run.save()
+            changes[record.basis] = (
+                record.job_ids,
+                record.status,
+                _with_error(record.metadata, exc),
+            )
+    if changes:
+        with lock_run_dir(run.path):
+            run.reload()
+            updated = {record.basis: record for record in run.manifest.jobs}
+            for basis, (expected_ids, status, metadata) in changes.items():
+                current = updated.get(basis)
+                if current is None or current.job_ids != expected_ids:
+                    continue
+                updated[basis] = replace(current, status=status, metadata=metadata)
+            run.manifest = replace(
+                run.manifest, jobs=tuple(updated[record.basis] for record in run.manifest.jobs)
+            )
+            run.save()
     return {record.basis: record.status for record in run.manifest.jobs}
