@@ -7,6 +7,7 @@ submitted it::
     manifest.json                    RunManifest (schema_version 1)
     circuits/<basis>_measured.qpy    measured circuit(s), plus a .txt drawing
     circuits/<basis>_transpiled.qpy  compiled circuit(s), plus a .txt drawing
+    circuits/<basis>_2_*.qpy         circuits of a later job, if they differ
     predictions.json                 optional reference predictions
     counts/<basis>.json              canonical counts, written by fetch_results
     analysis/                        written by analyse_run

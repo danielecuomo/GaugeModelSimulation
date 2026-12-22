@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
+import copy
 from typing import Any
 import warnings
 
@@ -531,7 +532,11 @@ class IBMRuntimeExecutor(BackendExecutor):
                 provider=self.provider,
             )
 
-        job_metadata: dict[str, Any] = {"basis": plan.basis, "shots": self.shots}
+        job_metadata: dict[str, Any] = {
+            "basis": plan.basis,
+            "shots": self.shots,
+            "run_settings": {"backend": name, **self.run_settings()},
+        }
         if calibration is not None:
             job_metadata["readout_calibration"] = {
                 key: calibration[key] for key in ("qubits", "preparations", "pubs", "register")
@@ -664,6 +669,27 @@ class IBMRuntimeExecutor(BackendExecutor):
             "seed_transpiler": self.seed_transpiler,
             "readout_calibration": self.readout_calibration,
         }
+
+    def with_run_settings(self, settings: Mapping[str, Any]) -> IBMRuntimeExecutor:
+        """Copy of this executor (same device selection, account and lock) with saved settings.
+
+        ``settings`` uses the names of :meth:`run_settings` plus the ``backend`` they were
+        saved for; an executor configured for another device is refused.
+        """
+
+        saved = {**self.run_settings(), **settings}
+        if "backend" in saved:
+            self._check_run_backend(saved["backend"], local_backend=False)
+        restored = copy.copy(self)
+        restored.shots = int(saved["shots"])
+        restored.optimization_level = int(saved["optimization_level"])
+        options = saved["sampler_options"]
+        restored.sampler_options = _plain_mapping(options) if options else None
+        restored.initial_layout = _validated_layout(saved["initial_layout"])
+        restored.require_swap_free = saved["require_swap_free"]
+        restored.seed_transpiler = saved["seed_transpiler"]
+        restored.readout_calibration = bool(saved["readout_calibration"])
+        return restored
 
     def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:
         return any(

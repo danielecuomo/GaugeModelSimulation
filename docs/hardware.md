@@ -281,7 +281,8 @@ embedding, spec = heavy_hex_patch(executor.resolve_backend(), 14)
 bundle = heavy_hex_bundle(embedding, spec, beta=1.0)
 run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
                  predictions=planted_predictions(spec, 1.0))       # dry run
-# after the go-ahead: executor = IBMRuntimeExecutor(..., submit=True); submit_run(run, executor, bundle)
+# after the go-ahead, with the same settings and submit=True:
+#   executor = IBMRuntimeExecutor(..., submit=True); submit_run(run, executor, bundle)
 # later: fetch_results(load_run(run.path)); analyse_run(run.path)
 ```
 
@@ -440,6 +441,7 @@ keys.
     circuits/<basis>_transpiled.qpy   compiled circuit(s) (+ .txt drawing)
     circuits/<basis>_readout_calibration.qpy
                                       same-job calibration circuits, if enabled
+    circuits/<basis>_2_*.qpy          circuits of a later job, if they differ (then _3, ...)
     predictions.json                  planted predictions, when they apply
     counts/<basis>.json               canonical counts (written by fetch)
     analysis/                         written by `jobs analyse` / analyse_run
@@ -465,9 +467,9 @@ QPY file per basis.
 | `model` | lattice (description, label, edges), `gamma`, `eta`, compiled bond signs, `spec` |
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
-| `calibration` | IBM calibration snapshot of the used qubits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
+| `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (IonQ job grouping, per-slot `job_statuses`, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`) |
+| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`; for a job with circuits of its own, their `circuit_files` name and the `calibration_snapshot` of their qubits) |
 | `notes` | free text |
 
 **Failures and resubmission.** `submit_run`, `record_jobs`, `fetch_results` and
@@ -485,22 +487,49 @@ until you check the provider and pass `resubmit=[...]` (in Python on
 Calling `submit_run` again preserves live and completed jobs. A single-job basis
 in `ERROR`, `CANCELLED`, or `FAILED` is submitted again. A multi-job IonQ basis
 resumes only confirmed missing (`NOT_SUBMITTED`) or failed groups while keeping
-completed and running jobs, the original `job_groups` and `instance_basis_bits`,
-and the settings its jobs ran with (`metadata["run_settings"]`: per-group seeds,
-noise model, error mitigation and backend), whatever the resuming executor's
-defaults; a record without them is refused. Any group with uncertain status
-(`SUBMITTING`, `UNKNOWN`, or missing `job_statuses`) blocks automatic retry
-until you run `refresh_status` / check the provider and pass
-`resubmit=[basis]`, which resubmits only the missing, failed, or uncertain
-jobs. Once those are live or done, repeating the same request submits nothing;
-`rerun=[basis]` submits the whole basis again on purpose. Replaced ids stay in
-`metadata["replaced_job_ids"]`. A loaded IBM run has no compiled plans, so
-`submit_run` compiles its bases for the run's own backend (never a device
-`backend='auto'` would pick now) and refuses an executor configured for another
-backend, or `'auto'` for a run on a local backend, before creating a sampler. If a multi-run call to
-`run_experiment_file(..., submit=True)` stops part-way, resume each pending
-folder with `Run.load(...).submit(executor)` rather than re-running the batch,
-which creates new timestamped folders.
+completed and running jobs and the original `job_groups` and
+`instance_basis_bits`. Any group with uncertain status (`SUBMITTING`, `UNKNOWN`,
+or missing `job_statuses`) blocks automatic retry until you run `refresh_status` /
+check the provider and pass `resubmit=[basis]`, which resubmits only the missing,
+failed, or uncertain jobs. Once those are live or done, repeating the same request
+submits nothing; `rerun=[basis]` submits the whole basis again on purpose. Replaced
+ids stay in `metadata["replaced_job_ids"]`. If a multi-run call to
+`run_experiment_file(..., submit=True)` stops part-way, resume each pending folder
+with `Run.load(...).submit(executor)` rather than re-running the batch, which
+creates new timestamped folders.
+
+**Settings of a retry.** The run directory decides what a job runs: backend, shots,
+seeds, input instances, noise model, error mitigation, compile and sampler options.
+The executor you pass provides the account and the submission lock, so a later
+session cannot change part of a run through its own defaults:
+
+| what is submitted | settings used |
+| --- | --- |
+| a retry, automatic or with `resubmit` | those of the job it replaces (`metadata["run_settings"]`) |
+| a basis without a job, once the run has started | those the run was created with |
+| the first submission of a run | those the run was created with; `ValueError` if the executor's differ |
+| a basis named in `rerun` | those of the executor you pass, on the run's backend |
+
+A `UserWarning` lists the executor settings that were not used. A `ValueError`
+stops the call before anything is sent if the executor is for another provider, or
+another IBM or IonQ backend, or if a job record has no `run_settings` (saved by an
+earlier version). `QuantinuumExecutor` cannot restore settings, so other shots or
+another optimization level are refused; its device is not checked, because every
+Quantinuum backend is saved under the same name. Local runs submit every basis again
+with the executor you pass.
+
+IBM circuits of a loaded run are compiled again, with the saved options and
+transpiler seed, for the run's own backend (never a device `backend='auto'` would
+pick now). Without a fixed layout, a new calibration can move them to other qubits;
+heavy-hex bundles and `initial_layout` fix it.
+
+**Results are read with what their job ran.** If the circuits of an IBM job differ from
+those of the dry run, because a retry moved or `rerun` used another layout, they are
+saved under their own name (`circuits/x_2_transpiled.qpy`) before the job is sent, and
+its record names them. `Run.load_circuits` and the analysis then use them, so each bit
+is corrected with the readout errors of the qubit it was measured on. IonQ circuits are
+compiled at submission: `circuits/` keeps those of the dry run, and results are read with
+the seed and input instances saved in the job's record.
 
 Counts belong to the job ids that produced them: after a basis gets a new job,
 fetch and analysis ignore its old `counts/<basis>.json` until the new job's

@@ -28,6 +28,7 @@ submission so no ``pauliexp`` term-ordering convention is relied upon.
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -357,13 +358,18 @@ def _variants_from_metadata(
     tuple[int, ...],
     tuple[tuple[int, ...] | None, ...],
 ]:
-    """Rebuild instance bundles, groups and shots from a saved ``JobRecord.metadata``."""
+    """Rebuild instance bundles, groups and shots from a saved ``JobRecord.metadata``.
+
+    Only random-basis instances are rebuilt from their bits. With any other input the
+    bundle itself was sent, and rebuilding it here would lose its own circuit
+    (heavy-hex bundles, for example, are not built by :func:`build_tfim_circuit`).
+    """
 
     required = ("job_groups", "instance_shots", "instance_basis_bits")
     if not all(key in metadata for key in required):
         raise ValueError(
-            "Cannot resume IonQ basis: JobRecord.metadata must contain job_groups, "
-            "instance_shots, and instance_basis_bits."
+            "This IonQ job record cannot be used: its metadata must contain job_groups, "
+            "instance_shots and instance_basis_bits."
         )
     groups = tuple(tuple(int(index) for index in group) for group in metadata["job_groups"])
     instance_shots = tuple(int(value) for value in metadata["instance_shots"])
@@ -377,9 +383,10 @@ def _variants_from_metadata(
     bits: tuple[tuple[int, ...] | None, ...] = tuple(
         None if value is None else tuple(int(bit) for bit in str(value)) for value in raw_bits
     )
+    own_circuit = metadata.get("input_strategy") == "bundle"
     variants: list[tuple[CircuitBundle, int]] = []
     for row, shots in zip(bits, instance_shots):
-        if row is None:
+        if row is None or own_circuit:
             variants.append((bundle, shots))
         else:
             protocol = replace(bundle.protocol, input_mode="basis", basis_bits=row)
@@ -683,16 +690,40 @@ class IonQExecutor(BackendExecutor):
         base = int(sequence.generate_state(1)[0])
         return (base + int(job_index) * self.shots) % 2**32
 
-    def _run_settings(self, n_groups: int, basis: str, label: str) -> dict[str, Any]:
-        """Settings the jobs of one basis run with; saved so a resumed group reuses them."""
+    def run_settings(self) -> dict[str, Any]:
+        """Backend, shots, input instances, seed, noise model, error mitigation, compile level."""
 
         return {
-            "backend": label,
-            "seed": self.seed,
+            **super().run_settings(),
+            "backend": self.backend_label,
             "noise_model": self.effective_noise_model,
-            "error_mitigation": self.error_mitigation,
-            "job_seeds": [self.job_seed(index, basis) for index in range(n_groups)],
         }
+
+    def with_run_settings(self, settings: Mapping[str, Any]) -> IonQExecutor:
+        """Copy of this executor (same backend, provider and lock) with saved settings.
+
+        ``settings`` uses the names of :meth:`run_settings`; names it lacks keep this
+        executor's value.  Settings saved for another backend are refused.
+        """
+
+        saved = {**self.run_settings(), **settings}
+        self._check_run_backend(saved["backend"])
+        restored = copy.copy(self)
+        restored.shots = int(saved["shots"])
+        restored.seed = saved["seed"]
+        restored.optimization_level = int(saved["optimization_level"])
+        restored.input_instances = int(saved["input_instances"])
+        restored.mixed_input = str(saved["mixed_input"])
+        restored.noise_model = self._validated_noise_model(saved["noise_model"])
+        restored.error_mitigation = self._validated_error_mitigation(saved["error_mitigation"])
+        return restored
+
+    def _check_run_backend(self, run_backend: Any) -> None:
+        if str(run_backend) != self.backend_label:
+            raise ValueError(
+                f"Run was created on backend {str(run_backend)!r}, but this executor is "
+                f"configured for {self.backend_label!r}."
+            )
 
     def _run_options(self, job_index: int, settings: Mapping[str, Any]) -> dict[str, Any]:
         seed = settings["job_seeds"][job_index]
@@ -732,9 +763,10 @@ class IonQExecutor(BackendExecutor):
         ``group_indices`` to resume only those groups while preserving the
         original ``job_groups``, ``instance_shots``, ``instance_basis_bits``,
         kept provider job ids, and the saved ``metadata["run_settings"]``
-        (per-group seeds, noise model, error mitigation, backend): the retried
-        groups run with the original settings whatever this executor's
-        defaults, and a record without them is refused before anything is sent.
+        (:meth:`run_settings` and the per-group ``job_seeds``): the retried
+        groups are checked, compiled and run with the original settings whatever
+        this executor's defaults.  A record without them, or from another
+        backend, is refused before anything is sent.
         """
 
         basis = check_basis(basis)
@@ -743,11 +775,21 @@ class IonQExecutor(BackendExecutor):
                 "IonQ submission is locked. Set submit=True in Python or add --submit on "
                 "the command line after reviewing the dry run (compile() or --dry-run)."
             )
+        runner = self  # the executor whose settings compile, check and seed the jobs
+        saved: Mapping[str, Any] = {}
         if previous is not None:
             variants, saved_groups, instance_shots, bits = _variants_from_metadata(
                 bundle, previous.metadata
             )
             strategy = str(previous.metadata.get("input_strategy") or self.input_strategy(bundle))
+            saved = previous.metadata.get("run_settings") or {}
+            if len(saved.get("job_seeds", ())) != len(saved_groups):
+                raise ValueError(
+                    f"Cannot resume IonQ basis {basis!r}: its record does not store the settings "
+                    "its jobs ran with, so a retried group could differ from the kept ones. Pass "
+                    f"rerun=[{basis!r}] to submit the whole basis again."
+                )
+            runner = self.with_run_settings(saved)
         else:
             variants = self.instances(bundle)
             saved_groups = None
@@ -756,9 +798,9 @@ class IonQExecutor(BackendExecutor):
             strategy = self.input_strategy(bundle)
         measured = [add_final_measurements(variant, basis=basis) for variant, _ in variants]
         dynamic = any(is_dynamic_circuit(circuit) for circuit in measured)
-        self._check_dynamic_support(dynamic)
+        runner._check_dynamic_support(dynamic)
         backend = self._resolve_backend()
-        transpiled = self._transpile(measured, backend)
+        transpiled = runner._transpile(measured, backend)
         groups = (
             saved_groups
             if saved_groups is not None
@@ -779,22 +821,11 @@ class IonQExecutor(BackendExecutor):
             "input_strategy": strategy,
             "dynamic": dynamic,
         }
-        if previous is None:
-            settings = self._run_settings(len(groups), basis, label)
-        else:
-            settings = previous.metadata.get("run_settings")
-            if not isinstance(settings, Mapping) or len(settings.get("job_seeds", ())) != len(groups):
-                raise ValueError(
-                    f"Cannot resume IonQ basis {basis!r}: its record does not store the seed and "
-                    "noise settings its jobs ran with, so a retried group could differ from the "
-                    f"kept ones. Pass rerun=[{basis!r}] to submit the whole basis again."
-                )
-            if str(settings.get("backend")) != str(label):
-                raise ValueError(
-                    f"Cannot resume IonQ basis {basis!r}: its jobs ran on "
-                    f"{settings.get('backend')!r}, but this executor targets {label!r}."
-                )
-            settings = dict(settings)
+        settings = {
+            **runner.run_settings(),
+            "job_seeds": [runner.job_seed(index, basis) for index in range(len(groups))],
+            **saved,
+        }
         job_metadata["run_settings"] = settings
         job_ids, statuses, to_run = _resolve_resume_state(len(groups), previous, group_indices)
         raw_by_index: dict[int, Any] = {}
@@ -884,6 +915,28 @@ class IonQExecutor(BackendExecutor):
             metadata={**job_metadata, "job_statuses": list(statuses)},
         )
 
+    def compile_for_saved_run(
+        self,
+        bundle: CircuitBundle,
+        bases: Sequence[str],
+        plans: Mapping[str, Any] | None = None,
+        *,
+        run_backend: str,
+        local_backend: bool,
+    ) -> dict[str, Any]:
+        """Check, before anything is sent, that ``bases`` can run on the saved run's backend.
+
+        IonQ circuits are compiled at submission, so ``plans`` are returned unchanged.
+        Random-basis instances change only the input layer, so ``bundle`` itself tells
+        whether they are dynamic.
+        """
+
+        if self.remote or not local_backend:
+            self._check_run_backend(run_backend)
+        for basis in bases:
+            self._check_dynamic_support(is_dynamic_circuit(add_final_measurements(bundle, basis)))
+        return dict(plans or {})
+
     def submit_for_run(
         self,
         bundle: CircuitBundle,
@@ -905,7 +958,7 @@ class IonQExecutor(BackendExecutor):
         *,
         on_job: Callable[[ExecutionJob], None] | None = None,
     ) -> ExecutionJob:
-        """Resume only ``group_indices`` of a saved multi-job basis, keeping other jobs."""
+        """Resume only ``group_indices`` of a saved basis with its settings, keeping other jobs."""
 
         return self.submit(
             bundle, basis, on_job=on_job, previous=record, group_indices=group_indices
@@ -975,28 +1028,24 @@ class IonQExecutor(BackendExecutor):
         status = combine_job_statuses(statuses)
         if status != "DONE":
             return status, None, None
+        # After a rerun, the instances and the seed are the job's own, not the run's.
         metadata = record.metadata
-        groups = [tuple(int(index) for index in group) for group in metadata["job_groups"]]
-        instance_shots = [int(value) for value in metadata["instance_shots"]]
-        bits = [
-            None if value is None else tuple(int(bit) for bit in str(value))
-            for value in metadata["instance_basis_bits"]
-        ]
-        measured = run.load_circuits(record.basis, "measured")
-        if len(measured) != len(instance_shots):
-            measured = [measured[0]] * len(instance_shots)  # all instances share registers
+        variants, groups, instance_shots, bits = _variants_from_metadata(bundle, metadata)
+        settings = metadata.get("run_settings") or {}
         execution = execution_from_ionq_results(
             [job.result() for job in raw_jobs],
             bundle=bundle,
             basis=record.basis,
-            measured_circuits=measured,
+            measured_circuits=[
+                add_final_measurements(variant, basis=record.basis) for variant, _ in variants
+            ],
             transpiled_circuits=None,
             job_groups=groups,
             instance_shots=instance_shots,
             instance_basis_bits=bits,
             backend_name=run.manifest.backend,
             job_ids=list(record.job_ids),
-            seed=run.manifest.seed,
+            seed=settings.get("seed", run.manifest.seed),
             metadata={"input_strategy": metadata.get("input_strategy")},
         )
         return status, execution, None
