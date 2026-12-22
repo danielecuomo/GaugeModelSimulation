@@ -45,9 +45,10 @@ class JobRecord:
     (``job_ids`` holds the jobs accepted so far, aligned with ``job_groups``,
     and ``metadata["job_statuses"]`` tracks each slot). ``counts_path`` is
     relative to the run directory and set once counts are stored. ``metadata``
-    keeps what re-fetching and resuming need (IonQ job grouping, per-slot
-    ``job_statuses``, instance shots and basis bits) and, after a resubmission,
-    the ``replaced_job_ids`` of the earlier jobs.
+    keeps what re-fetching and resuming need (the ``run_settings`` the jobs were
+    sent with; IonQ job grouping, per-slot ``job_statuses``, instance shots and
+    basis bits) and, after a resubmission, the ``replaced_job_ids`` of the
+    earlier jobs.
     """
 
     basis: str
@@ -336,7 +337,8 @@ class Run:
         """Submit the bases without a job and record each job; see :func:`submit_run`.
 
         ``bundle`` defaults to the one rebuilt from the manifest. ``resubmit``
-        retries uncertain, missing or failed jobs; ``rerun`` replaces whole bases.
+        retries uncertain, missing or failed jobs with their original settings;
+        ``rerun`` replaces whole bases with the settings of ``executor``.
         """
         from .lifecycle import submit_run
 

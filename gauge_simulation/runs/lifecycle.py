@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 import uuid
+import warnings
 
 from qiskit import QuantumCircuit, qpy
 
@@ -347,11 +348,11 @@ def _submission_plan(
 ) -> tuple[bool, list[int] | None]:
     """Return ``(submit, group_indices)`` for ``basis``; refuse uncertain outcomes.
 
-    ``group_indices`` is ``None`` for a full submission or a sorted list of
-    multi-job slots to resume while keeping already-live or completed jobs.
-    ``resubmit`` retries only uncertain, missing or failed jobs, so repeating
-    the same request is a no-op once they are live; ``rerun`` submits the whole
-    basis again.
+    ``group_indices`` is ``None`` for a first submission or a ``rerun``, else the
+    sorted job slots to retry while keeping already-live or completed jobs (``[0]``
+    for a single-job basis).  ``resubmit`` retries only uncertain, missing or
+    failed jobs, so repeating the same request is a no-op once they are live;
+    ``rerun`` submits the whole basis again.
     """
 
     record = run.manifest.job(basis)
@@ -361,14 +362,14 @@ def _submission_plan(
     if n_groups == 1:
         if basis in resubmit:
             accepted = bool(record.job_ids) and all(record.job_ids)
-            return not (accepted and record.status in _PROGRESS_ORDER), None
+            return not (accepted and record.status in _PROGRESS_ORDER), [0]
         if record.status in (SUBMITTING, INCOMPLETE):
             raise ValueError(
                 f"Basis {basis!r} of run {run.run_id!r} has an uncertain submission status "
                 f"({record.status}). The provider may already have accepted the job; check "
                 f"with the provider, then pass resubmit=[{basis!r}] to submit it again."
             )
-        return record.status in _FINAL_FAILURE_STATES, None
+        return record.status in _FINAL_FAILURE_STATES, [0]
 
     ids = [record.job_ids[i] if i < len(record.job_ids) else "" for i in range(n_groups)]
     stored = record.metadata.get("job_statuses")
@@ -409,14 +410,118 @@ def _submission_plan(
     return (True, targets) if targets else (False, None)
 
 
-def _write_submitting_placeholder(run: Run, basis: str) -> None:
+def _executor_settings(executor: Any) -> dict[str, Any]:
+    """``executor.run_settings()`` as a manifest stores it; empty without the hook."""
+
+    run_settings = _hook(executor, "run_settings")
+    return _clean(run_settings()) if run_settings is not None else {}
+
+
+def _created_settings(manifest: RunManifest) -> dict[str, Any]:
+    """Settings the run was created (and dry-run) with, under the names of ``run_settings``."""
+
+    return {
+        "backend": manifest.backend,
+        "shots": manifest.shots,
+        "seed": manifest.seed,
+        "optimization_level": manifest.optimization_level,
+        "sampler_options": manifest.sampler_options,
+        **manifest.provider_options,
+    }
+
+
+def _saved_settings(run: Run, basis: str) -> dict[str, Any]:
+    """Settings the next job of ``basis`` must keep.
+
+    Those the run was created with, then the last job's own: they differ after a
+    ``rerun`` with another executor.
+    """
+
+    saved = _created_settings(run.manifest)
+    record = run.manifest.job(basis)
+    if record is not None:
+        if record.shots is not None:
+            saved["shots"] = record.shots
+        saved.update(record.metadata.get("run_settings") or {})
+    return saved
+
+
+def _with_saved_settings(run: Run, executor: Any, basis: str) -> Any:
+    """Executor that sends ``basis`` with the settings saved in the run directory.
+
+    ``executor`` provides the account and the submission lock. Raises ``ValueError``,
+    before anything is sent, when the saved settings cannot be kept, and for a run
+    without any job yet when they differ: its first submission should be the run that
+    was reviewed.
+    """
+
+    record = run.manifest.job(basis)
+    restore = _hook(executor, "with_run_settings")
+    if restore is not None and record is not None and not record.metadata.get("run_settings"):
+        raise ValueError(
+            f"Basis {basis!r} of run {run.run_id!r} cannot be retried: its record does not store "
+            "the settings its job ran with, so the retry could differ from the other bases. Pass "
+            f"rerun=[{basis!r}] to submit the whole basis with this executor's settings."
+        )
+    saved = _saved_settings(run, basis)
+    current = _executor_settings(executor)
+    restored = executor if restore is None else restore(saved)
+    kept = saved if restore is None else _executor_settings(restored)
+    differences = ", ".join(
+        f"{name}={kept[name]!r} (this executor: {value!r})"
+        for name, value in current.items()
+        if name in kept and kept[name] != value
+    )
+    if not differences:
+        return executor
+    if restore is None or not run.manifest.jobs:
+        bases = [basis] if run.manifest.jobs else list(run.manifest.bases)
+        raise ValueError(
+            f"Run {run.run_id!r} was saved with other settings: {differences}. Nothing was "
+            "submitted. Use an executor with the saved settings, or pass "
+            f"rerun={bases!r} to submit with this executor's settings."
+        )
+    warnings.warn(
+        f"Basis {basis!r} of run {run.run_id!r} keeps its saved settings: {differences}. Pass "
+        f"rerun=[{basis!r}] to submit the whole basis with this executor's settings.",
+        stacklevel=4,
+    )
+    return restored
+
+
+def _sending_executors(
+    run: Run, executor: Any, bases: Sequence[str], rerun: set[str]
+) -> dict[str, Any]:
+    """The executor that submits each of ``bases``.
+
+    ``executor`` itself for a ``rerun`` and for local runs (which submit every basis
+    again), else one with the saved settings.
+    """
+
+    provider = getattr(executor, "provider", None)
+    if provider is not None and provider != run.manifest.provider:
+        raise ValueError(
+            f"Run {run.run_id!r} was created for provider {run.manifest.provider!r}, but this "
+            f"executor submits to {provider!r}."
+        )
+    chosen: dict[str, Any] = {}
+    for basis in bases:
+        as_given = run.manifest.local_backend or basis in rerun
+        chosen[basis] = executor if as_given else _with_saved_settings(run, executor, basis)
+    return chosen
+
+
+def _write_submitting_placeholder(run: Run, basis: str, settings: Mapping[str, Any]) -> None:
+    metadata: dict[str, Any] = {"basis": basis, "shots": settings.get("shots", run.manifest.shots)}
+    if settings:
+        metadata["run_settings"] = {"backend": run.manifest.backend, **settings}
     placeholder = ExecutionJob(
         provider=run.manifest.provider,
         backend=run.manifest.backend,
         raw_job=None,
         job_ids=(),
         loader=lambda _raw: _raw,
-        metadata={"basis": basis, "shots": run.manifest.shots},
+        metadata=metadata,
     )
     _record_jobs_unlocked(run, {basis: placeholder}, status=SUBMITTING)
 
@@ -456,16 +561,47 @@ def _final_submitted_status(run: Run, job: ExecutionJob) -> str:
     return _job_status(job)
 
 
+def _submission_circuits(
+    run: Run, bundle: CircuitBundle, senders: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Compiled plans of the bases that ``senders`` submit whole, checked before sending.
+
+    A loaded run has no compiled plans: executors with ``compile_for_saved_run`` compile
+    them for the run's own backend (never a newly selected one) and refuse a mismatched
+    executor. This session's plans are reused only by an executor with the settings the
+    run was created with, so a job always matches the settings recorded for it.
+    """
+
+    created = _created_settings(run.manifest)
+    circuits: dict[str, Any] = {}
+    for basis, sender in senders.items():
+        settings = _executor_settings(sender)
+        as_created = all(created.get(name) == value for name, value in settings.items())
+        plans = {basis: run.plans[basis]} if as_created and basis in run.plans else {}
+        compile_saved = _hook(sender, "compile_for_saved_run")
+        if compile_saved is not None:
+            plans = compile_saved(
+                bundle,
+                (basis,),
+                plans,
+                run_backend=run.manifest.backend,
+                local_backend=run.manifest.local_backend,
+            )
+        if as_created:
+            run.plans.update(plans)
+        circuits.update(plans)
+    return circuits
+
+
 def _submit_basis(
-    run: Run,
     executor: Any,
     bundle: CircuitBundle,
     basis: str,
+    plan: Any,
     save_progress: Callable[[ExecutionJob], None],
 ) -> ExecutionJob:
     """Submit one basis; progress snapshots are persisted via ``save_progress``."""
 
-    plan = run.plans.get(basis)
     submit_for_run = getattr(executor, "submit_for_run", None)
     if callable(submit_for_run):
         return submit_for_run(bundle, basis, plan, on_job=save_progress)
@@ -506,6 +642,18 @@ def submit_run(
     stay in ``metadata["replaced_job_ids"]``.  Local runs submit every basis:
     their results live only in this session.
 
+    The run directory decides the settings of its jobs (shots, seeds, input
+    instances, noise model, error mitigation, compile and sampler options), so the
+    bases of a run stay comparable; ``executor`` provides the account and the
+    submission lock.  A retry, automatic or through ``resubmit``, repeats the
+    settings of the job it replaces, and a basis without a job uses those the run
+    was created with; a warning lists what differs from ``executor``.  Only
+    ``rerun`` and local runs use the settings of ``executor``.  A
+    :class:`ValueError` is raised, before anything is sent, for another provider,
+    for another IBM or IonQ backend, for a job record without its settings, for
+    settings the executor cannot restore, and for a run without any job yet when
+    the settings of ``executor`` differ.
+
     IBM plans recorded by :func:`create_run` in this session are submitted
     as compiled (``submit_plan``); other executors resubmit from the bundle
     (IonQ recompiles for the real backend with the same seeded instances).
@@ -523,49 +671,43 @@ def submit_run(
                 raise ValueError(
                     f"{option} names bases that run {run.run_id!r} does not have: {unknown}"
                 )
+        resume_hook = _hook(executor, "resume_for_run") is not None
         plan_list: list[tuple[str, list[int] | None]] = []
         for basis in run.manifest.bases:
             should_submit, retry_groups = _submission_plan(run, basis, again, whole)
-            if should_submit:
-                plan_list.append((basis, retry_groups))
-        resume_hook = _hook(executor, "resume_for_run")
+            if not should_submit:
+                continue
+            if retry_groups is not None and not resume_hook:
+                if _record_group_count(run.manifest.job(basis)) > 1:
+                    raise ValueError(
+                        f"Executor {type(executor).__name__!r} does not support resuming "
+                        f"individual job groups for basis {basis!r}."
+                    )
+                retry_groups = None  # one job per basis: send the whole basis again
+            plan_list.append((basis, retry_groups))
+        # Every check of settings, device and circuits comes before the first provider call.
+        senders = _sending_executors(run, executor, [basis for basis, _ in plan_list], whole)
+        circuits = _submission_circuits(
+            run, bundle, {basis: senders[basis] for basis, groups in plan_list if groups is None}
+        )
         for basis, retry_groups in plan_list:
-            if retry_groups is not None and resume_hook is None:
-                raise ValueError(
-                    f"Executor {type(executor).__name__!r} does not support resuming individual "
-                    f"job groups for basis {basis!r}."
-                )
-        fresh = tuple(basis for basis, retry_groups in plan_list if retry_groups is None)
-        saved_run_plans = _hook(executor, "compile_for_saved_run")
-        if fresh and saved_run_plans is not None:
-            # A loaded run has no compiled plans: compile them for the run's own backend
-            # (never a newly selected one) and refuse a mismatched executor before any
-            # provider call.
-            current = {basis: run.plans[basis] for basis in fresh if basis in run.plans}
-            run.plans.update(
-                saved_run_plans(
-                    bundle,
-                    fresh,
-                    current,
-                    run_backend=run.manifest.backend,
-                    local_backend=run.manifest.local_backend,
-                )
-            )
-        for basis, retry_groups in plan_list:
+            sender = senders[basis]
             previous = run.manifest.job(basis)
 
             def save_progress(job: ExecutionJob, target: str = basis) -> None:
                 _record_jobs_unlocked(run, {target: job}, status=_progress_status(job))
 
             wrote_placeholder = False
-            if retry_groups is None and resume_hook is None and not run.manifest.local_backend:
-                _write_submitting_placeholder(run, basis)
+            if retry_groups is None and not resume_hook and not run.manifest.local_backend:
+                _write_submitting_placeholder(run, basis, _executor_settings(sender))
                 wrote_placeholder = True
             try:
-                if retry_groups is not None and resume_hook is not None:
-                    job = resume_hook(bundle, basis, previous, retry_groups, on_job=save_progress)
+                if retry_groups is not None:
+                    job = sender.resume_for_run(
+                        bundle, basis, previous, retry_groups, on_job=save_progress
+                    )
                 else:
-                    job = _submit_basis(run, executor, bundle, basis, save_progress)
+                    job = _submit_basis(sender, bundle, basis, circuits.get(basis), save_progress)
             except PermissionError:
                 if wrote_placeholder:
                     _restore_job_record_unlocked(run, basis, previous)

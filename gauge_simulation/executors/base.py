@@ -372,10 +372,15 @@ class BackendExecutor(ABC):
 
     Executors that support offline dry runs also implement
     ``compile(bundle, basis)``; it never submits anything.  The optional run
-    lifecycle hooks (:meth:`run_options`, :meth:`is_local_run`,
-    :meth:`run_calibration`, :meth:`submit_for_run`, :meth:`fetch_job_record`,
-    :meth:`from_manifest`) let :mod:`~gauge_simulation.runs`
-    work with any provider without provider-specific branching.
+    lifecycle hooks (:meth:`run_options`, :meth:`run_settings`,
+    :meth:`is_local_run`, :meth:`run_calibration`, :meth:`submit_for_run`,
+    :meth:`fetch_job_record`, :meth:`from_manifest`) let
+    :mod:`~gauge_simulation.runs` work with any provider without
+    provider-specific branching.  An executor that can repeat a job with its
+    original settings also implements ``with_run_settings(settings)``: it
+    returns a copy for the same device, account and submission lock that uses
+    all the saved :meth:`run_settings`, and raises ``ValueError`` for another
+    device.  Without it, a saved run refuses an executor whose settings differ.
     """
 
     provider: str
@@ -392,6 +397,17 @@ class BackendExecutor(ABC):
         """Provider-specific settings to record in a run manifest (never credentials)."""
 
         return {}
+
+    def run_settings(self) -> dict[str, Any]:
+        """Settings that decide what a job runs, under the names a run manifest stores.
+
+        Saved with each job as ``metadata["run_settings"]``, so a retry in a later
+        session can repeat it whatever the new executor's defaults.
+        """
+
+        names = ("shots", "seed", "optimization_level", "sampler_options")
+        common = {name: getattr(self, name) for name in names if hasattr(self, name)}
+        return {**common, **self.run_options()}
 
     def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:
         """True when submitted jobs live only in this Python session."""

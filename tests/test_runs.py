@@ -1191,7 +1191,8 @@ def test_ionq_resume_reuses_the_saved_seed_and_noise_model(tmp_path) -> None:
 
     # A fresh executor with other defaults: no seed and another noise model.
     fresh = _ionq_executor(provider, seed=None, noise_model="aria-1")
-    submit_run(load_run(run.path), fresh, bundle, resubmit=["z"])
+    with pytest.warns(UserWarning, match="Basis 'z'.*keeps its saved settings: seed=11"):
+        submit_run(load_run(run.path), fresh, bundle, resubmit=["z"])
     retried = backend.options_log[-1]
     assert retried["sampler_seed"] == original.job_seed(1, "z")
     assert retried["noise_model"] == original.effective_noise_model != fresh.effective_noise_model
@@ -1209,6 +1210,6 @@ def test_ionq_resume_reuses_the_saved_seed_and_noise_model(tmp_path) -> None:
     stale.manifest = replace(stale.manifest, jobs=(replace(record, metadata=metadata),))
     stale.save()
     calls = stale_backend.calls
-    with pytest.raises(ValueError, match=r"does not store the seed.*rerun=\['z'\]"):
+    with pytest.raises(ValueError, match=r"does not store the settings.*rerun=\['z'\]"):
         submit_run(load_run(stale_run.path), stale_exec, bundle, resubmit=["z"])
     assert stale_backend.calls == calls
