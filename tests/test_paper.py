@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import warnings
 from pathlib import Path
 
@@ -29,9 +30,11 @@ from gauge_simulation.quenched_classes.plotting import (
     plot_reconstruction,
 )
 from gauge_simulation.quenched_classes import reproduce_paper_results
+from gauge_simulation.thermodynamics import reconstruction_table
 
 ROOT = Path(__file__).resolve().parents[1]
-PAPER_CONFIG = ROOT / "notebooks" / "paper_2_quenched_classes" / "configs" / "paper_2x3.json"
+PAPER = ROOT / "notebooks" / "paper_2_quenched_classes"
+PAPER_CONFIG = PAPER / "configs" / "paper_2x3.json"
 
 EXPECTED_TABLE_SHAPES = {
     "circuit_branch_probabilities.csv": (40960, 8),
@@ -94,6 +97,42 @@ def test_resource_table_and_elementary_identity() -> None:
     ].max()
     assert exact_max < 1e-14
     assert linear_max > 1e-3
+
+
+def test_reconstruction_ids_are_stable_and_their_labels_documented() -> None:
+    """Scripts compare releases by ``estimator_id``, so the four ids must never change."""
+
+    classes = pd.DataFrame(
+        {
+            "beta": [0.5, 0.5],
+            "class_id": [0, 1],
+            "annealed_class_weight": [0.6, 0.4],
+            "thermal_energy": [-2.0, -1.0],
+        }
+    )
+    circuit = pd.DataFrame({"beta": [0.5, 0.5], "class_id": [0, 1], "probability": [0.7, 0.3]})
+    prior = pd.DataFrame({"class_id": [0, 1], "quenched_class_weight": [0.5, 0.5]})
+    table = reconstruction_table(classes, circuit, prior).set_index("estimator_id")
+    assert table["energy"].to_dict() == pytest.approx(
+        {
+            "ed_clean_sector": -2.0,
+            "ed_annealed": -1.6,
+            "ed_uniform_quenched": -1.5,
+            "ed_circuit_weighted": -1.7,
+        }
+    )
+
+    # The docs map each id and label to the name of the v0.2.0 paper release.
+    concepts = (ROOT / "docs" / "concepts.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `(.+)` \| `(.+)` \| `(.+)` \|$", concepts, flags=re.MULTILINE)
+    assert {key: label for _, label, key in rows} == table["estimator"].to_dict()
+    walkthrough = json.loads((PAPER / "teaching_walkthrough.ipynb").read_text(encoding="utf-8"))
+    section = next(
+        "".join(cell["source"])
+        for cell in walkthrough["cells"]
+        if cell["source"] and cell["source"][0].startswith("## 11.")
+    )
+    assert all(f"**{label}:**" in section for label in table["estimator"])
 
 
 def test_operator_certification_and_input_state_report() -> None:
