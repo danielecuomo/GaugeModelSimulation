@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timezone
+from itertools import count
 import json
 from pathlib import Path
 from typing import Any
@@ -35,7 +36,9 @@ from .manifest import (
     Run,
     RunManifest,
     _as_run,
+    _circuit_file,
     _protocol_dict,
+    _read_circuits,
     git_info,
     model_description,
     rebuild_bundle,
@@ -55,23 +58,35 @@ def executor_options(executor: Any) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------ plan helpers
-def _plan_circuits(plan: Any) -> tuple[list[QuantumCircuit], list[QuantumCircuit]]:
-    instances = getattr(plan, "instances", None)
-    if instances is not None:  # IonQPlan: one CompiledPlan per input instance
-        return (
-            [item.measured_circuit for item in instances],
-            [item.transpiled_circuit for item in instances],
-        )
-    return [plan.measured_circuit], [plan.transpiled_circuit]
+def _plan_circuits(plan: Any) -> dict[str, list[QuantumCircuit]]:
+    """Circuits of a compile plan, per stage of ``CIRCUIT_STAGES``."""
+
+    instances = getattr(plan, "instances", None)  # IonQPlan: one CompiledPlan per input instance
+    plans = [plan] if instances is None else instances
+    return {
+        "measured": [item.measured_circuit for item in plans],
+        "transpiled": [item.transpiled_circuit for item in plans],
+        "readout_calibration": list(getattr(plan, "calibration_circuits", ())),
+    }
 
 
-def _save_circuits(path: Path, circuits: Sequence[QuantumCircuit]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("wb") as handle:
-        qpy.dump(list(circuits), handle)
-    header = f"# {len(circuits)} circuit(s); drawing of circuit 0\n"
-    drawing = str(circuits[0].draw(output="text", fold=160))
-    path.with_suffix(".txt").write_text(header + drawing + "\n", encoding="utf-8")
+def _save_circuits(
+    run_path: Path, name: str, circuits: Mapping[str, Sequence[QuantumCircuit]]
+) -> None:
+    """Write ``circuits/<name>_<stage>.qpy`` and a drawing for every stage with circuits."""
+
+    (run_path / "circuits").mkdir(parents=True, exist_ok=True)
+    for stage, items in circuits.items():
+        if not items:
+            continue
+        path = _circuit_file(run_path, name, stage)
+        header = f"# {len(items)} circuit(s); drawing of circuit 0\n"
+        drawing = str(items[0].draw(output="text", fold=160))
+        path.with_suffix(".txt").write_text(header + drawing + "\n", encoding="utf-8")
+        partial = path.with_suffix(".tmp")  # an interrupted write leaves no unreadable .qpy
+        with partial.open("wb") as handle:
+            qpy.dump(list(items), handle)
+        partial.replace(path)
 
 
 def _local_backend(executor: Any, plans: Mapping[str, Any]) -> bool:
@@ -135,18 +150,11 @@ def _save_basis_circuits(
     """Write one basis's circuits under ``path/circuits``; return its compile statistics."""
 
     if plan is not None:
-        measured, transpiled = _plan_circuits(plan)
-        stats = plan.to_dict()
-    else:
-        measured, transpiled = [add_final_measurements(bundle, basis)], []
-        stats = circuit_resources(measured[0], "measured")
-    _save_circuits(path / "circuits" / f"{basis}_measured.qpy", measured)
-    if transpiled:
-        _save_circuits(path / "circuits" / f"{basis}_transpiled.qpy", transpiled)
-    calibration_circuits = getattr(plan, "calibration_circuits", ())
-    if calibration_circuits:
-        _save_circuits(path / "circuits" / f"{basis}_readout_calibration.qpy", calibration_circuits)
-    return stats
+        _save_circuits(path, basis, _plan_circuits(plan))
+        return plan.to_dict()
+    measured = add_final_measurements(bundle, basis)
+    _save_circuits(path, basis, {"measured": [measured]})
+    return circuit_resources(measured, "measured")
 
 
 def _input_strategy(executor: Any, bundle: CircuitBundle) -> Any:
@@ -328,7 +336,8 @@ def record_jobs(
     ``status`` overrides the status the jobs report (:func:`submit_run` records
     ``"SUBMITTING"`` before sending a job and ``"INCOMPLETE"`` while a multi-job
     basis is still being submitted).  When a basis already had other jobs, their
-    ids stay in ``metadata["replaced_job_ids"]``.
+    ids stay in ``metadata["replaced_job_ids"]``.  A job submitted by hand must have
+    run the circuits the run was created with: its counts are analysed with them.
     """
 
     with lock_run_dir(run.path):
@@ -511,8 +520,11 @@ def _sending_executors(
     return chosen
 
 
-def _write_submitting_placeholder(run: Run, basis: str, settings: Mapping[str, Any]) -> None:
-    metadata: dict[str, Any] = {"basis": basis, "shots": settings.get("shots", run.manifest.shots)}
+def _write_submitting_placeholder(
+    run: Run, basis: str, settings: Mapping[str, Any], details: Mapping[str, Any]
+) -> None:
+    shots = settings.get("shots", run.manifest.shots)
+    metadata: dict[str, Any] = {"basis": basis, "shots": shots, **details}
     if settings:
         metadata["run_settings"] = {"backend": run.manifest.backend, **settings}
     placeholder = ExecutionJob(
@@ -561,7 +573,7 @@ def _final_submitted_status(run: Run, job: ExecutionJob) -> str:
     return _job_status(job)
 
 
-def _submission_circuits(
+def _submission_plans(
     run: Run, bundle: CircuitBundle, senders: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Compiled plans of the bases that ``senders`` submit whole, checked before sending.
@@ -573,7 +585,7 @@ def _submission_circuits(
     """
 
     created = _created_settings(run.manifest)
-    circuits: dict[str, Any] = {}
+    chosen: dict[str, Any] = {}
     for basis, sender in senders.items():
         settings = _executor_settings(sender)
         as_created = all(created.get(name) == value for name, value in settings.items())
@@ -589,8 +601,44 @@ def _submission_circuits(
             )
         if as_created:
             run.plans.update(plans)
-        circuits.update(plans)
-    return circuits
+        chosen.update(plans)
+    return chosen
+
+
+def _store_circuits(run_path: Path, basis: str, plan: Any) -> str:
+    """Name, in ``circuits/``, of the files with the circuits of ``plan``; written if new.
+
+    ``basis`` for those the run was created with, else ``<basis>_2``, ``<basis>_3``, ...:
+    the circuits of an earlier job are never overwritten.
+    """
+
+    circuits = _plan_circuits(plan)
+    for number in count(1):
+        name = basis if number == 1 else f"{basis}_{number}"
+        stored = {stage: _read_circuits(_circuit_file(run_path, name, stage)) for stage in circuits}
+        if stored == circuits:
+            break
+        if not any(stored.values()):
+            _save_circuits(run_path, name, circuits)
+            break
+    return name
+
+
+def _circuit_details(run: Run, executor: Any, basis: str, plan: Any) -> dict[str, Any]:
+    """What the record of a job must say about its circuits, saved before it is sent.
+
+    Nothing if they are those the run was created with. Otherwise the name of their files
+    and, if the run has a calibration snapshot, one of the qubits they use: the run's
+    covers only the original ones.
+    """
+
+    name = _store_circuits(run.path, basis, plan)
+    if name == basis:
+        return {}
+    details = {"circuit_files": name}
+    if run.manifest.calibration is not None:
+        details["calibration_snapshot"] = _calibration(executor, {basis: plan})
+    return details
 
 
 def _submit_basis(
@@ -657,6 +705,8 @@ def submit_run(
     IBM plans recorded by :func:`create_run` in this session are submitted
     as compiled (``submit_plan``); other executors resubmit from the bundle
     (IonQ recompiles for the real backend with the same seeded instances).
+    Compiled circuits that differ from the stored ones are saved before the job is
+    sent, and its record names them (:meth:`Run.circuit_path`).
     The executor's submission lock applies.  Returns the jobs this call submitted.
     """
 
@@ -687,19 +737,26 @@ def submit_run(
             plan_list.append((basis, retry_groups))
         # Every check of settings, device and circuits comes before the first provider call.
         senders = _sending_executors(run, executor, [basis for basis, _ in plan_list], whole)
-        circuits = _submission_circuits(
+        plans = _submission_plans(
             run, bundle, {basis: senders[basis] for basis, groups in plan_list if groups is None}
         )
+        details = {
+            basis: _circuit_details(run, senders[basis], basis, plan)
+            for basis, plan in plans.items()
+        }
         for basis, retry_groups in plan_list:
             sender = senders[basis]
             previous = run.manifest.job(basis)
 
             def save_progress(job: ExecutionJob, target: str = basis) -> None:
+                job.metadata.update(details.get(target, {}))
                 _record_jobs_unlocked(run, {target: job}, status=_progress_status(job))
 
             wrote_placeholder = False
             if retry_groups is None and not resume_hook and not run.manifest.local_backend:
-                _write_submitting_placeholder(run, basis, _executor_settings(sender))
+                _write_submitting_placeholder(
+                    run, basis, _executor_settings(sender), details.get(basis, {})
+                )
                 wrote_placeholder = True
             try:
                 if retry_groups is not None:
@@ -707,16 +764,15 @@ def submit_run(
                         bundle, basis, previous, retry_groups, on_job=save_progress
                     )
                 else:
-                    job = _submit_basis(sender, bundle, basis, circuits.get(basis), save_progress)
+                    job = _submit_basis(sender, bundle, basis, plans.get(basis), save_progress)
             except PermissionError:
                 if wrote_placeholder:
                     _restore_job_record_unlocked(run, basis, previous)
                 raise
             jobs[basis] = job
-            if job.job_ids and all(job.job_ids):
-                # Save the accepted ids before asking the provider for their status, so
-                # an interrupted status lookup leaves a job that can be retrieved.
-                _record_jobs_unlocked(run, {basis: job}, status=_progress_status(job))
+            # Save the accepted ids before asking the provider for their status, so an
+            # interrupted status lookup leaves a job that can be retrieved.
+            save_progress(job)
             _record_jobs_unlocked(run, {basis: job}, status=_final_submitted_status(run, job))
     return jobs
 

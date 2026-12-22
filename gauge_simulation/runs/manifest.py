@@ -48,7 +48,9 @@ class JobRecord:
     keeps what re-fetching and resuming need (the ``run_settings`` the jobs were
     sent with; IonQ job grouping, per-slot ``job_statuses``, instance shots and
     basis bits) and, after a resubmission, the ``replaced_job_ids`` of the
-    earlier jobs.
+    earlier jobs. A job that ran other circuits than the run was created with
+    names them in ``circuit_files`` (:meth:`Run.circuit_path`) and has the
+    ``calibration_snapshot`` of its own qubits.
     """
 
     basis: str
@@ -211,18 +213,26 @@ class Run:
         return self.manifest
 
     def circuit_path(self, basis: str, stage: str = "measured") -> Path:
+        """File of the circuits of one basis: those its current job ran.
+
+        ``circuits/<basis>_<stage>.qpy``, written by :func:`create_run`, unless the job's
+        record names other files (``metadata["circuit_files"]``, e.g. ``"x_2"``): a
+        ``rerun`` can use another layout, and a new calibration can move a retry.
+        IonQ circuits are compiled at submission, so for IonQ these are always the ones
+        of :func:`create_run`; the record of a job has its input instances
+        (``metadata["instance_basis_bits"]``), and results are read with them.
+        """
+
         if stage not in CIRCUIT_STAGES:
             raise ValueError(f"stage must be one of {list(CIRCUIT_STAGES)}.")
-        return self.path / "circuits" / f"{check_basis(basis)}_{stage}.qpy"
+        record = self.manifest.job(basis)
+        name = record.metadata.get("circuit_files") if record is not None else None
+        return _circuit_file(self.path, name or check_basis(basis), stage)
 
     def load_circuits(self, basis: str, stage: str = "measured") -> list[QuantumCircuit]:
-        """Stored circuits of one basis and stage (empty if none were stored)."""
+        """Circuits in :meth:`circuit_path` (empty if none were stored)."""
 
-        path = self.circuit_path(basis, stage)
-        if not path.exists():
-            return []
-        with path.open("rb") as handle:
-            return list(qpy.load(handle))
+        return _read_circuits(self.circuit_path(basis, stage))
 
     def counts_path(self, basis: str) -> Path:
         return self.path / "counts" / f"{check_basis(basis)}.json"
@@ -401,6 +411,17 @@ class Run:
         from ..display import run_html
 
         return run_html(self)
+
+
+def _circuit_file(run_path: Path, name: str, stage: str) -> Path:
+    return run_path / "circuits" / f"{name}_{stage}.qpy"
+
+
+def _read_circuits(path: Path) -> list[QuantumCircuit]:
+    if not path.exists():
+        return []
+    with path.open("rb") as handle:
+        return list(qpy.load(handle))
 
 
 def _as_run(run: Run | str | Path) -> Run:

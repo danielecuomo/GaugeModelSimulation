@@ -43,18 +43,29 @@ def _load_same_job_calibrations(
     return {}, None
 
 
-def _load_snapshot_readout(run: Run) -> tuple[Any, str | None]:
-    """Build :class:`ReadoutErrors` from the manifest's calibration snapshot, if any."""
+def _load_snapshot_readout(
+    run: Run, available: Mapping[str, Mapping[str, int]]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """:class:`ReadoutErrors` per basis from the calibration snapshots, if any.
+
+    The snapshot of the basis's job when it has its own (it ran other circuits than the
+    run was created with), else the manifest's.
+    """
 
     from ..mitigation import ReadoutErrors
 
-    stored = run.manifest.calibration
-    if not (stored and "error" not in stored and stored.get("qubits")):
-        return None, None
-    try:
-        return ReadoutErrors.from_calibration_snapshot(stored), None
-    except (ValueError, KeyError, TypeError) as exc:
-        return None, f"{type(exc).__name__}: {exc}"
+    errors: dict[str, Any] = {}
+    for basis in available:
+        record = run.manifest.job(basis)
+        own = record.metadata.get("calibration_snapshot") if record is not None else None
+        stored = own or run.manifest.calibration
+        if not (stored and "error" not in stored and stored.get("qubits")):
+            return None, None
+        try:
+            errors[basis] = ReadoutErrors.from_calibration_snapshot(stored)
+        except (ValueError, KeyError, TypeError) as exc:
+            return None, f"{type(exc).__name__}: {exc}"
+    return errors, None
 
 
 def _resolve_readout_mode(
@@ -77,7 +88,7 @@ def _resolve_readout_mode(
         if cal_error is not None:
             return None, {}, None, cal_error
     snapshot, snapshot_error = (
-        _load_snapshot_readout(run) if readout in ("auto", "snapshot") else (None, None)
+        _load_snapshot_readout(run, available) if readout in ("auto", "snapshot") else (None, None)
     )
     if calibrations:
         return calibrations, calibrations, snapshot, None
@@ -170,9 +181,10 @@ def analyse_run(
 
     * ``"auto"``: the same-job readout calibration when every analysed job
       has one (IBM ``readout_calibration``; its binomial uncertainty enters
-      the standard errors), otherwise the manifest's calibration snapshot
-      (IBM runs; symmetric errors for fake/Aer backends, ``prob_meas*`` for
-      devices and the device-like emulator);
+      the standard errors), otherwise the manifest's calibration snapshot, or
+      the job's own if it ran other circuits (IBM runs; symmetric errors for
+      fake/Aer backends, ``prob_meas*`` for devices and the device-like
+      emulator);
     * ``"calibration"`` / ``"snapshot"``: only that source;
     * ``None``: no mitigation;
     * a :class:`..mitigation.ReadoutErrors`, a
@@ -259,7 +271,10 @@ def _readout_label(readout: Any) -> str:
         kinds = {type(source).__name__ for source in readout.values()}
         if kinds == {"ReadoutCalibration"}:
             return f"same-job readout calibration ({names} jobs)"
-        return f"per-basis readout errors ({names})"
+        labels = {basis: _readout_label(source) for basis, source in sorted(readout.items())}
+        if len(set(labels.values())) == 1:
+            return next(iter(labels.values()))
+        return "; ".join(f"{basis}: {label}" for basis, label in labels.items())
     return str(getattr(readout, "source", readout))
 
 
@@ -298,7 +313,9 @@ def _mitigated_comparison(
     return {"summary": summary, "tables": tables}
 
 
-def _calibration_table(calibrations: Mapping[str, Any], snapshot: Any) -> pd.DataFrame:
+def _calibration_table(
+    calibrations: Mapping[str, Any], snapshot: Mapping[str, Any] | None
+) -> pd.DataFrame:
     """Per job and qubit: same-job estimates, their errors and the snapshot's values."""
 
     frames = []
@@ -307,7 +324,7 @@ def _calibration_table(calibrations: Mapping[str, Any], snapshot: Any) -> pd.Dat
         frame.insert(0, "basis", basis)
         if snapshot is not None:
             for name in ("p1_given_0", "p0_given_1"):
-                published = getattr(snapshot, name)
+                published = getattr(snapshot[basis], name)
                 frame[f"snapshot_{name}"] = [published.get(int(q), np.nan) for q in frame["qubit"]]
                 frame[f"drift_z_{name}"] = (
                     frame[name] - frame[f"snapshot_{name}"]

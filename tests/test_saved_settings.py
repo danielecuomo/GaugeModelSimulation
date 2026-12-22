@@ -1,8 +1,9 @@
-"""Retries of a saved run repeat the settings its jobs were sent with.
+"""The jobs of a saved run keep their own settings and circuits.
 
 A retry usually comes from a later session, whose executor can have other defaults.
 The provider stand-ins record every job they are given, so a test can compare the
-retried job with the original one. Nothing contacts a provider or runs a circuit.
+retried job with the original one, or a result with the job that gave it. Nothing
+contacts a provider or runs a circuit.
 """
 
 from __future__ import annotations
@@ -11,7 +12,10 @@ from dataclasses import replace
 import inspect
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
+from qiskit.primitives import BitArray, DataBin, SamplerPubResult
 from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
 from qiskit_aer import AerSimulator
@@ -26,12 +30,44 @@ from gauge_simulation.executors import (
     IonQExecutor,
 )
 from gauge_simulation.executors.base import active_qubits
-from gauge_simulation.runs import SUBMITTING, create_run, load_run, submit_run
-from gauge_simulation.workflows import heavy_hex_bundle, heavy_hex_patch
+from gauge_simulation.mitigation import ReadoutErrors, ReadoutMitigator, measured_qubits
+from gauge_simulation.runs import (
+    SUBMITTING,
+    analyse_run,
+    create_run,
+    fetch_results,
+    load_run,
+    record_jobs,
+    submit_run,
+)
+from gauge_simulation.workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
+
+
+class _Results(list):
+    """Pseudo-random results of a job, always the same: SamplerV2 pubs, or counts (IonQ)."""
+
+    def __init__(self, job: dict, seed: int) -> None:
+        super().__init__()
+        rng = np.random.default_rng(seed)
+        ones = {"readout_calibration_0": 0.05, "readout_calibration_1": 0.95}
+        for circuit in job["circuits"]:
+            data = {
+                register.name: BitArray.from_bool_array(
+                    rng.random((job["shots"], register.size)) < ones.get(circuit.name, 0.3)
+                )
+                for register in circuit.cregs
+            }
+            self.append(SamplerPubResult(DataBin(**data)))
+
+    def get_counts(self, position: int) -> dict[str, int]:
+        return self[position].join_data().get_counts()
 
 
 class _JobLog:
-    """Records every job; ``outcomes`` are the statuses of the first ones (then QUEUED)."""
+    """Records every job; ``outcomes`` are the statuses of the first ones (then QUEUED).
+
+    It is also the executor that retrieves them, finished, in a later session.
+    """
 
     def __init__(self, *outcomes: str) -> None:
         self.outcomes = list(outcomes)
@@ -43,7 +79,16 @@ class _JobLog:
         outcome = self.outcomes.pop(0) if self.outcomes else "QUEUED"
         if outcome == "TIMEOUT":
             raise TimeoutError("The provider did not answer.")
-        return SimpleNamespace(job_id=lambda: identifier, status=lambda: outcome)
+        finished = self.retrieve_job(identifier)
+        return SimpleNamespace(
+            job_id=lambda: identifier, status=lambda: outcome, result=finished.result
+        )
+
+    def retrieve_job(self, identifier: str) -> SimpleNamespace:
+        number = int(identifier.removeprefix("job-"))
+        return SimpleNamespace(
+            status=lambda: "DONE", result=lambda: _Results(self.sent[number - 1], seed=number)
+        )
 
 
 class _IonQDevice(AerSimulator):
@@ -57,8 +102,10 @@ class _IonQDevice(AerSimulator):
 
 
 class _IBMDevice(GenericBackendV2):
-    def __init__(self, log: _JobLog, name: str) -> None:
-        super().__init__(8, coupling_map=CouplingMap.from_line(8), seed=5)
+    """A line of 8 qubits; ``calibration`` seeds its error rates."""
+
+    def __init__(self, log: _JobLog, name: str, calibration: int = 5) -> None:
+        super().__init__(8, coupling_map=CouplingMap.from_line(8), seed=calibration)
         self.log, self.name = log, name
 
 
@@ -474,3 +521,149 @@ def test_the_attempt_is_saved_with_its_settings_before_the_call(tmp_path) -> Non
     z, x = (load_run(run.path).manifest.job(basis) for basis in ("z", "x"))
     assert x.status == SUBMITTING and x.metadata["run_settings"] == z.metadata["run_settings"]
     assert x.metadata["run_settings"]["backend"] == "ibm_alpha"
+
+
+# ------------------------------------------------- results are read with what their job ran
+@pytest.mark.parametrize("calibrated", [False, True], ids=["snapshot", "same-job-calibration"])
+@pytest.mark.parametrize(
+    "layouts, calibrations, options",
+    [
+        pytest.param(((0, 1, 2, 3, 4), (3, 4, 5, 6, 7)), (5, 5), {"rerun": ["x"]}, id="rerun"),
+        pytest.param(
+            ((0, 1, 2, 3, 4), (4, 3, 2, 1, 0)), (5, 5), {"rerun": ["x"]}, id="rerun-same-qubits"
+        ),
+        pytest.param((None, None), (5, 6), {}, id="retry-moved-by-a-new-calibration"),
+    ],
+)
+def test_ibm_results_use_the_circuit_their_job_ran(
+    tmp_path, layouts, calibrations, options, calibrated
+) -> None:
+    """X is sent again and lands on other qubits than the circuit the run was created with."""
+
+    log = _JobLog("DONE", "ERROR")
+    devices = [_IBMDevice(log, "ibm_alpha", calibration) for calibration in calibrations]
+    first, later = (
+        IBMRuntimeExecutor(
+            backend=device,
+            submit=True,
+            shots=60,
+            optimization_level=1,
+            seed_transpiler=1,
+            initial_layout=layout,
+            readout_calibration=calibrated,
+        )
+        for device, layout in zip(devices, layouts)
+    )
+    predictions = planted_predictions(IBM_BUNDLE.spec, IBM_BUNDLE.protocol.beta)
+    run = create_run(IBM_BUNDLE, first, root=tmp_path, run_id="run", predictions=predictions)
+    submit_run(run, first, IBM_BUNDLE)
+    submit_run(load_run(run.path), later, IBM_BUNDLE, **options)
+    z, failed, x = (job["circuits"][0] for job in log.sent)
+    assert measured_qubits(x) != measured_qubits(failed) == measured_qubits(z)
+
+    # From here on there is only the run directory, as in a later session.
+    load_run(run.path).refresh(executor=log)
+    fetched = fetch_results(load_run(run.path), executor=log)
+    saved = load_run(run.path)
+    for basis, circuit in (("z", z), ("x", x)):
+        assert saved.load_circuits(basis, "transpiled") == [circuit]
+        assert fetched[basis].transpiled_circuit == circuit
+
+    # Every bit is corrected with the errors of the qubit it was read from.
+    if calibrated:
+        errors = {basis: saved.load_readout_calibration(basis) for basis in ("z", "x")}
+    else:
+        errors = {
+            basis: ReadoutErrors.from_backend(device, measured_qubits(circuit))
+            for basis, device, circuit in (("z", devices[0], z), ("x", devices[1], x))
+        }
+    expected = ReadoutMitigator(IBM_BUNDLE, errors, {"z": z, "x": x}).comparison(
+        fetched["z"].counts, fetched["x"].counts
+    )
+    result = analyse_run(saved)
+    pd.testing.assert_frame_equal(result["tables"]["readout_mitigated_comparison"], expected)
+    if calibrated:  # compared with a snapshot of the same qubits
+        table = result["tables"]["readout_calibration"]
+        assert table["snapshot_p1_given_0"].notna().all()
+
+
+def test_every_circuit_a_job_ran_is_kept(tmp_path) -> None:
+    log = _JobLog("DONE", "ERROR", "ERROR", "TIMEOUT")
+    saved, other = _ibm(log, **IBM_SAVED), _ibm(log, **IBM_OTHER)
+    path = _submit(tmp_path, saved, IBM_BUNDLE)
+
+    def stored() -> list[str]:
+        return sorted(file.name for file in (path / "circuits").glob("*.qpy"))
+
+    def circuits() -> list:
+        run = load_run(path)
+        return run.load_circuits("x", "transpiled") + run.load_circuits("x", "readout_calibration")
+
+    created = stored()
+    assert created == ["x_measured.qpy", "x_transpiled.qpy", "z_measured.qpy", "z_transpiled.qpy"]
+    submit_run(load_run(path), saved, IBM_BUNDLE)  # a retry with the same circuit
+    assert stored() == created and circuits() == log.sent[2]["circuits"]
+
+    # Other circuits are saved before the call: this job may be running at the provider.
+    with pytest.raises(TimeoutError):
+        submit_run(load_run(path), other, IBM_BUNDLE, rerun=["x"])
+    assert load_run(path).manifest.job("x").metadata["circuit_files"] == "x_2"
+    assert len(log.sent[3]["circuits"]) == 3 and circuits() == log.sent[3]["circuits"]
+    new = ["x_2_measured.qpy", "x_2_readout_calibration.qpy", "x_2_transpiled.qpy"]
+    assert stored() == new + created
+
+    # Back to the first circuit, then to the second: nothing is stored twice or overwritten.
+    for executor, sent in ((saved, 4), (other, 5)):
+        handles = submit_run(load_run(path), executor, IBM_BUNDLE, rerun=["x"])
+        assert circuits() == log.sent[sent]["circuits"]
+        record_jobs(load_run(path), handles)  # the returned jobs name their circuits too
+        assert circuits() == log.sent[sent]["circuits"]
+    assert stored() == new + created and len(log.sent) == 6
+
+
+def test_a_locked_rerun_keeps_the_job_and_its_circuit(tmp_path) -> None:
+    log = _JobLog()
+    path = _submit(tmp_path, _ibm(log, **IBM_SAVED), IBM_BUNDLE)
+    manifest = _manifest_text(path)
+    locked = IBMRuntimeExecutor(backend=_IBMDevice(log, "ibm_alpha"), **IBM_OTHER)
+    with pytest.raises(PermissionError):
+        submit_run(load_run(path), locked, IBM_BUNDLE, rerun=["x"])
+    assert len(log.sent) == 2 and _manifest_text(path) == manifest
+    assert load_run(path).load_circuits("x", "transpiled") == log.sent[1]["circuits"]
+
+
+def test_a_local_run_submitted_again_keeps_its_new_circuits(tmp_path, monkeypatch) -> None:
+    """Local runs submit every basis again, with the executor they are given."""
+
+    monkeypatch.setattr(_IBMDevice, "__module__", "fake_provider")
+    log = _JobLog()
+    path = _submit(tmp_path, _ibm(log, **IBM_SAVED), IBM_BUNDLE)
+    jobs = submit_run(load_run(path), _ibm(log, **IBM_OTHER), IBM_BUNDLE)
+    fetched = fetch_results(load_run(path), jobs=jobs)
+    for basis, job in zip(("z", "x"), log.sent[2:], strict=True):
+        assert load_run(path).load_circuits(basis, "transpiled") == job["circuits"][:1]
+        assert fetched[basis].transpiled_circuit == job["circuits"][0]
+
+
+@pytest.mark.parametrize("seed", [42, None])
+def test_ionq_results_have_the_seed_and_the_input_of_their_job(tmp_path, seed) -> None:
+    log = _JobLog()
+    settings = {"shots": 60, "input_instances": 2, "noise_model": "aria-1"}
+    path = _submit(tmp_path, _ionq(log, seed=11, **settings), IONQ_BUNDLE)
+    executor = _ionq(log, seed=seed, **settings)
+    jobs = submit_run(load_run(path), executor, IONQ_BUNDLE, rerun=["x"])
+
+    fetched = fetch_results(load_run(path), executor=log)
+    assert (fetched["z"].seed, fetched["x"].seed) == (11, seed)
+    collected = jobs["x"].result()  # in the session that sent the job
+    assert fetched["x"].measured_circuit == collected.measured_circuit
+    assert fetched["x"].counts == collected.counts
+
+    # A record that names no seed (saved by an earlier version) has that of the run.
+    run = load_run(path)
+    record = run.manifest.job("x")
+    names = {key: value for key, value in record.metadata["run_settings"].items() if key != "seed"}
+    old = replace(record, metadata={**record.metadata, "run_settings": names})
+    run.manifest = replace(run.manifest, jobs=(run.manifest.job("z"), old))
+    run.save()
+    assert fetch_results(load_run(path), executor=log, refetch=True)["x"].seed == 11

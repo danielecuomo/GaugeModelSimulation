@@ -368,8 +368,8 @@ def _variants_from_metadata(
     required = ("job_groups", "instance_shots", "instance_basis_bits")
     if not all(key in metadata for key in required):
         raise ValueError(
-            "Cannot resume IonQ basis: JobRecord.metadata must contain job_groups, "
-            "instance_shots, and instance_basis_bits."
+            "This IonQ job record cannot be used: its metadata must contain job_groups, "
+            "instance_shots and instance_basis_bits."
         )
     groups = tuple(tuple(int(index) for index in group) for group in metadata["job_groups"])
     instance_shots = tuple(int(value) for value in metadata["instance_shots"])
@@ -1028,28 +1028,24 @@ class IonQExecutor(BackendExecutor):
         status = combine_job_statuses(statuses)
         if status != "DONE":
             return status, None, None
+        # After a rerun, the instances and the seed are the job's own, not the run's.
         metadata = record.metadata
-        groups = [tuple(int(index) for index in group) for group in metadata["job_groups"]]
-        instance_shots = [int(value) for value in metadata["instance_shots"]]
-        bits = [
-            None if value is None else tuple(int(bit) for bit in str(value))
-            for value in metadata["instance_basis_bits"]
-        ]
-        measured = run.load_circuits(record.basis, "measured")
-        if len(measured) != len(instance_shots):
-            measured = [measured[0]] * len(instance_shots)  # all instances share registers
+        variants, groups, instance_shots, bits = _variants_from_metadata(bundle, metadata)
+        settings = metadata.get("run_settings") or {}
         execution = execution_from_ionq_results(
             [job.result() for job in raw_jobs],
             bundle=bundle,
             basis=record.basis,
-            measured_circuits=measured,
+            measured_circuits=[
+                add_final_measurements(variant, basis=record.basis) for variant, _ in variants
+            ],
             transpiled_circuits=None,
             job_groups=groups,
             instance_shots=instance_shots,
             instance_basis_bits=bits,
             backend_name=run.manifest.backend,
             job_ids=list(record.job_ids),
-            seed=run.manifest.seed,
+            seed=settings.get("seed", run.manifest.seed),
             metadata={"input_strategy": metadata.get("input_strategy")},
         )
         return status, execution, None
