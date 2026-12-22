@@ -18,6 +18,7 @@ venv/
 
 # Generated experiment output
 runs/
+!gauge_simulation/runs/
 artifacts/
 decoded_counts/
 build/

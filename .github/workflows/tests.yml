@@ -1,0 +1,49 @@
+name: tests
+
+on:
+  # Every other branch is tested through its pull request (one run per commit);
+  # a branch without a pull request gets no run (open a draft one, or run by hand).
+  push:
+    branches: [main]
+  pull_request:
+  # Actions -> tests -> Run workflow: the fast matrix plus the slow suite, any branch.
+  workflow_dispatch:
+  # Weekly on the default branch, to catch new Qiskit/Aer releases within the pins.
+  schedule:
+    - cron: "23 4 * * 1"  # Mondays 04:23 UTC
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[test,ionq]" ruff
+      - name: Lint (pyflakes rules)
+        run: ruff check gauge_simulation tests tools --select F
+      - name: Tests (fast suite; slow and hardware markers are excluded by default)
+        run: python -m pytest -q
+
+  slow:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[test,ionq]"
+      - name: Slow tests (numerical checks, Adisa & Cuomo 2026 tables, quick notebooks)
+        run: python -m pytest -m slow -q

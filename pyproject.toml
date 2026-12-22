@@ -7,11 +7,12 @@ name = "gauge_simulation"
 version = "1.1.0"
 description = "Quantum simulation in imaginary time for gauge-invariant models, including ancilla-resolved TFIM workflows."
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
+requires-python = ">=3.11,<3.15"
 license = { file = "LICENSE" }
 authors = [
     { name = "Daniele Cuomo" },
     { name = "Ibukunoluwa Adisa" },
+    { name = "Guillermo Abad López" },
 ]
 dependencies = [
     "numpy>=1.26",
@@ -25,8 +26,35 @@ dependencies = [
     "qiskit-ibm-runtime>=0.41",
 ]
 
+[project.optional-dependencies]
+ionq = ["qiskit-ionq>=1.1"]
+quantinuum = ["pytket>=2", "pytket-qiskit", "pytket-quantinuum"]
+notebook = ["nbformat>=5.10", "nbclient>=0.10", "ipykernel>=6.29", "jupyterlab>=4"]
+test = ["pytest>=8", "nbformat>=5.10", "nbclient>=0.10", "ipykernel>=6.29"]
+dev = ["gauge_simulation[test,ionq]", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/danielecuomo/GaugeModelSimulation"
+Repository = "https://github.com/danielecuomo/GaugeModelSimulation"
+Issues = "https://github.com/danielecuomo/GaugeModelSimulation/issues"
+Documentation = "https://github.com/danielecuomo/GaugeModelSimulation/blob/main/docs/README.md"
+
 [project.scripts]
-gauge-ite = "gauge_simulation.ancilla_resolved.cli:main"
+gauge-ite = "gauge_simulation.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["gauge_simulation*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -m 'not slow and not hardware'"
+markers = [
+    "slow: multi-second numerical certification checks; run with `-m slow`",
+    "integration: simulator-level end-to-end checks (Aer, fake IBM backends)",
+    "hardware: needs provider credentials or network access; never run by default",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = ["notebooks"]
