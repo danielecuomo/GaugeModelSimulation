@@ -285,12 +285,23 @@ def test_ibm_results_are_fetched_by_job_id_in_a_later_session(tmp_path) -> None:
         x_record.status == "RETRIEVE_FAILED" and "service unavailable" in x_record.metadata["error"]
     )
 
+    queue["job-x"] = _RuntimeJob("RUNNING")  # a later answer clears the old error message
+    assert fetch_results(load_run(run.path), executor=stub) == {}
+    x_record = load_run(run.path).manifest.job("x")
+    assert x_record.status == "RUNNING" and "error" not in x_record.metadata
+
     queue["job-x"] = _RuntimeJob("DONE", ["00000"] * 4, usage=1.0)
     fetched = fetch_results(reloaded, executor=stub)
     assert set(fetched) == {"x"}
     x_record = load_run(run.path).manifest.job("x")
     assert x_record.status == "DONE" and "error" not in x_record.metadata
     assert analyse_run(load_run(run.path))["summary"]["shots"] == {"z": 4, "x": 4}
+
+    queue["job-x"] = _RuntimeJob("DONE", ["11111"] * 4, usage=3.0)  # collected: read only on demand
+    assert fetch_results(load_run(run.path), executor=stub) == {}
+    assert set(fetch_results(load_run(run.path), executor=stub, refetch=True)) == {"z", "x"}
+    again = load_run(run.path)
+    assert again.load_counts("x") == {"11111": 4} and again.manifest.job("x").usage_seconds == 3.0
 
 
 class _StoredJob:
@@ -486,6 +497,7 @@ def test_fetch_and_refresh_refuse_an_executor_of_another_provider(tmp_path) -> N
     )
     spy = SimpleNamespace(provider="aer", retrieve_job=mock.Mock(), fetch_job_record=mock.Mock())
     assert refresh_status(load_run(run.path), executor=spy) == {"z": "QUEUED", "x": "QUEUED"}
+    assert {r.metadata["error"] for r in load_run(run.path).manifest.jobs} == {message}
     assert fetch_results(load_run(run.path), executor=spy) == {}
     spy.retrieve_job.assert_not_called()
     spy.fetch_job_record.assert_not_called()
@@ -932,6 +944,136 @@ def test_stale_in_memory_handle_leaves_replacement_status_and_counts_untouched(t
     z_after = load_run(run.path).manifest.job("z")
     assert z_after.job_ids == ("job-z3",) and z_after.status == "RUNNING"
     assert (run.path / "counts" / "z.json").read_text(encoding="utf-8") == counts_before
+
+
+# ---------------------- two sessions: an answer that arrives after the other one saved (#22)
+ROWS = ["01101", "01101", "00000", "10010"]
+
+
+def _running_ionq_run(tmp_path):
+    """An IonQ run whose basis has two jobs, recorded as running (the backend has their results)."""
+
+    backend = _KeepingIonQBackend()
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
+    executor = IonQExecutor(
+        "simulator",
+        shots=20,
+        input_instances=2,
+        noise_model="ideal",
+        submit=True,
+        seed=11,
+        provider=SimpleNamespace(get_backend=lambda name: backend),
+    )
+    run = create_run(bundle, executor, bases=("z",), root=tmp_path, run_id="ionq")
+    with mock.patch.object(_StoredJob, "status", lambda self: JobStatus.RUNNING):
+        submit_run(run, executor, bundle)
+    record = run.manifest.job("z")
+    assert record.status == "RUNNING" and record.job_ids == ("ionq-1", "ionq-2")
+    return run, executor, bundle, backend
+
+
+def _provider(jobs, meanwhile=None):
+    """Stub provider of the ``jobs`` by id; ``None`` stands for a lost connection.
+
+    ``meanwhile`` runs once, before the first answer gets back: the caller is paused with its
+    old copy of the record while another session works on the same run directory.
+    """
+
+    pending = [meanwhile] if meanwhile is not None else []
+
+    def retrieve_job(job_id):
+        if pending:
+            pending.pop()()
+        if jobs[job_id] is None:
+            raise ConnectionError("provider unreachable")
+        return jobs[job_id]
+
+    return SimpleNamespace(retrieve_job=retrieve_job)
+
+
+def _saved_files(run) -> dict[str, bytes]:
+    paths = [run.manifest_path, *sorted((run.path / "counts").glob("*.json"))]
+    return {path.name: path.read_bytes() for path in paths}
+
+
+@pytest.mark.parametrize("provider", ["ibm", "ionq"])
+@pytest.mark.parametrize("answer", ["RUNNING", "unreachable", "DONE"])
+@pytest.mark.parametrize("ask", [refresh_status, fetch_results])
+def test_a_delayed_answer_never_reverts_a_completed_job(tmp_path, ask, answer, provider) -> None:
+    if provider == "ibm":
+        run = _pending_ibm_run(tmp_path)
+        finished = {f"job-{basis}": _RuntimeJob("DONE", ROWS, usage=2.5) for basis in "zx"}
+        jobs = {"RUNNING": _RuntimeJob("RUNNING"), "DONE": _RuntimeJob("DONE", ROWS)}  # no usage yet
+        late = dict.fromkeys(finished, jobs.get(answer))
+    else:
+        run, _, _, backend = _running_ionq_run(tmp_path)
+        finished = backend.stored
+        late = dict(finished) if answer == "DONE" else dict.fromkeys(finished)
+        if answer == "RUNNING":  # one of the two jobs is done
+            running = SimpleNamespace(status=lambda: JobStatus.RUNNING)
+            late = {"ionq-1": finished["ionq-1"], "ionq-2": running}
+    bases = run.manifest.bases
+    saved_by_b: dict[str, bytes] = {}
+
+    def session_b() -> None:
+        assert set(fetch_results(load_run(run.path), executor=_provider(finished))) == set(bases)
+        saved_by_b.update(_saved_files(run))
+
+    view_a = load_run(run.path)
+    result = ask(view_a, executor=_provider(late, meanwhile=session_b))
+
+    assert saved_by_b and _saved_files(run) == saved_by_b  # status, metadata, counts: every byte
+    after = load_run(run.path)
+    assert view_a.manifest == after.manifest  # session A goes on with what B saved
+    for record in after.manifest.jobs:
+        assert record.status == "DONE" and "error" not in record.metadata
+        assert after.has_counts(record.basis)
+    if ask is refresh_status:
+        assert result == dict.fromkeys(bases, "DONE")
+    else:  # A still gets the results it has fetched itself
+        assert {basis: execution.counts for basis, execution in result.items()} == (
+            {basis: after.load_counts(basis) for basis in bases} if answer == "DONE" else {}
+        )
+
+
+@pytest.mark.parametrize("status", ["RUNNING", "DONE"])
+def test_a_delayed_fetch_adds_only_the_counts_that_are_missing(tmp_path, status) -> None:
+    run = _pending_ibm_run(tmp_path)
+
+    def session_b() -> None:  # only refreshes the status, so it saves no counts
+        seen = _provider(dict.fromkeys(("job-z", "job-x"), _RuntimeJob(status)))
+        assert refresh_status(load_run(run.path), executor=seen) == {"z": status, "x": status}
+
+    late = {"job-z": _RuntimeJob("QUEUED"), "job-x": _RuntimeJob("DONE", ROWS, usage=2.5)}
+    fetched = fetch_results(load_run(run.path), executor=_provider(late, meanwhile=session_b))
+    after = load_run(run.path)
+    assert set(fetched) == {"x"}
+    assert after.manifest.job("z").status == status and not after.has_counts("z")
+    assert after.manifest.job("x").status == "DONE"
+    assert after.manifest.job("x").usage_seconds == 2.5
+    assert after.load_counts("x") == fetched["x"].counts
+
+
+def test_a_delayed_refresh_keeps_a_timed_out_submission_uncertain(tmp_path) -> None:
+    run, executor, bundle, backend = _running_ionq_run(tmp_path)
+    record = run.manifest.job("z")  # as if the submission had stopped after the first job
+    slots = {**record.metadata, "job_statuses": ["RUNNING", "NOT_SUBMITTED"]}
+    interrupted = replace(record, status=INCOMPLETE, job_ids=("ionq-1", ""), metadata=slots)
+    run.manifest = replace(run.manifest, jobs=(interrupted,))
+    run.save()
+
+    def session_b() -> None:  # sends the second job, but gets no answer
+        with mock.patch.object(backend, "run", side_effect=TimeoutError("no answer")):
+            with pytest.raises(TimeoutError):
+                submit_run(load_run(run.path), executor, bundle)
+
+    late = _provider(backend.stored, meanwhile=session_b)
+    assert refresh_status(load_run(run.path), executor=late) == {"z": INCOMPLETE}
+    slots = load_run(run.path).manifest.job("z").metadata["job_statuses"]
+    assert slots == ["RUNNING", SUBMITTING]
+    # Back at NOT_SUBMITTED, the job would be sent, and paid for, a second time.
+    with pytest.raises(ValueError, match="uncertain status"):
+        submit_run(load_run(run.path), executor, bundle)
 
 
 def test_ionq_partial_resume_mixed_statuses_and_unseeded_instances(tmp_path) -> None:
