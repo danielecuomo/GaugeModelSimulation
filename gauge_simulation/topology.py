@@ -27,9 +27,11 @@ from dataclasses import dataclass, field
 from math import prod
 from typing import Any, Iterable, Mapping, Sequence
 
+import numpy as np
 
 Edge = tuple[int, int]
 Cycle = tuple[int, ...]
+_MAX_CYCLE_RANK = 20
 
 
 def _edge(u: int, v: int) -> Edge:
@@ -71,6 +73,20 @@ class _GF2Basis:
 
     def __len__(self) -> int:
         return len(self._pivots)
+
+
+def _walsh_hadamard(values: np.ndarray) -> np.ndarray:
+    """Unnormalised transform ``out[x] = sum_A (-1)^popcount(A & x) values[A]``."""
+
+    array = np.asarray(values, dtype=float).copy()
+    size = array.size
+    half = 1
+    while half < size:
+        array = array.reshape(-1, 2, half)
+        array = np.stack((array[:, 0] + array[:, 1], array[:, 0] - array[:, 1]), axis=1)
+        array = array.reshape(size)
+        half *= 2
+    return array
 
 
 class _CycleSpaceMixin:
@@ -126,6 +142,46 @@ class _CycleSpaceMixin:
             (flux == -1) << index
             for index, flux in enumerate(self.cycle_fluxes(bond_signs))
         )
+
+    def class_fluxes(self, class_id: int) -> tuple[int, ...]:
+        """Cycle fluxes of a class, the inverse of :meth:`class_id`."""
+
+        return tuple(-1 if (class_id >> k) & 1 else 1 for k in range(self.cycle_rank))
+
+    @property
+    def spanning_tree(self) -> tuple[int, ...]:
+        """Bond indices of a spanning tree: each bond in order, unless it closes a loop."""
+
+        component = list(self.vertices)
+        tree = []
+        for index, (u, v) in enumerate(self.edges):
+            if component[u] != component[v]:
+                old, new = component[v], component[u]
+                component = [new if label == old else label for label in component]
+                tree.append(index)
+        return tuple(tree)
+
+    def class_probabilities(self, sign_means: Sequence[float]) -> np.ndarray:
+        r"""Probability of every class when the bond signs are independent and random.
+
+        ``sign_means[b]`` is the average sign of bond ``b``; the result is ordered by
+        ``class_id``. The average of a product of fluxes, :math:`E[\prod_{k\in S}W_k]`, is the
+        product of the averages of the bonds that lie on an odd number of these cycles. A
+        Walsh-Hadamard transform over all sets :math:`S` gives the probabilities.
+        """
+
+        means = np.asarray(sign_means, dtype=float)
+        if means.shape != (self.num_edges,):
+            raise ValueError(f"Expected {self.num_edges} average signs, received {means.shape}.")
+        rank = self.cycle_rank
+        if rank > _MAX_CYCLE_RANK:
+            raise ValueError(f"The 2^{rank} classes exceed the limit of 2^{_MAX_CYCLE_RANK}.")
+        odd = np.zeros((2**rank, self.num_edges), dtype=bool)
+        for k, cycle in enumerate(self.cycle_basis):
+            odd[2**k : 2 ** (k + 1)] = odd[: 2**k]
+            odd[2**k : 2 ** (k + 1), list(cycle)] ^= True
+        averages = np.prod(np.where(odd, means, 1.0), axis=1)
+        return np.clip(_walsh_hadamard(averages) / 2**rank, 0.0, None)
 
     def find_vertex_gauge(
         self,

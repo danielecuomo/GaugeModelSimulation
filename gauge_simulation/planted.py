@@ -132,7 +132,6 @@ PLANTED_BACKEND_NAME = "planted"
 #: Input modes the planted model covers: maximally mixed, or a basis state.
 PLANTED_INPUT_MODES = MAXIMALLY_MIXED_INPUT_MODES | {"zero", "basis"}
 _BASIS_STREAM = {"ancilla": 0, "z": 1, "x": 2}
-_MAX_CYCLE_RANK = 20
 
 
 def _term_angles(spec: TFIMSpec, beta: float, angle_mapping: str) -> np.ndarray:
@@ -300,20 +299,6 @@ def cycle_flux_expectations(
     )
 
 
-def _walsh_hadamard(values: np.ndarray) -> np.ndarray:
-    """Unnormalised transform ``out[x] = sum_A (-1)^popcount(A & x) values[A]``."""
-
-    array = np.asarray(values, dtype=float).copy()
-    size = array.size
-    half = 1
-    while half < size:
-        array = array.reshape(-1, 2, half)
-        array = np.stack((array[:, 0] + array[:, 1], array[:, 0] - array[:, 1]), axis=1)
-        array = array.reshape(size)
-        half *= 2
-    return array
-
-
 def native_class_probabilities(
     spec: TFIMSpec,
     beta: float,
@@ -329,25 +314,10 @@ def native_class_probabilities(
     """
 
     lattice = spec.lattice
-    rank = lattice.cycle_rank
-    if rank > _MAX_CYCLE_RANK:
-        raise ValueError(
-            f"native_class_probabilities enumerates 2^cycle_rank flux patterns; "
-            f"cycle_rank={rank} exceeds the limit {_MAX_CYCLE_RANK}."
-        )
     means = effective_sign_means(spec, beta, angle_mapping)
-    incidence = np.zeros((rank, lattice.num_edges), dtype=bool)
-    for k, cycle in enumerate(lattice.cycle_basis):
-        incidence[k, list(cycle)] = True
-    combined = np.zeros((2**rank, lattice.num_edges), dtype=bool)
-    for subset in range(1, 2**rank):
-        lowest = (subset & -subset).bit_length() - 1
-        combined[subset] = combined[subset ^ (1 << lowest)] ^ incidence[lowest]
-    characteristic = np.prod(np.where(combined, means[None, :], 1.0), axis=1)
-    probabilities = np.clip(_walsh_hadamard(characteristic) / 2**rank, 0.0, None)
     rows = []
-    for class_id, probability in enumerate(probabilities):
-        fluxes = tuple(-1 if (class_id >> k) & 1 else 1 for k in range(rank))
+    for class_id, probability in enumerate(lattice.class_probabilities(means)):
+        fluxes = lattice.class_fluxes(class_id)
         rows.append(
             {
                 "beta": float(beta),

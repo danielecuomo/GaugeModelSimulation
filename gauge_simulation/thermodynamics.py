@@ -36,14 +36,29 @@ def thermal_quantities_from_eigenvalues(
     }
 
 
+def branch_spectrum(
+    spec: TFIMSpec, bond_signs: Sequence[int], field_signs: Sequence[int]
+) -> np.ndarray:
+    """Sorted eigenvalues of one branch Hamiltonian.
+
+    The Hamiltonian is real and commutes with the flip of all spins (state ``z`` to
+    ``2**n - 1 - z``), so it splits into two blocks of half the size, one per parity.
+    """
+
+    hamiltonian = spec.branch_hamiltonian(bond_signs, field_signs).real
+    half = len(hamiltonian) // 2
+    same, flipped = hamiltonian[:half, :half], hamiltonian[:half, half:][:, ::-1]
+    even, odd = np.linalg.eigvalsh(same + flipped), np.linalg.eigvalsh(same - flipped)
+    return np.sort(np.concatenate((even, odd)))
+
+
 def branch_thermodynamics(
     spec: TFIMSpec,
     bond_signs: Sequence[int],
     field_signs: Sequence[int],
     beta: float,
 ) -> dict:
-    hamiltonian = spec.branch_hamiltonian(bond_signs, field_signs)
-    eigenvalues = np.linalg.eigvalsh(hamiltonian)
+    eigenvalues = branch_spectrum(spec, bond_signs, field_signs)
     return {
         **thermal_quantities_from_eigenvalues(eigenvalues, beta),
         "eigenvalues": eigenvalues,
@@ -52,32 +67,38 @@ def branch_thermodynamics(
 
 def class_representatives(
     spec: TFIMSpec,
-    max_bonds: int = 16,
+    max_classes: int = 4096,
 ) -> pd.DataFrame:
-    """Enumerate one effective bond representative for every cycle class."""
+    """One effective bond pattern for every cycle class, and how many patterns the class has.
 
-    if spec.num_bond_terms > max_bonds:
+    A change of vertex signs can make all bonds of a spanning tree +1. The signs of the other
+    bonds then name the class, so each class has exactly one such pattern. With
+    ``lattice.spanning_tree`` it is the first pattern of its class in the order of
+    ``itertools.product((1, -1), repeat=num_bond_terms)``.
+    """
+
+    lattice = spec.lattice
+    if lattice.num_classes > max_classes:
         raise ValueError(
-            f"Class enumeration is limited to {max_bonds} bonds; "
-            f"this model has {spec.num_bond_terms}."
+            f"Class enumeration is limited to {max_classes} classes; "
+            f"this lattice has {lattice.num_classes}."
         )
-    classes: dict[tuple[int, ...], dict] = {}
-    for bond_signs in product((1, -1), repeat=spec.num_bond_terms):
-        fluxes = spec.lattice.cycle_fluxes(bond_signs)
-        entry = classes.setdefault(
-            fluxes,
+    tree = lattice.spanning_tree
+    rows = []
+    for bond_signs in product(*((1,) if b in tree else (1, -1) for b in range(lattice.num_edges))):
+        fluxes = lattice.cycle_fluxes(bond_signs)
+        rows.append(
             {
-                "class_id": spec.lattice.class_id(bond_signs),
+                "class_id": lattice.class_id(bond_signs),
                 "cycle_fluxes": fluxes,
-                "plaquette_fluxes": spec.lattice.plaquette_fluxes(bond_signs),
-                "flux_label": spec.lattice.format_fluxes(fluxes),
-                "representative_bond_signs": tuple(bond_signs),
-                "bond_multiplicity": 0,
-            },
+                "plaquette_fluxes": lattice.plaquette_fluxes(bond_signs),
+                "flux_label": lattice.format_fluxes(fluxes),
+                "representative_bond_signs": bond_signs,
+                "bond_multiplicity": 2 ** len(tree),
+            }
         )
-        entry["bond_multiplicity"] += 1
 
-    table = pd.DataFrame(classes.values()).sort_values("class_id").reset_index(drop=True)
+    table = pd.DataFrame(rows).sort_values("class_id").reset_index(drop=True)
     table["representative_field_signs"] = [
         (1,) * spec.num_system_qubits
     ] * len(table)
@@ -90,7 +111,7 @@ def class_representatives(
 def exact_class_thermodynamics(
     spec: TFIMSpec,
     beta_values: Sequence[float],
-    max_system_qubits: int = 10,
+    max_system_qubits: int = 12,
 ) -> pd.DataFrame:
     """Compute exact Gibbs quantities for every gauge-flux class."""
 
@@ -108,11 +129,11 @@ def exact_class_thermodynamics(
     representatives = class_representatives(spec)
     rows = []
     for class_row in representatives.to_dict("records"):
-        hamiltonian = spec.branch_hamiltonian(
+        eigenvalues = branch_spectrum(
+            spec,
             class_row["representative_bond_signs"],
             class_row["representative_field_signs"],
         )
-        eigenvalues = np.linalg.eigvalsh(hamiltonian)
         for beta in beta_values:
             rows.append(
                 {
@@ -197,25 +218,19 @@ def class_prior_from_random_bonds(
 
     if not 0 <= p_negative <= 1:
         raise ValueError("p_negative must lie in [0, 1].")
-    weights: dict[int, float] = {}
-    metadata: dict[int, dict] = {}
-    for bonds in product((1, -1), repeat=spec.num_bond_terms):
-        negatives = sum(sign == -1 for sign in bonds)
-        probability = p_negative**negatives * (1 - p_negative) ** (
-            spec.num_bond_terms - negatives
+    lattice = spec.lattice
+    probabilities = lattice.class_probabilities([1 - 2 * p_negative] * lattice.num_edges)
+    rows = []
+    for class_id, probability in enumerate(probabilities):
+        fluxes = lattice.class_fluxes(class_id)
+        rows.append(
+            {
+                "class_id": class_id,
+                "cycle_fluxes": fluxes,
+                "flux_label": lattice.format_fluxes(fluxes),
+                "quenched_class_weight": float(probability),
+            }
         )
-        class_id = spec.lattice.class_id(bonds)
-        fluxes = spec.lattice.cycle_fluxes(bonds)
-        weights[class_id] = weights.get(class_id, 0.0) + probability
-        metadata[class_id] = {
-            "class_id": class_id,
-            "cycle_fluxes": fluxes,
-            "flux_label": spec.lattice.format_fluxes(fluxes),
-        }
-    rows = [
-        {**metadata[class_id], "quenched_class_weight": probability}
-        for class_id, probability in sorted(weights.items())
-    ]
     table = pd.DataFrame(rows)
     table["quenched_class_weight"] /= table["quenched_class_weight"].sum()
     return table

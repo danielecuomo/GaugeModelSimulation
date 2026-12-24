@@ -125,7 +125,8 @@ print(class_table)
 ```
 
 The table includes the class flux label, ground-state energy, Gibbs energy,
-partition function, multiplicity weight, and annealed class weight.
+partition function, multiplicity weight, and annealed class weight. It works for lattices
+with up to 12 spins and 4096 classes, for example a periodic 3×3 lattice.
 
 ## Quenched free-energy reconstruction
 
