@@ -38,6 +38,7 @@ def written_columns(tmp_path_factory) -> dict[str, set[str]]:
     folder = tmp_path_factory.mktemp("tables")
     model = ["--rows", "2", "--cols", "2", "--beta", "0.75"]
     assert main(["quickstart", *model, "--output", str(folder)]) == 0
+    assert main(["draw", *model, "--no-png", "--output", str(folder / "circuits")]) == 0
     run = ["run", *model, "--observable", "energy", "--shots", "50", "--save", "--no-png"]
     assert main([*run, "--output-root", str(folder)]) == 0
     square = TFIMSpec.rectangular(2, 2)  # the paper's 2x3 lattice takes minutes

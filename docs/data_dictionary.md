@@ -1,10 +1,10 @@
 # Data dictionary: the CSV tables
 
 This dictionary describes every column of the CSV tables written by
-`gauge-ite run --save`, `gauge-ite classify`, `gauge-ite quickstart --output`, and
-`gauge-ite paper`. The run folders of hardware runs (`manifest.json`, job records,
-calibration snapshots, and tables of the analysis) are described in
-[`hardware.md`](hardware.md).
+`gauge-ite run --save`, `gauge-ite classify`, `gauge-ite quickstart --output`,
+`gauge-ite draw`, and `gauge-ite paper`. The run folders of hardware runs
+(`manifest.json`, job records, calibration snapshots, and tables of the analysis)
+are described in [`hardware.md`](hardware.md).
 
 An empty cell means that the value is unknown or not defined.
 
@@ -104,6 +104,16 @@ compilation for the backend.
 | `logical_two_qubit_gates`, `measured_two_qubit_gates`, `transpiled_two_qubit_gates` | Number of two-qubit gates |
 | `logical_two_qubit_gate_counts`, `measured_two_qubit_gate_counts`, `transpiled_two_qubit_gate_counts` | The same for each gate name, as JSON |
 | `logical_dynamic`, `measured_dynamic`, `transpiled_dynamic` | Whether the circuit measures or resets qubits before its end |
+
+## `architecture_resources.csv`
+
+Written by `gauge-ite draw`: one row per circuit architecture.
+
+| Column | Meaning |
+|---|---|
+| `logical_depth` | Depth of the circuit before the final measurements are added |
+| `transpiled_depth`, `transpiled_two_qubit_gates` | Depth and number of two-qubit gates after compilation for the Aer simulator |
+| `artifact_directory` | Folder with the saved circuits |
 
 ## `clean_thermodynamics.csv`
 

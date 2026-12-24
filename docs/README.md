@@ -28,4 +28,4 @@ see [`notebooks/tutorials/`](../notebooks/tutorials/README.md),
 |---|---|
 | [thermal_ite.md](thermal_ite.md) | `thermal_ite`: TFIM and XY thermal curves of Cuomo & van Leeuwen (2026), and how they use the shared code |
 | [quenched_classes.md](quenched_classes.md) | `quenched_classes`: map from Adisa & Cuomo (2026) results to functions, CSV tables, and figures |
-| [data_dictionary.md](data_dictionary.md) | Every column of the tables of `gauge-ite run --save`, `classify`, `quickstart`, and `paper` |
+| [data_dictionary.md](data_dictionary.md) | Every column of the tables of `gauge-ite run --save`, `classify`, `quickstart`, `draw`, and `paper` |
