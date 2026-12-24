@@ -299,13 +299,16 @@ def _calibration_qubit_row(
         row["t1_s"] = _json_number(getattr(properties, "t1", None))
         row["t2_s"] = _json_number(getattr(properties, "t2", None))
         row["frequency_hz"] = _json_number(getattr(properties, "frequency", None))
-    for name in ("prob_meas1_prep0", "prob_meas0_prep1"):
-        value = _qubit_property(device_properties, qubit, name)
+    if emulated is None:
+        pair = [
+            _qubit_property(device_properties, qubit, name)
+            for name in ("prob_meas1_prep0", "prob_meas0_prep1")
+        ]
+    else:  # what is simulated, not what the device publishes
+        pair = [errors.get(qubit) for errors in (emulated.p1_given_0, emulated.p0_given_1)]
+    for name, value in zip(("prob_meas1_prep0", "prob_meas0_prep1"), pair):
         if value is not None:
-            row[name] = value
-    if emulated is not None and qubit in emulated.p1_given_0:
-        row["prob_meas1_prep0"] = float(emulated.p1_given_0[qubit])
-        row["prob_meas0_prep1"] = float(emulated.p0_given_1[qubit])
+            row[name] = float(value)
     return row
 
 

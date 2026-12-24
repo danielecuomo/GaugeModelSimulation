@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Delay
+from qiskit.transpiler import InstructionProperties
 from qiskit_ibm_runtime.fake_provider import FakeGuadalupeV2, FakeManilaV2
 
 from gauge_simulation import ITEProtocol, TFIMSpec, planted
@@ -207,6 +208,68 @@ def test_emulator_rejects_circuits_it_cannot_schedule(device) -> None:
     too_wide = QuantumCircuit(6, 1)
     with pytest.raises(ValueError, match="emulated device has 5"):
         emulator.run(too_wide)
+
+
+@pytest.mark.parametrize("error", [None, 1.0, float("nan")])
+def test_emulator_refuses_only_circuits_on_unusable_qubits(error) -> None:
+    """Real devices have qubits without a usable readout; most circuits do not touch them."""
+
+    device = FakeManilaV2()
+    device.properties = lambda: None  # so the readout errors are those of the Target
+    device.target.update_instruction_properties(
+        "measure", (4,), InstructionProperties(error=error)
+    )
+    emulator = DeviceLikeEmulator(device, idle_noise=False)
+    assert emulator.readout_errors.qubits == (0, 1, 2, 3)
+    circuit = QuantumCircuit(5, 2, name="on four qubits")
+    circuit.measure(3, 0)
+    circuit.barrier()
+    assert emulator.run(circuit, shots=10).result().get_counts().shots() == 10
+    circuit.measure(4, 1)
+    with pytest.raises(ValueError, match=r"'on four qubits' uses qubits \[4\].*fake_manila"):
+        emulator.run(circuit)
+    # The user can choose the errors instead of the device.
+    for readout in ("none", ReadoutErrors.symmetric({0: 0.01})):
+        chosen = DeviceLikeEmulator(device, readout=readout, gate_noise=False, idle_noise=False)
+        assert chosen.run(circuit, shots=10).result().get_counts() == {"00": 10}
+
+
+def test_snapshot_stores_the_simulated_errors(device) -> None:
+    """Qubits without an entry read out perfectly, so there is nothing to correct for them."""
+
+    given = ReadoutErrors({0: 0.02}, {0: 0.05})
+    emulator = DeviceLikeEmulator(device, readout=given, gate_noise=False, idle_noise=False)
+    stored = ReadoutErrors.from_calibration_snapshot(calibration_snapshot(emulator, [0, 1]))
+    assert dict(stored.p1_given_0) == {0: 0.02, 1: 0.0}
+    assert dict(stored.p0_given_1) == {0: 0.05, 1: 0.0}
+    published = ReadoutErrors.from_backend(device, [1])
+    assert published.p1_given_0[1] > 0 and published.p0_given_1[1] > 0
+    circuit = QuantumCircuit(5, 1)
+    circuit.x(1)
+    circuit.measure(1, 0)
+    assert emulator.run(circuit, shots=1000).result().get_counts() == {"1": 1000}
+
+
+@pytest.mark.parametrize(
+    "selection",
+    ["fake_manila", "emulator:fake_manila", "emulator:fake_manila:asap", "an object with a name"],
+)
+def test_a_local_run_says_how_to_continue_it(tmp_path, device, selection) -> None:
+    bundle = build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.8, input_mode="zero")
+    )
+    backend, advice = selection, repr(selection)
+    if selection == "an object with a name":
+        backend, advice = DeviceLikeEmulator(device, name="mine"), "<the same backend object>"
+
+    def executor(backend) -> IBMRuntimeExecutor:
+        return IBMRuntimeExecutor(backend=backend, shots=20, optimization_level=1, submit=True)
+
+    run = create_run(bundle, executor(backend), bases=("z",), root=tmp_path, run_id="run")
+    with pytest.raises(ValueError, match="picks IBM devices") as refused:
+        submit_run(run, executor("auto"), bundle)
+    assert f"IBMRuntimeExecutor(backend={advice})" in str(refused.value)
+    assert set(submit_run(run, executor(backend), bundle)) == {"z"}
 
 
 def test_emulator_runs_through_the_ibm_path_and_mitigation_uses_its_readout(

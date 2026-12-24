@@ -35,6 +35,7 @@ from .backends import (
     coupling_edges,
     fake_backend,
     is_local_backend,
+    local_backend_selection,
     parse_emulator_name,
     plan_qpu_seconds,
     qpu_time_estimate,
@@ -747,11 +748,15 @@ class IBMRuntimeExecutor(BackendExecutor):
         if isinstance(selection, str):
             key = selection.strip().lower()
             if key == "auto":
-                if local_backend or run_name.lower().startswith(("fake_", "emulator_")):
+                local_selection = local_backend_selection(run_name)
+                if local_backend or local_selection is not None:
+                    backend = "<the same backend object>"
+                    if local_selection is not None:
+                        backend = repr(local_selection)
                     raise ValueError(
                         f"Run was created on local backend {run_name!r}, but this executor "
                         "picks IBM devices (backend='auto'). Submit it with "
-                        f"IBMRuntimeExecutor(backend={run_name!r}) or executor_for_run(run)."
+                        f"IBMRuntimeExecutor(backend={backend})."
                     )
                 return
             emulated = parse_emulator_name(selection)

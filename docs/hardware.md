@@ -166,10 +166,12 @@ the planted model, Aer) until you pass `--submit`.
    gate order by default (`docs/physics.md`, sections 3 and 5), which keeps
    prepared states from waiting under either schedule. The emulator's
    readout errors go into the calibration snapshot, so step 7 mitigates with
-   exactly the values applied. Circuits with control flow need
-   `idle_noise=False`; the heavy-hex circuits have none. The emulator is an
-   `AerSimulator` subclass on purpose: Runtime's local mode runs an
-   `AerSimulator` as given but replaces any other backend by
+   exactly the values applied. Many devices have a few qubits without a usable
+   readout error (none published, or 50 % or more): a circuit that uses one is
+   refused, unless you choose the errors yourself (`readout=`). Circuits with
+   control flow need `idle_noise=False`; the heavy-hex circuits have none. The
+   emulator is an `AerSimulator` subclass on purpose: Runtime's local mode runs
+   an `AerSimulator` as given but replaces any other backend by
    `AerSimulator.from_backend`, which would drop the added noise.
 
    ```python
@@ -204,12 +206,13 @@ the planted model, Aer) until you pass `--submit`.
 
 7. **Readout-error mitigation** is part of `jobs analyse` / `analyse_run`
    whenever the manifest has a calibration snapshot (every IBM run created
-   with the default `include_calibration=True`). It writes
-   `analysis/readout_mitigated_comparison.csv` (raw and mitigated estimates
-   next to the planted values), `readout_mitigated_classes.csv` with ancilla
-   counts, and `summary.json["readout_mitigation"]`; the raw tables are
-   unchanged. For a device it uses the snapshot's asymmetric `prob_meas1_prep0`
-   and `prob_meas0_prep1`; for fake and Aer backends the symmetric
+   with the default `include_calibration=True`), with or without saved
+   predictions. It writes `analysis/readout_mitigated_comparison.csv` (raw and
+   mitigated estimates next to the planted values, which exist for one step
+   only), `readout_mitigated_classes.csv` with ancilla counts, and
+   `summary.json["readout_mitigation"]`; the raw tables are unchanged. For a
+   device it uses the snapshot's asymmetric `prob_meas1_prep0` and
+   `prob_meas0_prep1`; for fake and Aer backends the symmetric
    `readout_error`, which is what their local noise models apply. The method
    and its limits are in `docs/physics.md`, section 6. To use other numbers:
 
@@ -575,7 +578,7 @@ convention:
 Every value is gauge invariant, so it holds for the `measure_plus`,
 `purification`, `zero` and `basis` inputs.
 
-**`analysis/`**:
+**`analysis/`** (a new analysis replaces these files and leaves others alone):
 - `summary.json` contains:
   - bases and shots;
   - decoded record summaries per basis;
@@ -590,7 +593,9 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
 - With readout mitigation (IBM runs):
   - `readout_mitigated_comparison.csv`: the same rows with `raw`,
     `raw_stderr`, `mitigated`, `stderr` (total), `calibration_stderr` (the
-    part from a same-job calibration, else 0) and `z_score`;
+    part from a same-job calibration, else 0) and `z_score`. It does not need
+    the predictions. With several steps the exact values are not known, so
+    `expected` and `z_score` are empty;
   - `readout_mitigated_classes.csv`: mitigated class probabilities (with
     ancilla counts);
   - `readout_calibration.csv`: same-job calibration per job and qubit, with
@@ -603,7 +608,7 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
     `raw_direct_energy`, `max_abs_z_score` and, with a same-job calibration,
     `calibration` (jobs, qubits, mean errors, largest drift,
     `correlated_flips`) and `snapshot` (the same numbers mitigated with the
-    snapshot).
+    snapshot). If the mitigation you asked for is not possible, `error` says why.
 
 
 ## Method style

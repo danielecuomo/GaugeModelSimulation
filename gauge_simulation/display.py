@@ -404,11 +404,12 @@ def _format_mitigation_lines(mit: Any) -> list[str]:
         return [f"Readout mitigation error: {mit['error']}"]
     if "direct_energy" not in mit:
         return []
+    score = mit.get("max_abs_z_score")  # None without exact values or standard errors
     lines = [
         f"Mitigated energy ({mit.get('source', 'readout')}): "
         f"{mit['direct_energy']:.6f} +/- {mit['direct_energy_stderr']:.6f} "
-        f"(cal +/- {mit.get('direct_energy_calibration_stderr', 0.0):.6f}, "
-        f"max |z| = {mit.get('max_abs_z_score', float('nan')):.2f})"
+        f"(cal +/- {mit.get('direct_energy_calibration_stderr', 0.0):.6f}"
+        f"{'' if score is None else f', max |z| = {score:.2f}'})"
     ]
     cal = mit.get("calibration")
     if isinstance(cal, Mapping):
@@ -433,7 +434,7 @@ def _format_analysis_report(report: Mapping[str, Any]) -> str:
             f"class = {report['class_reconstructed_energy']:.6f}, "
             f"closure = {report['absolute_closure_error']:.2e}"
         )
-    if "planted_max_abs_z_score" in report:
+    if report.get("planted_max_abs_z_score") is not None:
         lines.append(f"Planted max |z|: {report['planted_max_abs_z_score']:.2f}")
     lines.extend(_format_mitigation_lines(report.get("readout_mitigation")))
     return "\n".join(lines)

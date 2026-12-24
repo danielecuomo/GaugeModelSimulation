@@ -171,12 +171,14 @@ class ReadoutErrors:
         With ``asymmetric`` the IBM properties ``prob_meas1_prep0`` and
         ``prob_meas0_prep1`` are used where published; otherwise, and as a
         fallback, the symmetric ``measure`` error of the backend ``Target``.
+        A device can have qubits without a usable value (none, or 0.5 or more):
+        without ``qubits`` they are left out, and in ``qubits`` they are an error.
         """
 
         target = getattr(backend, "target", None)
-        if qubits is None:
-            count = int(getattr(backend, "num_qubits", 0) or 0)
-            qubits = range(count)
+        every_qubit = qubits is None
+        if every_qubit:
+            qubits = range(int(getattr(backend, "num_qubits", 0) or 0))
         properties = None
         method = getattr(backend, "properties", None)
         if asymmetric and callable(method):
@@ -190,18 +192,18 @@ class ReadoutErrors:
         kinds = set()
         for qubit in qubits:
             qubit = int(qubit)
+            kind = "prob_meas"
             pair = _property_pair(properties, qubit) if properties is not None else None
-            if pair is not None:
-                zero[qubit], one[qubit] = pair
-                kinds.add("prob_meas")
-                continue
-            error = _target_measure_error(target, qubit)
-            if error is None:
+            if pair is None:
+                kind = "target measure error"
+                error = _target_measure_error(target, qubit)
+                pair = None if error is None else (error, error)
+            if pair is None or (every_qubit and not all(0.0 <= error < 0.5 for error in pair)):
                 missing.append(qubit)
                 continue
-            zero[qubit] = one[qubit] = error
-            kinds.add("target measure error")
-        if missing:
+            zero[qubit], one[qubit] = pair
+            kinds.add(kind)
+        if missing and not (every_qubit and zero):
             raise ValueError(
                 f"Backend {getattr(backend, 'name', backend)!r} publishes no readout error "
                 f"for qubits {missing}."

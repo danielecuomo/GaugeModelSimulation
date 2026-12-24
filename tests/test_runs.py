@@ -24,6 +24,8 @@ from qiskit_aer import AerSimulator
 
 from gauge_simulation import ITEProtocol, TFIMSpec, runs
 from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.cli import main
+from gauge_simulation.display import format_jobs_report
 from gauge_simulation.executors import (
     AerExecutor,
     BackendExecutor,
@@ -36,6 +38,7 @@ from gauge_simulation.executors.factory import (
     executor_for_manifest,
 )
 from gauge_simulation.measurements import conditioned_energy_from_counts
+from gauge_simulation.mitigation import ReadoutErrors
 from gauge_simulation.runs import (
     BUNDLE_REBUILDERS,
     INCOMPLETE,
@@ -52,6 +55,7 @@ from gauge_simulation.runs import (
     refresh_status,
     submit_run,
 )
+from gauge_simulation.workflows import planted_predictions
 
 FEZ_NATIVE_LAYOUT = (16, 3, 2, 23, 4)  # SWAP-free for the 1x2 basis-input circuit
 
@@ -466,6 +470,113 @@ def test_analyse_run_adds_readout_mitigation_from_the_calibration(tmp_path) -> N
     assert analyse_run(load_run(run.path), bundle=bundle, readout=None, write=False)[
         "summary"
     ].get("readout_mitigation") is None
+
+
+def _local_run(root, bases=("z", "x"), shots=400, **protocol):
+    """A finished run on FakeGuadalupe, saved without predictions."""
+
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.8, **protocol))
+    executor = IBMRuntimeExecutor(
+        backend="fake_guadalupe",
+        shots=shots,
+        optimization_level=1,
+        submit=True,
+        sampler_options={"simulator": {"seed_simulator": 3}},
+    )
+    run = create_run(bundle, executor, bases=bases, root=root, run_id="run")
+    fetch_results(run, jobs=submit_run(run, executor, bundle), bundle=bundle)
+    return load_run(run.path)
+
+
+@pytest.mark.parametrize("steps", [1, 2])
+def test_mitigation_does_not_need_saved_predictions(tmp_path, capsys, steps) -> None:
+    """The calibration is enough. Exact values to compare with exist for one step only."""
+
+    run = _local_run(tmp_path, steps=steps, architecture="fresh_trajectory", input_mode="zero")
+    result = analyse_run(run)
+    summary = result["summary"]
+    mitigation = summary["readout_mitigation"]
+    assert "readout_error" in mitigation["source"] and "error" not in mitigation
+    raw = summary["direct_unconditioned_energy"]
+    assert mitigation["raw_direct_energy"] == pytest.approx(raw, abs=1e-12)
+    assert mitigation["direct_energy"] < raw < 0  # symmetric errors only shrink each term
+    table = result["tables"]["readout_mitigated_comparison"].set_index("quantity")
+    assert table.loc["direct energy", "mitigated"] == mitigation["direct_energy"]
+    assert table["expected"].notna().all() if steps == 1 else table["expected"].isna().all()
+    assert (mitigation["max_abs_z_score"] is None) == (steps == 2)
+    assert "planted_comparison" not in result["tables"]
+
+    capsys.readouterr()
+    assert main(["jobs", "analyse", str(run.path), "--format", "text"]) == 0
+    text = capsys.readouterr().out
+    assert f"{mitigation['direct_energy']:.6f}" in text and ("max |z|" in text) == (steps == 1)
+
+
+def test_mitigated_classes_need_the_ancilla_counts_only(tmp_path) -> None:
+    result = analyse_run(_local_run(tmp_path, bases=("ancilla",)))
+    assert set(result["tables"]) == {"ancilla_classes", "readout_mitigated_classes"}
+    mitigation = result["summary"]["readout_mitigation"]
+    assert "readout_error" in mitigation["source"] and "direct_energy" not in mitigation
+
+
+def test_requested_mitigation_is_done_or_its_absence_explained(tmp_path) -> None:
+    run = _local_run(tmp_path / "ibm", bases=("z",))
+    # The Z counts alone give no energy. By default there is nothing to report ...
+    assert "readout_mitigation" not in analyse_run(run)["summary"]
+    # ... but whoever asks for it is told why there is none.
+    given = ReadoutErrors.symmetric({q: 0.01 for q in range(16)})
+    for readout in ("snapshot", given, {"z": given}):
+        answer = analyse_run(run, readout=readout)["summary"]["readout_mitigation"]
+        assert "needs the counts of the Z and X runs" in answer["error"]
+
+    executor = AerExecutor(shots=50, seed=1)
+    bundle = _basis_bundle()
+    aer = create_run(bundle, executor, bases=("z", "x"), root=tmp_path / "aer", run_id="run")
+    fetch_results(aer, jobs=submit_run(aer, executor, bundle), bundle=bundle)
+    assert "readout_mitigation" not in analyse_run(aer)["summary"]
+    answer = analyse_run(aer, readout="snapshot")["summary"]["readout_mitigation"]
+    assert "no calibration snapshot" in answer["error"]
+    # A misspelled choice is an error in every run, also where there is nothing to mitigate.
+    for each in (run, aer):
+        with pytest.raises(ValueError, match="readout must be one of .* received 'snapshots'"):
+            analyse_run(each, readout="snapshots")
+        with pytest.raises(TypeError, match="readout must be one of .* received float"):
+            analyse_run(each, readout=0.01)
+
+
+def test_a_new_analysis_removes_the_tables_of_the_last_one(tmp_path) -> None:
+    run = _local_run(tmp_path)
+    folder = run.path / "analysis"
+    raw = {"summary.json", "z_classes.csv", "x_classes.csv", "class_energies.csv"}
+    analyse_run(run)
+    assert {path.name for path in folder.iterdir()} == raw | {"readout_mitigated_comparison.csv"}
+    (folder / "my_fit.csv").write_text("not a table of analyse_run", encoding="utf-8")
+    analyse_run(run, readout=None, write=False)
+    assert (folder / "readout_mitigated_comparison.csv").exists()
+    analyse_run(run, readout=None)
+    assert {path.name for path in folder.iterdir()} == raw | {"my_fit.csv"}
+
+
+def test_one_shot_runs_can_be_reported(tmp_path, capsys) -> None:
+    """With one shot no quantity has a standard error, so there is no largest z-score."""
+
+    executor = AerExecutor(shots=1, seed=1)
+    bundle = _basis_bundle()
+    run = create_run(
+        bundle,
+        executor,
+        bases=("z", "x"),
+        root=tmp_path,
+        run_id="run",
+        predictions=planted_predictions(bundle.spec, 0.75),
+    )
+    fetch_results(run, jobs=submit_run(run, executor, bundle), bundle=bundle)
+    readout = ReadoutErrors.symmetric({q: 0.0 for q in range(bundle.circuit.num_qubits)})
+    summary = analyse_run(run, readout=readout)["summary"]
+    assert summary["planted_max_abs_z_score"] is None
+    assert summary["readout_mitigation"]["max_abs_z_score"] is None
+    text = format_jobs_report(summary, "analyse")
+    assert "Raw energy" in text and "Mitigated energy" in text and "|z|" not in text
 
 
 # ------------------------------------------- executors of another provider, or without hooks

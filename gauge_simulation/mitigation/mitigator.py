@@ -1,9 +1,9 @@
-"""Readout-mitigated one-step estimators and delta-method uncertainty propagation."""
+"""Readout-mitigated estimators and delta-method uncertainty propagation."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from math import sqrt
+from collections.abc import Iterable, Mapping, Sequence
+from math import prod, sqrt
 import warnings
 
 import numpy as np
@@ -11,6 +11,8 @@ import pandas as pd
 from qiskit import QuantumCircuit
 
 from ..circuits import CircuitBundle, add_final_measurements
+from ..measurements import final_record_start
+from ..models import Term
 from .models import ReadoutCalibration, ReadoutErrors, _little_endian_bit_matrix
 
 
@@ -55,6 +57,13 @@ ReadoutSource = ReadoutErrors | ReadoutCalibration
 _BASES = ("ancilla", "z", "x")
 
 
+def _basis_name(basis: str, argument: str) -> str:
+    name = str(basis).lower()
+    if name not in _BASES:
+        raise ValueError(f"Unknown basis {basis!r} in {argument}; use {list(_BASES)}.")
+    return name
+
+
 def _errors_of(source: ReadoutSource) -> ReadoutErrors:
     return source.errors if isinstance(source, ReadoutCalibration) else source
 
@@ -76,8 +85,8 @@ class ReadoutMitigator:
     default the bundle's measured circuit is used, mapped through
     ``bundle.physical_layout`` (heavy-hex bundles) or taken as is (logical
     qubit ``i`` = device qubit ``i``, e.g. Aer). The methods mirror the raw
-    estimators of :mod:`.planted` and return the same columns, plus
-    ``calibration_stderr``.
+    estimators of :mod:`.measurements`, which use the record of the last step,
+    and return the same columns, plus ``calibration_stderr``.
     """
 
     def __init__(
@@ -95,9 +104,7 @@ class ReadoutMitigator:
         elif isinstance(readout, Mapping):
             self._default = None
             for basis, source in readout.items():
-                name = str(basis).lower()
-                if name not in _BASES:
-                    raise ValueError(f"Unknown basis {basis!r} in readout; use {list(_BASES)}.")
+                name = _basis_name(basis, "readout")
                 if not isinstance(source, (ReadoutErrors, ReadoutCalibration)):
                     raise TypeError(
                         f"readout[{basis!r}] must be a ReadoutErrors or a ReadoutCalibration."
@@ -110,7 +117,9 @@ class ReadoutMitigator:
                 "readout must be a ReadoutErrors, a ReadoutCalibration or a mapping "
                 "{basis: ReadoutErrors | ReadoutCalibration}."
             )
-        self._circuits = dict(circuits or {})
+        self._circuits = {
+            _basis_name(basis, "circuits"): circuit for basis, circuit in (circuits or {}).items()
+        }
         self._qubits: dict[str, tuple[int, ...]] = {}
         sources = ([self._default] if self._default is not None else []) + list(
             self._by_basis.values()
@@ -245,24 +254,26 @@ class ReadoutMitigator:
         return sqrt(float(np.sum(gradient**2 * self._parameter_variances)))
 
     # -------------------------------------------------------------- estimators
+    def _term_columns(self, term: Term) -> list[int]:
+        """Classical bits of a term: its record in the last step, then the readout of its spins."""
+
+        n_record = self.bundle.layout.num_record_bits
+        record = final_record_start(self.bundle) + term.index
+        return [record, *(n_record + site for site in term.sites)]
+
     def term_correlators(
         self, z_counts: Mapping[str, float], x_counts: Mapping[str, float], *, mitigate: bool = True
     ) -> pd.DataFrame:
         """:math:`\\langle s_bz_uz_v\\rangle` (z run) and :math:`\\langle s_vx_v\\rangle` (x run)."""
 
-        n_record = self.bundle.layout.num_record_bits
         z_signs, z_weights = self.signs(z_counts, "z", mitigate=mitigate)
         x_signs, x_weights = self.signs(x_counts, "x", mitigate=mitigate)
         rows = []
         for term in self.bundle.spec.terms:
-            j = term.index
+            columns = self._term_columns(term)
             if term.kind == "ZZ":
-                u, v = term.sites
-                columns = [j, n_record + u, n_record + v]
                 signs, weights, basis = z_signs, z_weights, "z"
             else:
-                (v,) = term.sites
-                columns = [j, n_record + v]
                 signs, weights, basis = x_signs, x_weights, "x"
             mean, stderr = _weighted_mean_and_stderr(np.prod(signs[:, columns], axis=1), weights)
             calibration = (
@@ -272,7 +283,7 @@ class ReadoutMitigator:
             )
             rows.append(
                 {
-                    "term": j,
+                    "term": term.index,
                     "kind": term.kind,
                     "sites": term.sites,
                     "basis": basis,
@@ -289,27 +300,18 @@ class ReadoutMitigator:
     ) -> dict[str, float]:
         """Direct energy :math:`E_Z+E_X` with its shot, calibration and total standard errors."""
 
-        spec = self.bundle.spec
-        n_record = self.bundle.layout.num_record_bits
-        n_bonds = spec.num_bond_terms
         z_signs, z_weights = self.signs(z_counts, "z", mitigate=mitigate)
         x_signs, x_weights = self.signs(x_counts, "x", mitigate=mitigate)
         z_values = np.zeros(len(z_weights))
         x_values = np.zeros(len(x_weights))
         gradient = np.zeros(len(self._parameter_variances))
-        compiled = spec.compiled_bond_signs
-        for term in spec.terms:
-            j = term.index
+        for term in self.bundle.spec.terms:
+            coefficient = term.signed_coefficient
+            columns = self._term_columns(term)
             if term.kind == "ZZ":
-                u, v = term.sites
-                coefficient = spec.gamma[j] * compiled[j]
-                columns = [j, n_record + u, n_record + v]
                 signs, weights, basis = z_signs, z_weights, "z"
                 z_values += coefficient * np.prod(signs[:, columns], axis=1)
             else:
-                (v,) = term.sites
-                coefficient = spec.eta[j - n_bonds]
-                columns = [j, n_record + v]
                 signs, weights, basis = x_signs, x_weights, "x"
                 x_values += coefficient * np.prod(signs[:, columns], axis=1)
             if mitigate:
@@ -335,49 +337,13 @@ class ReadoutMitigator:
         report = self.direct_energy_report(z_counts, x_counts, mitigate=mitigate)
         return report["energy"], report["stderr"]
 
-    def _flux_monomials(
-        self, counts: Mapping[str, float], basis: str, mitigate: bool
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Per-outcome products over every subset of basis cycles.
+    def _bonds(self, bonds: Iterable[int]) -> tuple[int, list[int]]:
+        """Product of the compiled signs of ``bonds``, and their record bits in the last step."""
 
-        Returns the monomials (column ``s``: subset ``s`` of basis cycles, of
-        the effective signs), the weights, the signs and, per subset, the
-        bonds in the product (symmetric difference of the cycles).
-        """
-
-        spec = self.bundle.spec
-        lattice = spec.lattice
-        rank = lattice.cycle_rank
-        if rank > 12:
-            raise ValueError(f"cycle_rank={rank} is too large for the 2^rank flux moments.")
-        signs, weights = self.signs(counts, basis, mitigate=mitigate)
-        effective = signs[:, : spec.num_bond_terms] * np.asarray(spec.compiled_bond_signs)[None, :]
-        incidence = np.zeros((rank, lattice.num_edges), dtype=bool)
-        for k, cycle in enumerate(lattice.cycle_basis):
-            incidence[k, list(cycle)] = True
-        monomials = np.ones((len(weights), 2**rank))
-        combined = np.zeros((2**rank, lattice.num_edges), dtype=bool)
-        for subset in range(1, 2**rank):
-            lowest = (subset & -subset).bit_length() - 1
-            combined[subset] = combined[subset ^ (1 << lowest)] ^ incidence[lowest]
-            monomials[:, subset] = np.prod(effective[:, combined[subset]], axis=1)
-        return monomials, weights, signs, combined
-
-    def _monomial_gradients(
-        self, signs: np.ndarray, weights: np.ndarray, combined: np.ndarray, basis: str
-    ) -> np.ndarray | None:
-        """Gradient of every flux monomial (rows) in the calibration parameters (columns)."""
-
-        if not isinstance(self.source(basis), ReadoutCalibration):
-            return None
-        compiled = np.asarray(self.bundle.spec.compiled_bond_signs)
-        gradients = np.zeros((len(combined), len(self._parameter_variances)))
-        for subset in range(1, len(combined)):
-            bonds = np.flatnonzero(combined[subset])
-            gradient = self._gradient(signs, weights, bonds, basis)
-            if gradient is not None:
-                gradients[subset] = np.prod(compiled[bonds]) * gradient
-        return gradients
+        compiled = self.bundle.spec.compiled_bond_signs
+        start = final_record_start(self.bundle)
+        bonds = [int(bond) for bond in bonds]
+        return prod(compiled[bond] for bond in bonds), [start + bond for bond in bonds]
 
     def cycle_fluxes(
         self, counts: Mapping[str, float], basis: str = "ancilla", *, mitigate: bool = True
@@ -385,17 +351,17 @@ class ReadoutMitigator:
         """Basis-cycle fluxes of the effective signs (columns as ``measurements.cycle_fluxes_from_counts``)."""
 
         lattice = self.bundle.spec.lattice
-        monomials, weights, signs, combined = self._flux_monomials(counts, basis, mitigate)
-        compiled = np.asarray(self.bundle.spec.compiled_bond_signs)
+        signs, weights = self.signs(counts, basis, mitigate=mitigate)
         rows = []
-        for k, label in enumerate(lattice.cycle_labels):
-            mean, stderr = _weighted_mean_and_stderr(monomials[:, 1 << k], weights)
-            calibration = 0.0
-            if mitigate:
-                bonds = np.flatnonzero(combined[1 << k])
-                gradient = self._gradient(signs, weights, bonds, basis)
-                if gradient is not None:
-                    calibration = self._calibration_stderr(np.prod(compiled[bonds]) * gradient)
+        for k, (label, cycle) in enumerate(zip(lattice.cycle_labels, lattice.cycle_basis)):
+            compiled, columns = self._bonds(sorted(cycle))
+            flux = compiled * np.prod(signs[:, columns], axis=1)
+            mean, stderr = _weighted_mean_and_stderr(flux, weights)
+            calibration = (
+                self._calibration_stderr(self._gradient(signs, weights, columns, basis))
+                if mitigate
+                else 0.0
+            )
             rows.append(
                 {
                     "cycle": k,
@@ -407,6 +373,25 @@ class ReadoutMitigator:
                 }
             )
         return pd.DataFrame(rows)
+
+    def _flux_subsets(self) -> list[np.ndarray]:
+        """Bonds in the product of fluxes of every subset of basis cycles.
+
+        Entry ``s`` is the symmetric difference of the cycles ``k`` whose bit is set in ``s``.
+        """
+
+        lattice = self.bundle.spec.lattice
+        rank = lattice.cycle_rank
+        if rank > 12:
+            raise ValueError(f"cycle_rank={rank} is too large for the 2^rank flux moments.")
+        incidence = np.zeros((rank, lattice.num_edges), dtype=bool)
+        for k, cycle in enumerate(lattice.cycle_basis):
+            incidence[k, list(cycle)] = True
+        combined = np.zeros((2**rank, lattice.num_edges), dtype=bool)
+        for subset in range(1, 2**rank):
+            lowest = (subset & -subset).bit_length() - 1
+            combined[subset] = combined[subset ^ (1 << lowest)] ^ incidence[lowest]
+        return [np.flatnonzero(row) for row in combined]
 
     def class_probabilities(
         self, counts: Mapping[str, float], basis: str = "ancilla", *, mitigate: bool = True
@@ -421,7 +406,16 @@ class ReadoutMitigator:
 
         lattice = self.bundle.spec.lattice
         rank = lattice.cycle_rank
-        monomials, weights, signs, combined = self._flux_monomials(counts, basis, mitigate)
+        subsets = self._flux_subsets()
+        signs, weights = self.signs(counts, basis, mitigate=mitigate)
+        monomials = np.ones((len(weights), len(subsets)))
+        gradients = np.zeros((len(subsets), len(self._parameter_variances)))
+        for subset, bonds in enumerate(subsets):
+            compiled, columns = self._bonds(bonds)
+            monomials[:, subset] = compiled * np.prod(signs[:, columns], axis=1)
+            gradient = self._gradient(signs, weights, columns, basis) if mitigate else None
+            if gradient is not None:
+                gradients[subset] = compiled * gradient
         characters = np.array(
             [
                 [(-1) ** bin(subset & class_id).count("1") for subset in range(2**rank)]
@@ -430,11 +424,8 @@ class ReadoutMitigator:
             dtype=float,
         )
         per_shot = monomials @ characters.T / 2**rank
-        calibration = np.zeros(2**rank)
-        gradients = self._monomial_gradients(signs, weights, combined, basis) if mitigate else None
-        if gradients is not None:
-            class_gradients = characters @ gradients / 2**rank
-            calibration = np.sqrt(class_gradients**2 @ self._parameter_variances)
+        class_gradients = characters @ gradients / 2**rank
+        calibration = np.sqrt(class_gradients**2 @ self._parameter_variances)
         rows = []
         for class_id in range(2**rank):
             probability, stderr = _weighted_mean_and_stderr(per_shot[:, class_id], weights)
@@ -463,70 +454,35 @@ class ReadoutMitigator:
         basis-cycle fluxes, direct energy). Columns: ``quantity``,
         ``expected``, ``raw``, ``raw_stderr``, ``mitigated``, ``stderr``
         (total), ``calibration_stderr``, ``z_score`` (mitigated − expected) /
-        stderr.
+        stderr. The exact values are known for one step; with several steps
+        ``expected`` and ``z_score`` are NaN.
         """
 
-        from .. import planted
+        from ..planted import comparison_rows
 
-        planted._check_planted_bundle(self.bundle)
-        spec = self.bundle.spec
-        beta = self.bundle.protocol.beta
-        mapping = self.bundle.protocol.angle_mapping
-        predictions = planted.per_term_predictions(spec, beta, mapping)
-        raw_terms = self.term_correlators(z_counts, x_counts, mitigate=False)
-        terms = self.term_correlators(z_counts, x_counts)
-        rows = []
-        for prediction, raw, mitigated in zip(
-            predictions.itertuples(index=False),
-            raw_terms.itertuples(index=False),
-            terms.itertuples(index=False),
-        ):
-            rows.append(
-                (
-                    f"term {prediction.term} {prediction.kind}{prediction.sites} "
-                    f"<{prediction.correlator}>",
-                    prediction.expected,
-                    raw,
-                    mitigated,
-                )
-            )
         flux_counts, flux_basis = (
             (ancilla_counts, "ancilla") if ancilla_counts is not None else (z_counts, "z")
         )
-        raw_fluxes = self.cycle_fluxes(flux_counts, flux_basis, mitigate=False)
-        fluxes = self.cycle_fluxes(flux_counts, flux_basis)
-        for expected, raw, mitigated in zip(
-            planted.cycle_flux_expectations(spec, beta, mapping),
-            raw_fluxes.itertuples(index=False),
-            fluxes.itertuples(index=False),
-        ):
-            rows.append((f"flux {mitigated.label}", float(expected), raw, mitigated))
-        table = [
-            {
-                "quantity": label,
-                "expected": float(expected),
-                "raw": raw.measured,
-                "raw_stderr": raw.stderr,
-                "mitigated": mitigated.measured,
-                "stderr": mitigated.stderr,
-                "calibration_stderr": mitigated.calibration_stderr,
-            }
-            for label, expected, raw, mitigated in rows
-        ]
-        raw_energy = self.direct_energy_report(z_counts, x_counts, mitigate=False)
-        energy = self.direct_energy_report(z_counts, x_counts)
-        table.append(
-            {
-                "quantity": "direct energy",
-                "expected": planted.native_energy(spec, beta, mapping),
-                "raw": raw_energy["energy"],
-                "raw_stderr": raw_energy["stderr"],
-                "mitigated": energy["energy"],
-                "stderr": energy["stderr"],
-                "calibration_stderr": energy["calibration_stderr"],
-            }
-        )
-        frame = pd.DataFrame(table)
+
+        def estimates(mitigate: bool) -> np.ndarray:
+            """Rows as in the table: estimate, standard error and its calibration part."""
+
+            energy = self.direct_energy_report(z_counts, x_counts, mitigate=mitigate)
+            tables = (
+                self.term_correlators(z_counts, x_counts, mitigate=mitigate),
+                self.cycle_fluxes(flux_counts, flux_basis, mitigate=mitigate),
+            )
+            rows = [
+                (row.measured, row.stderr, row.calibration_stderr)
+                for table in tables
+                for row in table.itertuples()
+            ]
+            rows.append((energy["energy"], energy["stderr"], energy["calibration_stderr"]))
+            return np.array(rows)
+
+        frame = pd.DataFrame(comparison_rows(self.bundle), columns=["quantity", "expected"])
+        frame[["raw", "raw_stderr"]] = estimates(mitigate=False)[:, :2]
+        frame[["mitigated", "stderr", "calibration_stderr"]] = estimates(mitigate=True)
         with np.errstate(divide="ignore", invalid="ignore"):
             frame["z_score"] = (frame["mitigated"] - frame["expected"]) / frame["stderr"]
         return frame

@@ -65,6 +65,22 @@ def parse_emulator_name(selection: str) -> tuple[str, str] | None:
     return device_name, scheduling
 
 
+def local_backend_selection(name: str) -> str | None:
+    """``backend=`` string that selects the fake device or emulator called ``name``.
+
+    Returns ``None`` for any other backend, such as an emulator with a name of its own.
+    """
+
+    if name.startswith("fake_"):
+        return name
+    if not name.startswith("emulator_"):
+        return None
+    device_name = name.removeprefix("emulator_")
+    if device_name.endswith("_asap"):
+        device_name = f"{device_name.removesuffix('_asap')}:asap"
+    return EMULATOR_PREFIX + device_name
+
+
 def fake_backend(name: str):
     """Instantiate a ``qiskit_ibm_runtime`` fake backend from a snake-case name.
 

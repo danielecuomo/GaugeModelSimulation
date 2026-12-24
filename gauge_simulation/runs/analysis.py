@@ -19,8 +19,40 @@ from .manifest import Run, _as_run, rebuild_bundle
 #: String choices of ``analyse_run(readout=...)``.
 READOUT_CHOICES = ("auto", "calibration", "snapshot")
 
+#: Tables of :func:`analyse_run`, each saved as ``analysis/<name>.csv``.
+ANALYSIS_TABLES = (
+    "ancilla_classes",
+    "z_classes",
+    "x_classes",
+    "class_energies",
+    "planted_comparison",
+    "readout_mitigated_comparison",
+    "readout_mitigated_classes",
+    "readout_calibration",
+    "readout_flip_correlations",
+)
+
 #: Family-wise error rate at which ``analyse_run`` flags correlated calibration flips.
 FLIP_CORRELATION_ALPHA = 0.01
+
+
+def _check_readout(readout: Any) -> None:
+    """Refuse an unknown ``readout`` of :func:`analyse_run`, even with nothing to mitigate."""
+
+    from ..mitigation import ReadoutCalibration, ReadoutErrors
+
+    if isinstance(readout, str):
+        if readout in READOUT_CHOICES:
+            return
+        error, received = ValueError, repr(readout)
+    elif readout is None or isinstance(readout, (ReadoutErrors, ReadoutCalibration, Mapping)):
+        return
+    else:
+        error, received = TypeError, type(readout).__name__
+    raise error(
+        f"readout must be one of {list(READOUT_CHOICES)}, None, a ReadoutErrors, "
+        f"a ReadoutCalibration or a mapping {{basis: either}}; received {received}."
+    )
 
 
 def _load_same_job_calibrations(
@@ -75,11 +107,6 @@ def _resolve_readout_mode(
 ) -> tuple[Any, dict[str, Any], Any, str | None]:
     """Resolve string ``readout`` choice into ``(primary, calibrations, snapshot, error)``."""
 
-    if readout not in READOUT_CHOICES:
-        raise ValueError(
-            f"readout must be one of {list(READOUT_CHOICES)}, None, a ReadoutErrors, "
-            "a ReadoutCalibration or a mapping {basis: either}."
-        )
     calibrations: dict[str, Any] = {}
     if readout in ("auto", "calibration"):
         calibrations, cal_error = _load_same_job_calibrations(
@@ -94,6 +121,8 @@ def _resolve_readout_mode(
         return calibrations, calibrations, snapshot, None
     if snapshot is not None:
         return snapshot, {}, snapshot, None
+    if snapshot_error is None and readout == "snapshot":
+        snapshot_error = "This run has no calibration snapshot."
     return None, {}, None, snapshot_error
 
 
@@ -119,7 +148,7 @@ def _attach_calibration_reports(
         correlated = {"error": correlations}
     result["summary"]["calibration"]["correlated_flips"] = correlated
     if snapshot is not None:
-        result["summary"]["snapshot"] = _mitigated_comparison(
+        result["summary"]["snapshot"] = _mitigated_estimates(
             bundle, snapshot, circuits, available
         )["summary"]
 
@@ -130,13 +159,15 @@ def _readout_mitigation(
     available: Mapping[str, Mapping[str, int]],
     readout: Any,
 ) -> dict[str, Any] | None:
-    """Readout-mitigated planted comparison for :func:`analyse_run` (never fatal)."""
+    """Readout-mitigated estimates for :func:`analyse_run` (never fatal).
 
-    from ..mitigation import ReadoutCalibration, ReadoutErrors
+    ``None`` without mitigation: ``readout=None``, or ``"auto"`` when the run has no calibration
+    or lacks the counts for an estimate. A source that was asked for gives a message instead.
+    """
 
     if readout is None:
         return None
-    snapshot = None
+    primary, snapshot = readout, None
     calibrations: dict[str, Any] = {}
     if isinstance(readout, str):
         primary, calibrations, snapshot, error = _resolve_readout_mode(run, available, readout)
@@ -144,19 +175,20 @@ def _readout_mitigation(
             return {"summary": {"error": error}, "tables": {}}
         if primary is None:
             return None
-    elif isinstance(readout, (ReadoutErrors, ReadoutCalibration, Mapping)):
-        primary = readout
-    else:
-        raise TypeError(
-            "readout must be 'auto', 'calibration', 'snapshot', None, a ReadoutErrors, "
-            "a ReadoutCalibration or a mapping {basis: either}."
-        )
     circuits = {
         basis: transpiled[0]
         for basis in available
         if len(transpiled := run.load_circuits(basis, "transpiled")) == 1
     }
-    result = _mitigated_comparison(bundle, primary, circuits, available)
+    result = _mitigated_estimates(bundle, primary, circuits, available)
+    if result is None:
+        if readout == "auto":
+            return None
+        error = (
+            "Readout mitigation needs the counts of the Z and X runs (energy) or of the "
+            "ancilla run (class probabilities)."
+        )
+        return {"summary": {"error": error}, "tables": {}}
     if calibrations and "error" not in result["summary"]:
         _attach_calibration_reports(
             run, bundle, circuits, available, calibrations, snapshot, result
@@ -174,10 +206,12 @@ def analyse_run(
     """Decode stored counts; with Z and X counts also estimate class energies.
 
     Returns ``{"summary": dict, "tables": {name: DataFrame}}`` and, with
-    ``write``, stores ``analysis/summary.json`` and one CSV per table.
+    ``write``, stores ``analysis/summary.json`` and one CSV per table, and
+    removes the tables of an earlier analysis that this one does not have.
 
-    ``readout`` adds readout-error mitigation to the planted comparison
-    (:mod:`..mitigation`); the raw analysis is unchanged.
+    ``readout`` adds readout-error mitigation (:mod:`..mitigation`); the raw
+    analysis is unchanged. It needs Z and X counts for the correlators, fluxes
+    and energy, or ancilla counts for the class probabilities.
 
     * ``"auto"``: the same-job readout calibration when every analysed job
       has one (IBM ``readout_calibration``; its binomial uncertainty enters
@@ -193,7 +227,9 @@ def analyse_run(
 
     Results: ``tables["readout_mitigated_comparison"]`` (and
     ``"readout_mitigated_classes"`` with ancilla counts) and
-    ``summary["readout_mitigation"]``. With a same-job calibration also
+    ``summary["readout_mitigation"]``, which has an ``"error"`` if the
+    requested mitigation is not possible. Exact values to compare with are
+    known for one step only. With a same-job calibration also
     ``tables["readout_calibration"]`` (per job and qubit, with the
     snapshot's values and drift z-scores), ``summary["readout_mitigation"]
     ["calibration"]`` and, when there is a snapshot, the snapshot-mitigated
@@ -205,6 +241,7 @@ def analyse_run(
     ["correlated_flips"]`` (pairs flagged at ``FLIP_CORRELATION_ALPHA``).
     """
 
+    _check_readout(readout)
     run = _as_run(run)
     bundle = bundle or rebuild_bundle(run)
     available = {
@@ -251,10 +288,10 @@ def analyse_run(
                 tables["planted_comparison"] = comparison
                 scores = comparison["z_score"].abs().replace(np.inf, np.nan)
                 summary["planted_max_abs_z_score"] = float(scores.max())
-                mitigation = _readout_mitigation(run, bundle, available, readout)
-                if mitigation is not None:
-                    summary["readout_mitigation"] = mitigation["summary"]
-                    tables.update(mitigation["tables"])
+    mitigation = _readout_mitigation(run, bundle, available, readout)
+    if mitigation is not None:
+        summary["readout_mitigation"] = mitigation["summary"]
+        tables.update(mitigation["tables"])
     summary = json_safe(summary)
     if write:
         directory = run.path / "analysis"
@@ -262,6 +299,8 @@ def analyse_run(
         _write_json(directory / "summary.json", summary)
         for name, table in tables.items():
             table.to_csv(directory / f"{name}.csv", index=False)
+        for name in set(ANALYSIS_TABLES) - set(tables):
+            (directory / f"{name}.csv").unlink(missing_ok=True)
     return {"summary": summary, "tables": tables}
 
 
@@ -278,39 +317,40 @@ def _readout_label(readout: Any) -> str:
     return str(getattr(readout, "source", readout))
 
 
-def _mitigated_comparison(
+def _mitigated_estimates(
     bundle: CircuitBundle,
     readout: Any,
     circuits: Mapping[str, QuantumCircuit],
     available: Mapping[str, Mapping[str, int]],
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
+    """Every mitigated estimate that the available counts allow, or ``None`` if there is none."""
+
     from ..mitigation import ReadoutMitigator
 
-    label = _readout_label(readout)
+    summary: dict[str, Any] = {"source": _readout_label(readout)}
+    tables: dict[str, pd.DataFrame] = {}
     try:
         mitigator = ReadoutMitigator(bundle, readout, circuits)
-        table = mitigator.comparison(available["z"], available["x"], available.get("ancilla"))
-        tables = {"readout_mitigated_comparison": table}
+        if "z" in available and "x" in available:
+            table = mitigator.comparison(available["z"], available["x"], available.get("ancilla"))
+            tables["readout_mitigated_comparison"] = table
+            energy = table[table["quantity"] == "direct energy"].iloc[0]
+            scores = table["z_score"].abs().replace(np.inf, np.nan)
+            summary |= {
+                "direct_energy": float(energy["mitigated"]),
+                "direct_energy_stderr": float(energy["stderr"]),
+                "direct_energy_calibration_stderr": float(energy["calibration_stderr"]),
+                "raw_direct_energy": float(energy["raw"]),
+                "max_abs_z_score": float(scores.max()),
+            }
         if "ancilla" in available and bundle.spec.lattice.cycle_rank <= 12:
             tables["readout_mitigated_classes"] = mitigator.class_probabilities(
                 available["ancilla"]
             )
     except (ValueError, KeyError) as exc:
-        return {
-            "summary": {"source": label, "error": f"{type(exc).__name__}: {exc}"},
-            "tables": {},
-        }
-    energy = table[table["quantity"] == "direct energy"].iloc[0]
-    scores = table["z_score"].abs().replace(np.inf, np.nan)
-    summary = {
-        "source": label,
-        "direct_energy": float(energy["mitigated"]),
-        "direct_energy_stderr": float(energy["stderr"]),
-        "direct_energy_calibration_stderr": float(energy["calibration_stderr"]),
-        "raw_direct_energy": float(energy["raw"]),
-        "max_abs_z_score": float(scores.max()),
-    }
-    return {"summary": summary, "tables": tables}
+        error = f"{type(exc).__name__}: {exc}"
+        return {"summary": {"source": summary["source"], "error": error}, "tables": {}}
+    return {"summary": summary, "tables": tables} if tables else None
 
 
 def _calibration_table(
