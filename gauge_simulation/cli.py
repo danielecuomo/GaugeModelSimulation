@@ -501,7 +501,7 @@ def _job_rows(run) -> dict[str, object]:
             "job_ids": list(record.job_ids),
             "status": record.status,
             "counts": record.counts_path,
-            **({"error": record.metadata["error"]} if "error" in record.metadata else {}),
+            **({"error": record.error} if record.error else {}),
         }
         for record in run.manifest.jobs
     }
@@ -556,7 +556,8 @@ def _command_jobs(args) -> int:
         report["fetched"] = sorted(fetched)
     report["jobs"] = _job_rows(run)
     _print_jobs_output(report, args)
-    return 0
+    failed = any("error" in record.metadata for record in run.manifest.jobs)
+    return 1 if failed and args.jobs_command == "fetch" else 0
 
 
 # `gauge-ite paper`: the settings a --config file may change (a command-line flag

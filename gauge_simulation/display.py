@@ -189,6 +189,9 @@ def manifest_html(manifest: Any, *, run_path: Any = None) -> str:
         ("Est. QPU", "—" if qpu_s is None else f"{qpu_s:.3f} s"),
     ]
     if manifest.jobs:
+        columns = ["basis", "status", "job_ids", "counts", "usage"]
+        if any(job.error for job in manifest.jobs):
+            columns.append("error")
         rows = []
         for job in manifest.jobs:
             ids = ", ".join(job.job_ids) if job.job_ids else "—"
@@ -201,9 +204,10 @@ def manifest_html(manifest: Any, *, run_path: Any = None) -> str:
                     _esc(ids),
                     _esc(counts),
                     _esc(usage),
-                ]
+                    _esc(job.error or ""),
+                ][: len(columns)]
             )
-        jobs_section = _html_table(["basis", "status", "job_ids", "counts", "usage"], rows)
+        jobs_section = _html_table(columns, rows)
     else:
         jobs_section = (
             '<div style="margin-top:8px;font-size:12px;opacity:0.75;">'

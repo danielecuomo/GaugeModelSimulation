@@ -269,10 +269,21 @@ def test_jobs_status_and_fetch_by_id_for_remote_runs(tmp_path, capsys) -> None:
         assert factory.call_args.kwargs == {"profile": "lab", "instance": None}
 
         queue["job-z"] = _RuntimeJob("DONE", "0" * 12, "0" * 6)
+        del queue["job-x"]
+        assert main(["jobs", "fetch", str(run.path)]) == 1  # x could not be asked for
+        partial = json.loads(capsys.readouterr().out)
+        assert partial["fetched"] == ["z"] and "error" not in partial["jobs"]["z"]
+        assert (partial["jobs"]["x"]["status"], partial["jobs"]["x"]["error"]) == (
+            "QUEUED",
+            "job-x: KeyError: 'job-x'",
+        )
+        assert main(["jobs", "status", str(run.path)]) == 0
+        assert json.loads(capsys.readouterr().out)["jobs"]["x"]["status"] == "QUEUED"
+
         queue["job-x"] = _RuntimeJob("DONE", "0" * 12, "0" * 6)
         assert main(["jobs", "fetch", str(run.path)]) == 0
         fetched = json.loads(capsys.readouterr().out)
-    assert fetched["fetched"] == ["x", "z"]
+    assert fetched["fetched"] == ["x"] and "error" not in fetched["jobs"]["x"]
     reloaded = load_run(run.path)
     assert [r.status for r in reloaded.manifest.jobs] == ["DONE", "DONE"]
     assert reloaded.load_counts("z") == {"000000 000000000000": 4}
@@ -400,6 +411,55 @@ def test_experiment_runner_avoids_directory_collisions_and_prechecks_paths(tmp_p
         with pytest.raises(FileExistsError, match="T-grid-02-3x3-beta1"):
             run_experiment_file(experiment, submit=True, output_root=existing_root, stamp="T")
     assert list(existing_root.iterdir()) == [existing]
+
+
+@pytest.mark.parametrize("refused", ["too-large", "locked"])
+def test_experiment_runner_checks_every_run_before_the_first_job(tmp_path, refused) -> None:
+    """The first run is fine, but the second one cannot be sent, so nothing is."""
+
+    experiment = {
+        "schema": "gauge-ite-experiment/1",
+        "name": "two",
+        "provider": "planted",
+        "backend": "fake_fez",
+        "shots": 40,
+        "betas": [1.0],
+        "bases": ["z"],
+        "patches": [
+            {"type": "heavy_hex", "spins": 6},
+            {"type": "heavy_hex", "spins": 90 if refused == "too-large" else 10},
+        ],
+    }
+    answers = [None, PermissionError("locked")] if refused == "locked" else [None]
+    with (
+        mock.patch.object(PlantedExecutor, "check_for_run", side_effect=answers) as check,
+        mock.patch.object(PlantedExecutor, "submit") as submit,
+        pytest.raises((ValueError, PermissionError), match="90 spins|locked"),
+    ):
+        run_experiment_file(experiment, submit=True, output_root=tmp_path, stamp="T")
+    submit.assert_not_called()
+    assert check.call_count == len(answers)
+    assert all(load_run(path).manifest.jobs == () for path in tmp_path.iterdir())
+
+
+def test_experiment_runner_saves_notes_and_predictions_for_zero_input(tmp_path) -> None:
+    experiment = {
+        "schema": "gauge-ite-experiment/1",
+        "name": "zero",
+        "description": "What it measures.",
+        "notes": "How to run it.",
+        "provider": "aer",
+        "shots": 4000,
+        "betas": [1.0],
+        "patches": [{"type": "rectangular", "rows": 1, "cols": 3}],
+        "protocol": {"input_mode": "zero"},
+    }
+    (row,) = run_experiment_file(experiment, submit=True, output_root=tmp_path, stamp="T")
+    run = load_run(row["run_dir"])
+    assert run.manifest.notes == "What it measures.\nHow to run it."
+    assert run.load_predictions()["energy"] == row["predicted_energy"]
+    summary = json.loads((run.path / "analysis" / "summary.json").read_text())
+    assert summary["planted_max_abs_z_score"] < 4.0
 
 
 def test_run_preflight_sums_jobs_swaps_and_qpu_estimates() -> None:

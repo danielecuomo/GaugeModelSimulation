@@ -21,7 +21,7 @@ from gauge_simulation.cli import main
 from gauge_simulation.executors import AerExecutor
 
 
-def test_notebook_html_cards_and_escaping(tmp_path) -> None:
+def test_notebook_html_cards_and_escaping(tmp_path, capsys) -> None:
     fez = FakeFez()
     embedding = HoneycombEmbedding.from_backend(fez, 6)
     emb_html = embedding._repr_html_()
@@ -61,6 +61,19 @@ def test_notebook_html_cards_and_escaping(tmp_path) -> None:
     table_after = run.status_table()
     assert list(table_after["status"]) == ["DONE", "DONE"]
     assert list(table_after["counts_stored"]) == [True, True]
+
+    # A job whose download failed is still DONE, so each view has to say what is missing.
+    assert ">error<" not in run._repr_html_()
+    failed = replace(run.manifest.jobs[0], metadata={"error": "TimeoutError: <no answer>"})
+    run.manifest = replace(run.manifest, jobs=(failed, run.manifest.jobs[1]))
+    run.save()
+    html = run._repr_html_()
+    assert ">error<" in html and "TimeoutError: &lt;no answer&gt;" in html
+    errors = run.status_table()["error"]
+    assert errors[0] == "TimeoutError: <no answer>" and errors.isna().tolist() == [False, True]
+    capsys.readouterr()
+    assert main(["jobs", "status", str(run.path), "--format", "text"]) == 0
+    assert "TimeoutError: <no answer>" in capsys.readouterr().out
 
     # ExperimentResult card (energy + class_probabilities).
     energy_result = GaugeITEExperiment.from_bundle(

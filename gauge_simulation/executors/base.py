@@ -291,6 +291,35 @@ def combine_job_statuses(statuses: Sequence[str]) -> str:
     return "UNKNOWN"
 
 
+def look_up_jobs(retriever: Any, record: Any) -> tuple[list[Any], list[str]]:
+    """Provider jobs of a run's ``JobRecord`` and their statuses, asked by id.
+
+    A job that cannot be reached is returned as ``None`` and keeps its last known status: a
+    lost connection says nothing about the job. The reason is saved in
+    ``record.metadata["error"]``, and the statuses of several jobs in
+    ``record.metadata["job_statuses"]``.
+    """
+
+    jobs: list[Any] = []
+    statuses: list[str] = []
+    errors: list[str] = []
+    for job_id, status in record.slots():
+        job = None
+        if job_id:
+            try:
+                found = retriever.retrieve_job(job_id)
+                status, job = job_status_name(found), found
+            except Exception as exc:  # noqa: BLE001 - ask for the remaining jobs too
+                errors.append(f"{job_id}: {type(exc).__name__}: {exc}")
+        jobs.append(job)
+        statuses.append(status)
+    if len(statuses) > 1 or "job_statuses" in record.metadata:
+        record.metadata["job_statuses"] = statuses
+    if errors:
+        record.metadata["error"] = "; ".join(errors)
+    return jobs, statuses
+
+
 class ExecutionJob:
     """Provider-neutral handle for one or more submitted provider jobs.
 
@@ -373,8 +402,8 @@ class BackendExecutor(ABC):
     Executors that support offline dry runs also implement
     ``compile(bundle, basis)``; it never submits anything.  The optional run
     lifecycle hooks (:meth:`run_options`, :meth:`run_settings`,
-    :meth:`is_local_run`, :meth:`run_calibration`, :meth:`submit_for_run`,
-    :meth:`fetch_job_record`, :meth:`from_manifest`) let
+    :meth:`is_local_run`, :meth:`run_calibration`, :meth:`check_for_run`,
+    :meth:`submit_for_run`, :meth:`fetch_job_record`, :meth:`from_manifest`) let
     :mod:`~gauge_simulation.runs` work with any provider without
     provider-specific branching.  An executor that can repeat a job with its
     original settings also implements ``with_run_settings(settings)``: it
@@ -434,6 +463,16 @@ class BackendExecutor(ABC):
 
         return None
 
+    def check_for_run(
+        self, bundle: CircuitBundle, basis: str, plan: Any = None, *, record: Any = None
+    ) -> None:
+        """Raise if this executor would refuse to submit one basis of a saved run.
+
+        Called for every basis before the first job of any of them is sent, so it must not
+        send anything itself.  ``record`` is the saved ``JobRecord`` when only some of its
+        jobs are repeated.
+        """
+
     def submit_for_run(
         self,
         bundle: CircuitBundle,
@@ -477,7 +516,12 @@ class BackendExecutor(ABC):
         record: Any,
         bundle: CircuitBundle,
     ) -> tuple[str, CircuitExecution | None, float | None]:
-        """Fetch one :class:`JobRecord` using any object with ``retrieve_job(job_id)``."""
+        """Fetch one :class:`JobRecord` using any object with ``retrieve_job(job_id)``.
+
+        Returns ``(status, execution or None, usage seconds or None)``.  When the job is
+        done but its results cannot be downloaded or read, the status is still ``"DONE"``
+        and the message goes to ``record.metadata["error"]``.
+        """
 
         raise ValueError(f"Provider {run.manifest.provider!r} has no job retrieval.")
 
@@ -568,6 +612,7 @@ __all__ = [
     "combine_job_statuses",
     "is_dynamic_circuit",
     "job_status_name",
+    "look_up_jobs",
     "raw_job_id",
     "register_marginals",
     "two_qubit_gate_count",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from itertools import count
 import json
@@ -22,7 +22,7 @@ from ..executors.base import (
     ExecutionJob,
     check_basis,
     combine_job_statuses,
-    job_status_name,
+    look_up_jobs,
 )
 from ..workflows import bundle_description, circuit_resources, environment_report, lattice_label
 from ._json import _clean, _safe_name, _utc_now, _write_json, lock_run_dir
@@ -261,11 +261,13 @@ def load_run(path: str | Path) -> Run:
 
 
 # --------------------------------------------------------- submit / fetch
-def _job_status(job: ExecutionJob) -> str:
+def _job_status(job: ExecutionJob, known: str = "SUBMITTED") -> str:
+    """Status of an accepted job, or the last ``known`` one if the provider cannot be reached."""
+
     try:
         return job.status()
     except Exception:  # noqa: BLE001 - status needs the network for remote jobs
-        return "SUBMITTED"
+        return known
 
 
 def _record_jobs_unlocked(
@@ -285,7 +287,10 @@ def _record_jobs_unlocked(
             shots = sum(int(value) for value in metadata["instance_shots"])
         job_ids = tuple(job.job_ids)
         previous = records.get(basis)
+        known = "SUBMITTED"
         if previous is not None:
+            if previous.job_ids == job_ids:
+                known = previous.status
             replaced = list(previous.metadata.get("replaced_job_ids", ()))
             replaced += [
                 job_id
@@ -297,7 +302,7 @@ def _record_jobs_unlocked(
         records[basis] = JobRecord(
             basis=basis,
             job_ids=job_ids,
-            status=status or _job_status(job),
+            status=status or _job_status(job, known),
             submitted_utc=stamp,
             shots=int(shots) if shots is not None else run.manifest.shots,
             metadata=metadata,
@@ -310,12 +315,12 @@ def _record_jobs_unlocked(
     return run
 
 
-def _restore_job_record_unlocked(run: Run, basis: str, previous: JobRecord | None) -> None:
+def _set_job_record_unlocked(run: Run, basis: str, new: JobRecord | None) -> None:
     records = {record.basis: record for record in run.manifest.jobs}
-    if previous is None:
+    if new is None:
         records.pop(basis, None)
     else:
-        records[basis] = previous
+        records[basis] = new
     order = list(run.manifest.bases) + sorted(set(records) - set(run.manifest.bases))
     run.manifest = replace(
         run.manifest, jobs=tuple(records[name] for name in order if name in records)
@@ -345,11 +350,12 @@ def record_jobs(
         return _record_jobs_unlocked(run, jobs, submitted_utc=submitted_utc, status=status)
 
 
-def _record_group_count(record: JobRecord) -> int:
-    groups = record.metadata.get("job_groups")
-    if isinstance(groups, list) and len(groups) > 1:
-        return len(groups)
-    return len(record.job_ids) if len(record.job_ids) > 1 else 1
+def _accepted(record: JobRecord | None) -> bool:
+    """Whether the provider accepted every job of the basis and none is known to have failed."""
+
+    return record is not None and all(
+        job_id and status not in _FINAL_FAILURE_STATES for job_id, status in record.slots()
+    )
 
 
 def _submission_plan(
@@ -360,18 +366,19 @@ def _submission_plan(
     ``group_indices`` is ``None`` for a first submission or a ``rerun``, else the
     sorted job slots to retry while keeping already-live or completed jobs (``[0]``
     for a single-job basis).  ``resubmit`` retries only uncertain, missing or
-    failed jobs, so repeating the same request is a no-op once they are live;
-    ``rerun`` submits the whole basis again.
+    failed jobs, never one last seen queued, running or done, so repeating the
+    same request is a no-op once they are live; ``rerun`` submits the whole basis
+    again.
     """
 
     record = run.manifest.job(basis)
     if record is None or run.manifest.local_backend or basis in rerun:
         return True, None
-    n_groups = _record_group_count(record)
-    if n_groups == 1:
+    slots = record.slots()
+    if len(slots) == 1:
         if basis in resubmit:
-            accepted = bool(record.job_ids) and all(record.job_ids)
-            return not (accepted and record.status in _PROGRESS_ORDER), [0]
+            ((job_id, status),) = slots
+            return not (job_id and status in (*_PROGRESS_ORDER, RETRIEVE_FAILED)), [0]
         if record.status in (SUBMITTING, INCOMPLETE):
             raise ValueError(
                 f"Basis {basis!r} of run {run.run_id!r} has an uncertain submission status "
@@ -380,19 +387,10 @@ def _submission_plan(
             )
         return record.status in _FINAL_FAILURE_STATES, [0]
 
-    ids = [record.job_ids[i] if i < len(record.job_ids) else "" for i in range(n_groups)]
-    stored = record.metadata.get("job_statuses")
-    if isinstance(stored, list) and len(stored) == n_groups:
-        statuses = [str(value).upper() for value in stored]
-    elif record.status == DONE and all(ids):
-        statuses = [DONE] * n_groups
-    else:
-        statuses = ["UNKNOWN"] * n_groups
-
     confirmed_retry: list[int] = []
     uncertain: list[int] = []
     kept_ids: list[str] = []
-    for index, (job_id, state) in enumerate(zip(ids, statuses)):
+    for index, (job_id, state) in enumerate(slots):
         if job_id and state in _PROGRESS_ORDER:
             kept_ids.append(job_id)
         elif (not job_id and state == "NOT_SUBMITTED") or (
@@ -493,7 +491,7 @@ def _with_saved_settings(run: Run, executor: Any, basis: str) -> Any:
     warnings.warn(
         f"Basis {basis!r} of run {run.run_id!r} keeps its saved settings: {differences}. Pass "
         f"rerun=[{basis!r}] to submit the whole basis with this executor's settings.",
-        stacklevel=4,
+        stacklevel=5,  # the caller of submit_run
     )
     return restored
 
@@ -520,14 +518,13 @@ def _sending_executors(
     return chosen
 
 
-def _write_submitting_placeholder(
-    run: Run, basis: str, settings: Mapping[str, Any], details: Mapping[str, Any]
-) -> None:
-    shots = settings.get("shots", run.manifest.shots)
-    metadata: dict[str, Any] = {"basis": basis, "shots": shots, **details}
+def _attempt(run: Run, basis: str, settings: Mapping[str, Any]) -> ExecutionJob:
+    """The job of ``basis`` before the provider is called: its settings, but no id yet."""
+
+    metadata: dict[str, Any] = {"basis": basis, "shots": settings.get("shots", run.manifest.shots)}
     if settings:
         metadata["run_settings"] = {"backend": run.manifest.backend, **settings}
-    placeholder = ExecutionJob(
+    return ExecutionJob(
         provider=run.manifest.provider,
         backend=run.manifest.backend,
         raw_job=None,
@@ -535,7 +532,6 @@ def _write_submitting_placeholder(
         loader=lambda _raw: _raw,
         metadata=metadata,
     )
-    _record_jobs_unlocked(run, {basis: placeholder}, status=SUBMITTING)
 
 
 def _progress_status(job: ExecutionJob) -> str:
@@ -641,6 +637,61 @@ def _circuit_details(run: Run, executor: Any, basis: str, plan: Any) -> dict[str
     return details
 
 
+@dataclass(frozen=True)
+class _Submission:
+    """One basis that :func:`submit_run` sends, after every check."""
+
+    basis: str
+    executor: Any  # the one whose settings the job runs with
+    plan: Any  # compiled circuits; None if the executor compiles them when it sends them
+    groups: list[int] | None  # job slots to repeat; None for the whole basis
+
+
+def _checked_submissions(
+    run: Run, executor: Any, bundle: CircuitBundle, resubmit: set[str], rerun: set[str]
+) -> list[_Submission]:
+    """What :func:`submit_run` has to send, after checking the settings, device and circuits.
+
+    Sends and writes nothing, so a basis that cannot be sent stops the call before the job of
+    another one is.
+    """
+
+    can_resume = _hook(executor, "resume_for_run") is not None
+    groups: dict[str, list[int] | None] = {}
+    for basis in run.manifest.bases:
+        should_submit, retry_groups = _submission_plan(run, basis, resubmit, rerun)
+        if not should_submit:
+            continue
+        if retry_groups is not None and not can_resume:
+            if len(run.manifest.job(basis).slots()) > 1:
+                raise ValueError(
+                    f"Executor {type(executor).__name__!r} does not support resuming "
+                    f"individual job groups for basis {basis!r}."
+                )
+            retry_groups = None  # one job per basis: send the whole basis again
+        groups[basis] = retry_groups
+    senders = _sending_executors(run, executor, list(groups), rerun)
+    whole = {basis: sender for basis, sender in senders.items() if groups[basis] is None}
+    plans = _submission_plans(run, bundle, whole)
+    for basis, sender in senders.items():
+        check = _hook(sender, "check_for_run")
+        if check is not None:
+            record = None if basis in whole else run.manifest.job(basis)
+            check(bundle, basis, plans.get(basis), record=record)
+    return [
+        _Submission(basis, senders[basis], plans.get(basis), retry_groups)
+        for basis, retry_groups in groups.items()
+    ]
+
+
+def check_submission(run: Run, executor: Any, bundle: CircuitBundle) -> None:
+    """Raise what :func:`submit_run` would raise before it sends a job; sends nothing."""
+
+    with lock_run_dir(run.path):
+        run.reload()
+        _checked_submissions(run, executor, bundle, set(), set())
+
+
 def _submit_basis(
     executor: Any,
     bundle: CircuitBundle,
@@ -657,6 +708,44 @@ def _submit_basis(
     if plan is not None and callable(submit_plan) and getattr(plan, "instances", None) is None:
         return submit_plan(bundle, plan)
     return executor.submit(bundle, basis)
+
+
+def _send(run: Run, item: _Submission, bundle: CircuitBundle) -> ExecutionJob:
+    """Submit one basis; every step is saved, so an interrupted call leaves a record of it."""
+
+    basis, sender = item.basis, item.executor
+    previous = run.manifest.job(basis)
+    keep = _accepted(previous)
+    details = {} if item.plan is None else _circuit_details(run, sender, basis, item.plan)
+
+    def save(job: ExecutionJob, status: str | None = None) -> None:
+        job.metadata.update(details)
+        if any(job.job_ids) or not keep:
+            _record_jobs_unlocked(run, {basis: job}, status=status or _progress_status(job))
+            return
+        # The earlier jobs and their results stay until the provider accepts one of the rerun.
+        attempt = {"submitted_utc": _utc_now(), **job.metadata}
+        metadata = {**previous.metadata, "unconfirmed_rerun": attempt}
+        _set_job_record_unlocked(run, basis, replace(previous, metadata=metadata))
+
+    if item.groups is not None:
+        job = sender.resume_for_run(bundle, basis, previous, item.groups, on_job=save)
+    else:
+        # Executors with ``resume_for_run`` save each of their jobs before they send it.
+        save_first = _hook(sender, "resume_for_run") is None and not run.manifest.local_backend
+        if save_first:
+            save(_attempt(run, basis, _executor_settings(sender)))
+        try:
+            job = _submit_basis(sender, bundle, basis, item.plan, save)
+        except PermissionError:  # the submission lock: nothing was sent
+            if save_first:
+                _set_job_record_unlocked(run, basis, previous)
+            raise
+    # Save the accepted ids before asking the provider for their status, so an
+    # interrupted status lookup leaves a job that can be retrieved.
+    save(job)
+    save(job, _final_submitted_status(run, job))
+    return job
 
 
 def submit_run(
@@ -684,11 +773,14 @@ def submit_run(
     failed groups while keeping completed/running jobs, original groupings, and
     per-group seeds; any group with uncertain status (``SUBMITTING``,
     ``UNKNOWN``) blocks automatic retry.  Passing ``resubmit=[basis]`` resubmits
-    only the uncertain, missing, or failed job(s) of a basis; once they are live
-    or done, repeating the same call submits nothing.  ``rerun=[basis]`` submits
-    the whole basis again even when its jobs are live or done.  Replaced job ids
-    stay in ``metadata["replaced_job_ids"]``.  Local runs submit every basis:
-    their results live only in this session.
+    only the uncertain, missing, or failed job(s) of a basis, never one last seen
+    queued, running or done; once they are live or done, repeating the same call
+    submits nothing.  ``rerun=[basis]`` submits the whole basis again even when its
+    jobs are live or done.  These jobs and their results stay in use until the
+    provider accepts a job of the rerun; an attempt that got no answer is saved in
+    ``metadata["unconfirmed_rerun"]``.  Replaced job ids stay in
+    ``metadata["replaced_job_ids"]``.  Local runs submit every basis: their results
+    live only in this session.
 
     The run directory decides the settings of its jobs (shots, seeds, input
     instances, noise model, error mitigation, compile and sampler options), so the
@@ -697,9 +789,9 @@ def submit_run(
     settings of the job it replaces, and a basis without a job uses those the run
     was created with; a warning lists what differs from ``executor``.  Only
     ``rerun`` and local runs use the settings of ``executor``.  A
-    :class:`ValueError` is raised, before anything is sent, for another provider,
-    for another IBM or IonQ backend, for a job record without its settings, for
-    settings the executor cannot restore, and for a run without any job yet when
+    :class:`ValueError` is raised, before anything is sent for any basis, for another
+    provider, for another IBM or IonQ backend, for a job record without its settings,
+    for settings the executor cannot restore, and for a run without any job yet when
     the settings of ``executor`` differ.
 
     IBM plans recorded by :func:`create_run` in this session are submitted
@@ -721,59 +813,8 @@ def submit_run(
                 raise ValueError(
                     f"{option} names bases that run {run.run_id!r} does not have: {unknown}"
                 )
-        resume_hook = _hook(executor, "resume_for_run") is not None
-        plan_list: list[tuple[str, list[int] | None]] = []
-        for basis in run.manifest.bases:
-            should_submit, retry_groups = _submission_plan(run, basis, again, whole)
-            if not should_submit:
-                continue
-            if retry_groups is not None and not resume_hook:
-                if _record_group_count(run.manifest.job(basis)) > 1:
-                    raise ValueError(
-                        f"Executor {type(executor).__name__!r} does not support resuming "
-                        f"individual job groups for basis {basis!r}."
-                    )
-                retry_groups = None  # one job per basis: send the whole basis again
-            plan_list.append((basis, retry_groups))
-        # Every check of settings, device and circuits comes before the first provider call.
-        senders = _sending_executors(run, executor, [basis for basis, _ in plan_list], whole)
-        plans = _submission_plans(
-            run, bundle, {basis: senders[basis] for basis, groups in plan_list if groups is None}
-        )
-        details = {
-            basis: _circuit_details(run, senders[basis], basis, plan)
-            for basis, plan in plans.items()
-        }
-        for basis, retry_groups in plan_list:
-            sender = senders[basis]
-            previous = run.manifest.job(basis)
-
-            def save_progress(job: ExecutionJob, target: str = basis) -> None:
-                job.metadata.update(details.get(target, {}))
-                _record_jobs_unlocked(run, {target: job}, status=_progress_status(job))
-
-            wrote_placeholder = False
-            if retry_groups is None and not resume_hook and not run.manifest.local_backend:
-                _write_submitting_placeholder(
-                    run, basis, _executor_settings(sender), details.get(basis, {})
-                )
-                wrote_placeholder = True
-            try:
-                if retry_groups is not None:
-                    job = sender.resume_for_run(
-                        bundle, basis, previous, retry_groups, on_job=save_progress
-                    )
-                else:
-                    job = _submit_basis(sender, bundle, basis, plans.get(basis), save_progress)
-            except PermissionError:
-                if wrote_placeholder:
-                    _restore_job_record_unlocked(run, basis, previous)
-                raise
-            jobs[basis] = job
-            # Save the accepted ids before asking the provider for their status, so an
-            # interrupted status lookup leaves a job that can be retrieved.
-            save_progress(job)
-            _record_jobs_unlocked(run, {basis: job}, status=_final_submitted_status(run, job))
+        for item in _checked_submissions(run, executor, bundle, again, whole):
+            jobs[item.basis] = _send(run, item, bundle)
     return jobs
 
 
@@ -811,8 +852,8 @@ def executor_for_run(
     return executor_for_manifest(manifest, profile=profile, instance=instance)
 
 
-def _with_error(metadata: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
-    return {**metadata, "error": f"{type(exc).__name__}: {exc}"}
+def _error_text(exc: Exception) -> str:
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _without_error(metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -865,22 +906,32 @@ def _handle_matches_record(handle: ExecutionJob, record: JobRecord) -> bool:
 
 
 def _in_memory_result(run: Run, record: JobRecord, handle: ExecutionJob):
-    """(status, execution or None, usage seconds) of a job from this session."""
+    """(status, execution or None, usage seconds) of a job from this session.
 
-    if len(record.job_ids) > 1 and callable(getattr(handle, "statuses", None)):
-        try:
+    A failed lookup or download is saved in ``record.metadata["error"]``.
+    """
+
+    local = run.manifest.local_backend
+    status = record.status
+    try:
+        if len(record.job_ids) > 1 and callable(getattr(handle, "statuses", None)):
             statuses = [str(value).upper() for value in handle.statuses()]
-        except Exception:  # noqa: BLE001 - status needs the network for remote jobs
-            status = "SUBMITTED"
-        else:
             if len(statuses) == len(record.job_ids):
                 record.metadata["job_statuses"] = statuses
             status = combine_job_statuses(statuses)
-    else:
-        status = _job_status(handle)
-    if status != DONE and not run.manifest.local_backend:
+        else:
+            status = handle.status()
+    except Exception as exc:  # noqa: BLE001 - status needs the network for remote jobs
+        record.metadata["error"] = _error_text(exc)
+        if not local:
+            return status, None, None
+    if status != DONE and not local:
         return status, None, None
-    execution = handle.result()
+    try:
+        execution = handle.result()
+    except Exception as exc:  # noqa: BLE001 - keep other bases fetchable
+        record.metadata["error"] = _error_text(exc)
+        return "ERROR" if local else status, None, None  # a local job cannot be asked again
     return DONE, execution, execution.metadata.get("usage_seconds")
 
 
@@ -927,7 +978,7 @@ def _stored_record(
     return replace(
         record,
         status=DONE,
-        usage_seconds=None if usage is None else float(usage),
+        usage_seconds=record.usage_seconds if usage is None else float(usage),
         counts_path=str(path.relative_to(run.path)),
         metadata=_without_error(record.metadata),
     )
@@ -948,9 +999,9 @@ def fetch_results(
     ``executor.retrieve_job`` (IBM Runtime, IonQ).  Without ``executor`` one
     is built from the manifest (profile/instance names, backend); retrieval
     contacts the provider.  An executor whose ``provider`` is not the run's
-    is refused, as a retrieval error.  Unfinished jobs keep their reported
-    status; retrieval errors set ``RETRIEVE_FAILED`` with the message in
-    ``metadata["error"]``.  Records already ``DONE`` with stored counts of their
+    is refused, as a retrieval error.  A retrieval error keeps the last known
+    status of each job, with the message in ``metadata["error"]``; the next call
+    tries again.  Records already ``DONE`` with stored counts of their
     own job ids are skipped unless ``refetch``; counts left by a replaced job
     are fetched over.  ``INCOMPLETE`` and ``SUBMITTING`` records are not fetched.
     Supplied ``jobs`` handles whose job ids do not match the current manifest are
@@ -981,8 +1032,8 @@ def fetch_results(
                 executor = _retriever(run, executor)
                 status, execution, usage = _retrieved_result(run, answer, executor, bundle)
         except Exception as exc:  # noqa: BLE001 - keep other bases fetchable
-            status, execution, usage = RETRIEVE_FAILED, None, None
-            answer = replace(answer, metadata=_with_error(answer.metadata, exc))
+            status, execution, usage = record.status, None, None
+            answer.metadata["error"] = _error_text(exc)
         outcomes.append((record, replace(answer, status=status), execution, usage))
     fetched: dict[str, CircuitExecution] = {}
     if not outcomes:
@@ -1015,46 +1066,16 @@ def fetch_results(
     return fetched
 
 
-def _refresh_multi_job_record(record: JobRecord, executor: Any) -> tuple[str, dict[str, Any]]:
-    n_groups = _record_group_count(record)
-    ids = [record.job_ids[i] if i < len(record.job_ids) else "" for i in range(n_groups)]
-    prior = record.metadata.get("job_statuses")
-    prior_list = (
-        [str(value).upper() for value in prior]
-        if isinstance(prior, list) and len(prior) == n_groups
-        else []
-    )
-    statuses: list[str] = []
-    errors: list[str] = []
-    for index, job_id in enumerate(ids):
-        if not job_id:
-            statuses.append(prior_list[index] if prior_list else "UNKNOWN")
-            continue
-        try:
-            statuses.append(job_status_name(executor.retrieve_job(job_id)))
-        except Exception as exc:  # noqa: BLE001 - inspect remaining jobs in the group
-            statuses.append("UNKNOWN")
-            errors.append(f"{job_id}: {type(exc).__name__}: {exc}")
-    metadata = dict(record.metadata)
-    metadata["job_statuses"] = statuses
-    if errors:
-        metadata["error"] = "; ".join(errors)
-    else:
-        metadata.pop("error", None)
-    if record.status == INCOMPLETE or any(not job_id for job_id in ids):
-        return INCOMPLETE, metadata
-    return combine_job_statuses(statuses), metadata
-
-
 def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, str]:
     """Ask the provider for the status of every unfinished job; update the manifest.
 
     Local runs keep their recorded status (their jobs lived in the submitting
     session).  For multi-job (IonQ) bases, each accepted job is queried
     individually and stored in ``metadata["job_statuses"]``.  Query errors, and
-    an executor whose ``provider`` is not the run's, keep the old status and
-    store the message in ``metadata["error"]``.  If another session has changed a
-    record since it was read, that change is kept.  Returns ``{basis: status}``.
+    an executor whose ``provider`` is not the run's, keep the last known status of
+    the job and store the message in ``metadata["error"]``.  If another session has
+    changed a record since it was read, that change is kept.  Returns
+    ``{basis: status}``.
     """
 
     run = _as_run(run)
@@ -1068,17 +1089,20 @@ def refresh_status(run: Run | str | Path, *, executor: Any = None) -> dict[str, 
             continue
         if record.status == INCOMPLETE and not any(record.job_ids):
             continue
+        answer = replace(record, metadata=_without_error(record.metadata))
+        status = record.status
         try:
             executor = _retriever(run, executor)
-            if record.status == INCOMPLETE or _record_group_count(record) > 1:
-                status, metadata = _refresh_multi_job_record(record, executor)
-            else:
-                raw_jobs = [executor.retrieve_job(job_id) for job_id in record.job_ids]
-                status = combine_job_statuses([job_status_name(job) for job in raw_jobs])
-                metadata = _without_error(record.metadata)
+            _, statuses = look_up_jobs(executor, answer)
         except Exception as exc:  # noqa: BLE001 - report, keep the other bases
-            status, metadata = record.status, _with_error(record.metadata, exc)
-        changes.append((record, replace(record, status=status, metadata=metadata)))
+            answer.metadata["error"] = _error_text(exc)
+        else:
+            missing = len(statuses) > 1 and not all(job_id for job_id, _ in record.slots())
+            if missing or status == INCOMPLETE:
+                status = INCOMPLETE  # until its missing jobs are submitted
+            else:
+                status = combine_job_statuses(statuses)
+        changes.append((record, replace(answer, status=status)))
     if changes:
         with lock_run_dir(run.path):
             run.reload()

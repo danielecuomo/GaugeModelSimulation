@@ -24,6 +24,8 @@ MANIFEST_NAME = "manifest.json"
 #: Circuit files of a run: ``circuits/<basis>_<stage>.qpy``.
 CIRCUIT_STAGES = ("measured", "transpiled", "readout_calibration")
 DONE = "DONE"
+#: Only in manifests of earlier versions, which replaced the status of a job by it when a
+#: download failed. Now the job keeps its last known status and the error is saved next to it.
 RETRIEVE_FAILED = "RETRIEVE_FAILED"
 #: Status of a basis whose submission stopped part-way: some of its provider jobs
 #: (IonQ groups) were accepted and recorded, the rest were never submitted or had
@@ -38,19 +40,22 @@ SUBMITTING = "SUBMITTING"
 class JobRecord:
     """Provider job(s) of one measurement basis.
 
-    ``status`` is the provider status (``"QUEUED"``, ``"DONE"``, ...),
-    ``"RETRIEVE_FAILED"``, ``"SUBMITTING"`` (persisted before calling the
+    ``status`` is the last status the provider reported (``"QUEUED"``,
+    ``"DONE"``, ...), ``"SUBMITTING"`` (persisted before calling the
     provider so an interrupted submission is not automatically retried), or
     ``"INCOMPLETE"`` when a multi-job basis's submission stopped part-way
     (``job_ids`` holds the jobs accepted so far, aligned with ``job_groups``,
-    and ``metadata["job_statuses"]`` tracks each slot). ``counts_path`` is
-    relative to the run directory and set once counts are stored. ``metadata``
-    keeps what re-fetching and resuming need (the ``run_settings`` the jobs were
-    sent with; IonQ job grouping, per-slot ``job_statuses``, instance shots and
-    basis bits) and, after a resubmission, the ``replaced_job_ids`` of the
-    earlier jobs. A job that ran other circuits than the run was created with
-    names them in ``circuit_files`` (:meth:`Run.circuit_path`) and has the
-    ``calibration_snapshot`` of its own qubits.
+    and ``metadata["job_statuses"]`` tracks each slot). A failed lookup or
+    download changes no status: its message is in ``metadata["error"]``.
+    ``counts_path`` is relative to the run directory and set once counts are
+    stored. ``metadata`` keeps what re-fetching and resuming need (the
+    ``run_settings`` the jobs were sent with; IonQ job grouping, per-slot
+    ``job_statuses``, instance shots and basis bits) and, after a
+    resubmission, the ``replaced_job_ids`` of the earlier jobs. A job that ran
+    other circuits than the run was created with names them in
+    ``circuit_files`` (:meth:`Run.circuit_path`) and has the
+    ``calibration_snapshot`` of its own qubits. ``unconfirmed_rerun`` has the
+    same data for a ``rerun`` that got no answer from the provider.
     """
 
     basis: str
@@ -67,6 +72,39 @@ class JobRecord:
         object.__setattr__(self, "job_ids", tuple(str(value) for value in self.job_ids))
         object.__setattr__(self, "status", str(self.status).upper())
         object.__setattr__(self, "metadata", _clean(self.metadata))
+
+    def slots(self) -> list[tuple[str, str]]:
+        """``(job_id, last known status)`` of each provider job the basis needs.
+
+        One, or one per IonQ job group. The id is empty if the provider has not accepted
+        that job; the status is ``"UNKNOWN"`` if none was saved for it.
+        """
+
+        groups = self.metadata.get("job_groups")
+        several = isinstance(groups, list) and len(groups) > 1
+        size = len(groups) if several else max(len(self.job_ids), 1)
+        ids = [self.job_ids[i] if i < len(self.job_ids) else "" for i in range(size)]
+        saved = self.metadata.get("job_statuses")
+        if size == 1:
+            statuses = [self.status]
+        elif isinstance(saved, list) and len(saved) == size:
+            statuses = [str(value).upper() for value in saved]
+        else:
+            statuses = [DONE if self.status == DONE and all(ids) else "UNKNOWN"] * size
+        return list(zip(ids, statuses))
+
+    @property
+    def error(self) -> str | None:
+        """Why the last lookup or download failed, and whether a rerun got no answer."""
+
+        messages = [self.metadata.get("error")]
+        rerun = self.metadata.get("unconfirmed_rerun")
+        if rerun:
+            messages.append(
+                f"the rerun of {rerun.get('submitted_utc')} got no answer: check with the "
+                "provider whether it accepted the job"
+            )
+        return "; ".join(message for message in messages if message) or None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -402,7 +440,7 @@ class Run:
                         "shots": record.shots,
                         "counts_stored": self.has_counts(basis),
                         "usage_seconds": record.usage_seconds,
-                        "error": record.metadata.get("error"),
+                        "error": record.error,
                     }
                 )
         return pd.DataFrame(rows)
