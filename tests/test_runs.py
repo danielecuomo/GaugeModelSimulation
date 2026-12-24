@@ -189,6 +189,7 @@ def test_aer_round_trip_reproduces_the_in_memory_numbers(tmp_path) -> None:
     summary = analysis["summary"]
     assert summary["direct_unconditioned_energy"] == expected["direct_unconditioned_energy"]
     assert summary["class_reconstructed_energy"] == expected["class_reconstructed_energy"]
+    assert summary["classes_in_one_basis"] == []
     pd.testing.assert_frame_equal(analysis["tables"]["class_energies"], expected["class_energies"])
     assert summary["shots"] == {"z": 2000, "x": 2000} and summary["predictions"] == {"note": "none"}
     stored = json.loads((reloaded.path / "analysis" / "summary.json").read_text(encoding="utf-8"))

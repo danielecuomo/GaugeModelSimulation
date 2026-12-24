@@ -344,6 +344,7 @@ def save_experiment_result(
             "class_reconstructed_energy"
         ),
         "absolute_closure_error": result.analysis.get("absolute_closure_error"),
+        "classes_in_one_basis": result.analysis.get("classes_in_one_basis"),
     }
     _write_json(output / "summary.json", summary)
     return {
@@ -451,22 +452,34 @@ def quickstart_report(
     protocol: ITEProtocol,
     beta_values: Sequence[float],
 ) -> dict[str, object]:
-    """Return the energy summary printed by ``gauge-ite quickstart``."""
+    """Return the energy summary printed by ``gauge-ite quickstart``.
 
-    thermodynamics = clean_thermodynamics(spec, beta_values)
+    The circuit energies are included for one step only, and the class probabilities unless
+    several steps measure their record during the circuit. ``notes`` says what is left out.
+    """
+
     bundle = build_tfim_circuit(spec, protocol)
-    probabilities = exact_class_probabilities(bundle)
+    notes: list[str] = []
     output: dict[str, object] = {
         "ground_energy": clean_ground_energy(spec),
-        "clean_thermodynamics": thermodynamics,
-        "class_probabilities": probabilities["classes"],
+        "clean_thermodynamics": clean_thermodynamics(spec, beta_values),
         "resources": pd.DataFrame([circuit_resource_row(spec, protocol)]),
+        "notes": notes,
     }
-    if protocol.architecture != "measure_reset_trajectory":
+    if protocol.steps == 1:
         conditioned = exact_conditioned_energies(bundle)
         output["circuit_energy"] = conditioned["direct_unconditioned_energy"]
         output["class_reconstructed_energy"] = conditioned["class_reconstructed_energy"]
         output["energy_closure_error"] = conditioned["absolute_closure_error"]
+    else:
+        notes.append("No circuit energy: a branch has one fixed Hamiltonian only with --steps 1.")
+    if protocol.steps == 1 or protocol.architecture != "measure_reset_trajectory":
+        output["class_probabilities"] = exact_class_probabilities(bundle)["classes"]
+    else:
+        notes.append(
+            "No class probabilities: this circuit measures its record midway, so they can only "
+            "be sampled ('gauge-ite run')."
+        )
     return output
 
 

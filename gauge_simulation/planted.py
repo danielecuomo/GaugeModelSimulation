@@ -123,7 +123,7 @@ from .measurements import (
     term_correlators_from_counts,
 )
 from .models import TFIMSpec
-from .protocols import ANGLE_MAPPINGS, MAXIMALLY_MIXED_INPUT_MODES
+from .protocols import ANGLE_MAPPINGS, MAXIMALLY_MIXED_INPUT_MODES, check_beta
 
 if TYPE_CHECKING:
     from qiskit import QuantumCircuit
@@ -136,8 +136,7 @@ _MAX_CYCLE_RANK = 20
 
 
 def _term_angles(spec: TFIMSpec, beta: float, angle_mapping: str) -> np.ndarray:
-    if beta < 0:
-        raise ValueError("beta must be non-negative.")
+    beta = check_beta(beta)
     if angle_mapping not in ANGLE_MAPPINGS:
         raise ValueError(f"angle_mapping must be one of {sorted(ANGLE_MAPPINGS)}.")
     return np.array(

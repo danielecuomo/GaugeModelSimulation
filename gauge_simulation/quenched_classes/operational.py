@@ -18,7 +18,7 @@ from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec, local_pauli_unitary, pauli_term_matrix
 from ..protocols import ITEProtocol
 from ..circuits.primitive import ite_angle
-from ..thermodynamics import class_representatives
+from ..thermodynamics import check_beta_values, class_representatives
 
 
 def elementary_kraus(
@@ -86,18 +86,13 @@ def operational_class_energy_sweep(
 
     ``shots_per_basis`` does not draw random samples.  When supplied, the
     returned standard error estimates use the exact conditional variances and
-    the expected number of class records in independent Z- and X-basis runs.
+    the expected number of class records in independent Z- and X-basis runs;
+    without it ``energy_stderr`` is NaN.
     The beta-zero value is used as the known thermodynamic-integration anchor
     and is assigned zero sampling error.
     """
 
-    beta_values = np.asarray(beta_values, dtype=float)
-    if beta_values.ndim != 1 or len(beta_values) == 0:
-        raise ValueError("beta_values must be a non-empty one-dimensional sequence.")
-    if np.any(beta_values < 0):
-        raise ValueError("beta_values must be non-negative.")
-    if len(np.unique(beta_values)) != len(beta_values):
-        raise ValueError("beta_values must not contain duplicates.")
+    beta_values = check_beta_values(beta_values, unique=True)
     if shots_per_basis is not None and shots_per_basis <= 0:
         raise ValueError("shots_per_basis must be positive when supplied.")
 

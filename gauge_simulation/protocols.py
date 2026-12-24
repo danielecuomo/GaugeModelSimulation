@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+from typing import Any
+
+import numpy as np
 
 
 ARCHITECTURES = {
@@ -21,6 +25,23 @@ NATIVE_INPUT_MODES = {"measure_plus"}
 MAXIMALLY_MIXED_INPUT_MODES = {"purification", "measure_plus"}
 
 
+def check_beta(beta: Any) -> float:
+    """Return ``beta`` as a finite, non-negative ``float``, else raise ``ValueError``."""
+
+    value = float(beta)
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError(f"beta must be finite and non-negative; received {beta!r}.")
+    return value
+
+
+def check_steps(steps: Any, name: str = "steps") -> int:
+    """Return ``steps`` as a positive ``int``, else raise ``ValueError``."""
+
+    if isinstance(steps, bool) or not isinstance(steps, (int, np.integer)) or steps < 1:
+        raise ValueError(f"{name} must be a positive integer; received {steps!r}.")
+    return int(steps)
+
+
 @dataclass(frozen=True)
 class ITEProtocol:
     beta: float
@@ -34,10 +55,8 @@ class ITEProtocol:
         angle_mapping = self.angle_mapping.lower()
         architecture = self.architecture.lower()
         input_mode = self.input_mode.lower()
-        if self.beta < 0:
-            raise ValueError("beta must be non-negative.")
-        if self.steps <= 0:
-            raise ValueError("steps must be a positive integer.")
+        object.__setattr__(self, "beta", check_beta(self.beta))
+        object.__setattr__(self, "steps", check_steps(self.steps))
         if angle_mapping not in ANGLE_MAPPINGS:
             raise ValueError(f"angle_mapping must be one of {sorted(ANGLE_MAPPINGS)}.")
         if architecture not in ARCHITECTURES:
@@ -48,8 +67,10 @@ class ITEProtocol:
             )
         if input_mode == "basis" and self.basis_bits is None:
             raise ValueError("basis_bits are required when input_mode='basis'.")
-        if self.basis_bits is not None and any(bit not in (0, 1) for bit in self.basis_bits):
-            raise ValueError("basis_bits must contain only 0 and 1.")
+        if self.basis_bits is not None:
+            if any(bit not in (0, 1) for bit in self.basis_bits):
+                raise ValueError("basis_bits must contain only 0 and 1.")
+            object.__setattr__(self, "basis_bits", tuple(int(bit) for bit in self.basis_bits))
         object.__setattr__(self, "angle_mapping", angle_mapping)
         object.__setattr__(self, "architecture", architecture)
         object.__setattr__(self, "input_mode", input_mode)

@@ -14,6 +14,22 @@ from .labels import publication_label
 from .models import TFIMSpec
 
 
+def check_beta_values(beta_values: Sequence[float], *, unique: bool = False) -> np.ndarray:
+    """``beta_values`` as a 1D array; ``ValueError`` if empty, negative or not finite.
+
+    ``unique=True`` also refuses repeated values, for tables that are normalised per beta.
+    """
+
+    betas = np.asarray(beta_values, dtype=float)
+    if betas.ndim != 1 or len(betas) == 0:
+        raise ValueError("beta_values must be a non-empty one-dimensional sequence.")
+    if not np.all(np.isfinite(betas) & (betas >= 0)):
+        raise ValueError(f"beta_values must be finite and non-negative; received {betas.tolist()}.")
+    if unique and len(np.unique(betas)) != len(betas):
+        raise ValueError(f"beta_values must not contain duplicates; received {betas.tolist()}.")
+    return betas
+
+
 def thermal_quantities_from_eigenvalues(
     eigenvalues: Sequence[float], beta: float
 ) -> dict:
@@ -94,11 +110,7 @@ def exact_class_thermodynamics(
 ) -> pd.DataFrame:
     """Compute exact Gibbs quantities for every gauge-flux class."""
 
-    beta_values = np.asarray(beta_values, dtype=float)
-    if beta_values.ndim != 1 or len(beta_values) == 0:
-        raise ValueError("beta_values must be a non-empty one-dimensional sequence.")
-    if np.any(beta_values < 0):
-        raise ValueError("beta_values must be non-negative.")
+    beta_values = check_beta_values(beta_values, unique=True)
     if spec.num_system_qubits > max_system_qubits:
         raise ValueError(
             f"Dense exact thermodynamics are limited to {max_system_qubits} "
@@ -226,7 +238,10 @@ def reconstruction_table(
     native_class_probabilities: pd.DataFrame | None = None,
     quenched_prior: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Compare clean, annealed, quenched, and optional native energies."""
+    """Compare clean, annealed, quenched, and optional native energies.
+
+    The native energy is left out at a beta that ``native_class_probabilities`` does not have.
+    """
 
     rows = []
     for beta, group in exact_classes.groupby("beta", sort=True):
@@ -263,6 +278,8 @@ def reconstruction_table(
             native = native_class_probabilities.loc[
                 np.isclose(native_class_probabilities["beta"], beta)
             ]
+            if native.empty:
+                continue
             merged = group.merge(native[["class_id", "probability"]], on="class_id")
             rows.append(
                 {
@@ -313,7 +330,9 @@ def reconstruct_class_log_partitions(
     The input must contain one energy for every class on a common increasing
     beta grid beginning at zero.  Standard errors are propagated under the
     explicit assumption that estimates at different beta values are
-    statistically independent.
+    statistically independent.  An unknown (NaN) error makes the errors of all
+    results that use its energy unknown; without ``energy_stderr_column`` the
+    energies count as exact.
     """
 
     if dimension <= 0:
@@ -341,11 +360,9 @@ def reconstruct_class_log_partitions(
             integral_stderr = np.zeros_like(integrals)
         else:
             stderr = group[energy_stderr_column].to_numpy(dtype=float)
-            if np.any(~np.isfinite(stderr)):
-                raise ValueError(
-                    f"{energy_stderr_column} must be finite for uncertainty propagation."
-                )
-            integral_stderr = np.sqrt((weights**2) @ (stderr**2))
+            unknown = ~np.isfinite(stderr)
+            integral_stderr = np.sqrt((weights**2) @ (np.where(unknown, 0.0, stderr) ** 2))
+            integral_stderr[np.any(weights[:, unknown] != 0, axis=1)] = np.nan
         for index, source in group.iterrows():
             beta_value = float(source.beta)
             log_partition = log_dimension - float(integrals[index])
@@ -382,18 +399,22 @@ def quenched_free_energy_summary(
     dimension: int,
     method: str = "simpson",
 ) -> dict[str, pd.DataFrame]:
-    """Reconstruct quenched thermodynamics and separate its error sources."""
+    """Reconstruct quenched thermodynamics and separate its error sources.
 
+    Without the column ``energy_stderr`` in ``operational_classes``, or where a value is
+    NaN, the errors of the results that depend on it are NaN too.
+    """
+
+    missing = set(exact_classes["class_id"]) - set(operational_classes["class_id"])
+    if missing:
+        raise ValueError(f"operational_classes has no energies of the classes {sorted(missing)}.")
+    if "energy_stderr" not in operational_classes:
+        operational_classes = operational_classes.assign(energy_stderr=np.nan)
     operational_logz = reconstruct_class_log_partitions(
         operational_classes,
         dimension=dimension,
         energy_column="energy_estimate",
-        energy_stderr_column=(
-            "energy_stderr"
-            if "energy_stderr" in operational_classes
-            and operational_classes["energy_stderr"].notna().all()
-            else None
-        ),
+        energy_stderr_column="energy_stderr",
         method=method,
     )
     ed_grid_logz = reconstruct_class_log_partitions(

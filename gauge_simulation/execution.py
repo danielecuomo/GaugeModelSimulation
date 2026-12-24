@@ -18,6 +18,7 @@ from qiskit import QuantumCircuit
 
 from .branches import record_from_bits
 from .circuits import CircuitBundle
+from .measurements import displayed_bits_little_endian, positive_counts
 
 
 @dataclass(frozen=True)
@@ -54,49 +55,41 @@ class CircuitExecution:
         return self.bundle.circuit
 
 
-def _record_bits_from_displayed_key(
-    displayed_key: str,
-    num_record_bits: int,
-) -> tuple[int, ...]:
+def _record_bits_from_displayed_key(bundle: CircuitBundle, displayed_key: str) -> tuple[int, ...]:
     """Recover little-endian record bits from a Qiskit count key.
 
     Record bits occupy the least-significant classical positions in every
     circuit built by this package.  Qiskit displays those bits on the right
-    and reverses their order for human-readable count strings.
+    and reverses their order for human-readable count strings.  Ancilla-basis
+    keys hold the record alone; z- and x-basis keys also hold one bit per spin.
     """
 
-    compact = str(displayed_key).replace(" ", "").replace("_", "")
-    if compact.startswith(("0x", "0X")):
-        displayed_record = format(int(compact, 16), f"0{num_record_bits}b")[-num_record_bits:]
-    else:
-        if not compact or set(compact) - {"0", "1"}:
-            raise ValueError(f"Unsupported count key: {displayed_key!r}.")
-        if len(compact) < num_record_bits:
-            compact = compact.zfill(num_record_bits)
-        displayed_record = compact[-num_record_bits:]
-    return tuple(int(bit) for bit in reversed(displayed_record))
+    num_record_bits = bundle.layout.num_record_bits
+    total_bits = num_record_bits + bundle.spec.num_system_qubits
+    compact = displayed_key.replace(" ", "").replace("_", "")
+    if len(compact) == num_record_bits and not compact.startswith(("0x", "0X")):
+        total_bits = num_record_bits
+    return displayed_bits_little_endian(displayed_key, total_bits)[:num_record_bits]
 
 
 def decode_counts(
     bundle: CircuitBundle,
     counts: Mapping[str, int],
 ) -> dict[str, object]:
-    """Convert raw counts into branch, gauge-class, and summary tables."""
+    """Convert raw counts into branch, gauge-class, and summary tables.
 
-    normalized_counts = {str(key): int(value) for key, value in counts.items()}
-    total_shots = int(sum(normalized_counts.values()))
-    if total_shots <= 0:
-        raise ValueError("counts must contain at least one shot.")
+    ``branches`` has one row per outcome (the record and, for the z and x bases,
+    the system bits).  ``observed_records`` and ``unique_records`` count records.
+    """
+
+    normalized_counts = positive_counts(counts)
+    total_shots = sum(normalized_counts.values())
 
     rows: list[dict[str, object]] = []
     for displayed_key, count in normalized_counts.items():
-        bits = _record_bits_from_displayed_key(
-            displayed_key,
-            bundle.layout.num_record_bits,
-        )
         record = record_from_bits(
             bundle.spec,
-            bits,
+            _record_bits_from_displayed_key(bundle, displayed_key),
             steps=bundle.protocol.steps,
             architecture=bundle.protocol.architecture,
         )
@@ -146,7 +139,7 @@ def decode_counts(
         .agg(
             count=("count", "sum"),
             probability=("probability", "sum"),
-            observed_records=("ancilla_bitstring", "count"),
+            observed_records=("ancilla_bitstring", "nunique"),
         )
         .sort_values("class_id")
         .reset_index(drop=True)
@@ -167,7 +160,7 @@ def decode_counts(
 
     summary = {
         "shots": total_shots,
-        "unique_records": int(len(branches)),
+        "unique_records": int(branches["ancilla_bitstring"].nunique()),
         "observed_classes": int(len(classes)),
         "probability_sum": float(branches["probability"].sum()),
         "persistent_probability": persistent_probability,

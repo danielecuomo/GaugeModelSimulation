@@ -128,7 +128,7 @@ def test_calibration_counts_estimates_and_round_trip() -> None:
 
     with pytest.raises(ValueError, match="distinct"):
         ReadoutCalibration.from_counts(zero, one, (7, 7, 9))
-    with pytest.raises(ValueError, match="more than 2 bits"):
+    with pytest.raises(ValueError, match="has 3 bits; expected 2"):
         ReadoutCalibration.from_counts(zero, one, (7, 3))
     with pytest.raises(ValueError, match="integers"):
         ReadoutCalibration.from_counts({"0": 0.5, "1": 0.5}, {"1": 1}, (0,))

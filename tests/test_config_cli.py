@@ -264,6 +264,34 @@ def test_cli_rejects_unsupported_dry_runs_options_and_locked_submissions(capsys)
     assert "IonQ submission is locked" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("beta", ["nan", "inf"])
+def test_cli_rejects_a_beta_that_is_not_finite(beta: str, capsys) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", "--rows", "1", "--cols", "2", "--beta", beta, "--shots", "10"])
+    assert exit_info.value.code == 2
+    assert "beta must be finite and non-negative" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("steps", ["1", "2"])
+@pytest.mark.parametrize(
+    "architecture", ["coherent_reuse", "fresh_trajectory", "measure_reset_trajectory"]
+)
+def test_cli_quickstart_names_the_values_it_leaves_out(
+    architecture: str, steps: str, tmp_path, capsys
+) -> None:
+    arguments = ["--rows", "1", "--cols", "2", "--beta", "0.5", "--steps", steps]
+    options = ["--architecture", architecture, "--output", str(tmp_path)]
+    assert main(["quickstart", *arguments, *options]) == 0
+    output = capsys.readouterr().out
+    assert ("Circuit energy at beta=0.5" in output) == (steps == "1")
+    assert ("No circuit energy" in output) == (steps == "2")
+    sampled_only = architecture == "measure_reset_trajectory" and steps == "2"
+    assert ("No class probabilities" in output) == sampled_only
+    assert (tmp_path / "class_probabilities.csv").exists() != sampled_only
+    table = pd.read_csv(tmp_path / "clean_thermodynamics.csv")
+    assert table["beta"].tolist() == [0.0, 0.25, 0.5]  # beta is already in the default list
+
+
 # ---------------------------------------------------------------- workflows
 @dataclass(frozen=True)
 class HeavyHexLikeBundle(CircuitBundle):

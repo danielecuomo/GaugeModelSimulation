@@ -148,7 +148,10 @@ def _little_endian_bits(key: Any, total_bits: int) -> tuple[int, ...]:
         if key < 0 or key >= 2**total_bits:
             raise ValueError(f"Integer count key {key} does not fit in {total_bits} bits.")
         return tuple((key >> index) & 1 for index in range(total_bits))
-    return displayed_bits_little_endian(str(key), total_bits)
+    text = str(key).replace(" ", "").replace("_", "")
+    if text and not text.startswith(("0x", "0X")):
+        text = text.zfill(total_bits)  # a provider can leave out leading zeros
+    return displayed_bits_little_endian(text, total_bits)
 
 
 def canonical_counts(counts: Mapping[Any, int], circuit: QuantumCircuit) -> dict[str, int]:

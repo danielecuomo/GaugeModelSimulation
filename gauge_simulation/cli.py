@@ -125,7 +125,7 @@ def _protocol_from_args(args) -> ITEProtocol:
 def _command_quickstart(args) -> int:
     spec = _spec_from_args(args)
     protocol = _protocol_from_args(args)
-    beta_values = args.beta_values or (0.0, 0.25, 0.5, args.beta)
+    beta_values = args.beta_values or sorted({0.0, 0.25, 0.5, args.beta})
     report = quickstart_report(spec, protocol, beta_values)
     print(f"Exact clean ground-state energy: {report['ground_energy']:.8f}")
     if "circuit_energy" in report:
@@ -133,14 +133,17 @@ def _command_quickstart(args) -> int:
         print(f"Class reconstruction error: {report['energy_closure_error']:.3e}")
     print("\nExact clean thermodynamics")
     print(report["clean_thermodynamics"].round(8).to_string(index=False))
-    print("\nCircuit gauge-class probabilities")
-    print(report["class_probabilities"].round(8).to_string(index=False))
+    if "class_probabilities" in report:
+        print("\nCircuit gauge-class probabilities")
+        print(report["class_probabilities"].round(8).to_string(index=False))
+    for note in report["notes"]:
+        print(f"\nNote: {note}")
     if args.output:
         output = Path(args.output)
         output.mkdir(parents=True, exist_ok=True)
-        report["clean_thermodynamics"].to_csv(output / "clean_thermodynamics.csv", index=False)
-        report["class_probabilities"].to_csv(output / "class_probabilities.csv", index=False)
-        report["resources"].to_csv(output / "resources.csv", index=False)
+        for name in ("clean_thermodynamics", "class_probabilities", "resources"):
+            if name in report:
+                report[name].to_csv(output / f"{name}.csv", index=False)
         print(f"\nSaved tables to {output.resolve()}")
     return 0
 

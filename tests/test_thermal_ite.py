@@ -7,11 +7,15 @@ solvers; these tests pin that the switch changed no number.
 
 from __future__ import annotations
 
+import math
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from qiskit.quantum_info import Statevector
 
-from gauge_simulation.thermal_ite import build_hamiltonian
+from gauge_simulation.thermal_ite import GaugeModel, build_hamiltonian, plot_simulation_results
+from gauge_simulation.thermal_ite.plotting import PLOT_DATA_MAP
 
 # Statevector builds each PauliEvolutionGate's matrix with scipy.sparse.linalg.expm on a CSR
 # matrix, and SciPy warns that it converts it to CSC; the matrix is the same.
@@ -65,3 +69,98 @@ def test_xy_circuit_energy_splits_into_zz_and_xx_terms() -> None:
     assert len(model.hamiltonian_terms_0) == len(model.hamiltonian_terms_1) == 4
     assert all(term.count("Z") == 3 for term in model.hamiltonian_terms_0)
     assert all(term.count("X") == 2 and term.count("Z") == 1 for term in model.hamiltonian_terms_1)
+
+
+@pytest.fixture
+def screen(monkeypatch) -> list[plt.Figure]:
+    """The figures that ``plt.show()`` would show."""
+
+    shown: list[plt.Figure] = []
+    monkeypatch.setattr(plt, "show", lambda: shown.append(plt.gcf()))
+    yield shown
+    plt.close("all")
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_short_beta_lists_give_curves_and_plots(count: int, screen: list[plt.Figure]) -> None:
+    # The fitted line has three parameters: with fewer beta values it is left out.
+    model = GaugeModel("tfim", [1, 2], 1)
+    betas = [0.0, 0.5, 1.0][:count]
+    exact = model.get_exact_thermal_quantities(betas)
+    simulated = model.get_approximate_thermal_quantities(betas)
+    fitted = count if count == 3 else 0
+    assert len(exact["fitted_exact_avgs"]) == len(simulated["fitted_estimated_avgs"]) == fitted
+    for curve in (exact, simulated):
+        assert curve["thermal_avgs"].shape == curve["variance"].shape == (count,)
+        assert curve["free_energy"].shape == curve["entropy"].shape == (count - 1,)
+    plot_simulation_results(exact, simulated, quantities=list(PLOT_DATA_MAP))
+    assert len(screen[0].axes[0].lines) == (2 if fitted else 0)
+
+
+def test_fits_have_the_colour_of_their_data_and_the_figure_is_saved(
+    tmp_path, screen: list[plt.Figure]
+) -> None:
+    model = GaugeModel("tfim", [1, 2], 1)
+    exact = model.get_exact_thermal_quantities(np.linspace(0.0, 1.0, 4))
+    simulated = {**exact, "fitted_estimated_avgs": exact["fitted_exact_avgs"]}
+    path = str(tmp_path / "curves.png")
+    assert plot_simulation_results(exact, simulated, filename=path) == path
+    assert (tmp_path / "curves.png").stat().st_size > 0
+    colours = PLOT_DATA_MAP["thermal_energy"]
+    fits = screen[0].axes[0].lines
+    assert [line.get_color() for line in fits] == [colours["exact_color"], colours["sim_color"]]
+    assert plot_simulation_results(exact, simulated) is None
+
+
+def test_all_invalid_quantities_are_named() -> None:
+    with pytest.raises(ValueError, match=r"\['heat', 'mass'\]"):
+        plot_simulation_results({}, {}, quantities=["heat", "mass", "entropy"])
+
+
+@pytest.mark.parametrize("closed_by_qiskit", [False, True])
+def test_circuit_drawing_is_shown_and_saved(
+    closed_by_qiskit: bool, tmp_path, monkeypatch, screen: list[plt.Figure]
+) -> None:
+    if closed_by_qiskit:  # as in Jupyter, to avoid showing the drawing twice
+        import qiskit.visualization.circuit.matplotlib as drawer
+
+        monkeypatch.setattr(drawer, "matplotlib_close_if_inline", plt.close)
+        monkeypatch.setattr("IPython.display.display", screen.append)
+    model = GaugeModel("tfim", [1, 2], 1)
+    path = str(tmp_path / "circuit.png")
+    assert model.plot_circuit(path, scale=0.4) == path
+    assert (tmp_path / "circuit.png").stat().st_size > 0
+    assert model.plot_circuit() is None
+    assert len(screen) == 2 and all(figure.axes for figure in screen)
+
+
+def test_a_single_average_is_simulated_at_beta_1_4_at_most(monkeypatch) -> None:
+    model = GaugeModel("tfim", [2, 2], 2)
+    energy = [
+        float(np.real(Statevector(model.circuit(beta)).expectation_value(model.H_op)))
+        for beta in (1.0, 1.4, 1.8)
+    ]
+    assert energy[1] < energy[0] < energy[2]  # beyond 1.4 the circuit energy rises again
+    simulated = []
+
+    def record(betas: np.ndarray) -> dict[str, np.ndarray]:
+        simulated.extend(betas)
+        return {"thermal_avgs": np.array([-1.0])}
+
+    monkeypatch.setattr(model, "get_approximate_thermal_quantities", record)
+    model.approximate_thermal_average(1.0)
+    model.approximate_thermal_average(1.8)
+    model.approximate_ground_state()
+    assert simulated == [1.0, 1.4, 1.4]
+
+
+@pytest.mark.parametrize("model", ["tfim", "xy"])
+def test_invalid_models_steps_and_betas_are_refused(model: str) -> None:
+    with pytest.raises(ValueError, match="model must be 'tfim' or 'xy'; received 'ising'"):
+        GaugeModel("ising", [1, 2], 1)
+    for steps in (0, 1.5):
+        with pytest.raises(ValueError, match="trotter_steps must be a positive integer"):
+            build_hamiltonian(model, [1, 2], trotter_steps=steps)
+    for beta in (math.nan, math.inf, -1.0):
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            build_hamiltonian(model, [1, 2]).circuit(beta)
