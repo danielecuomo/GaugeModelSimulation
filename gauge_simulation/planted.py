@@ -116,7 +116,7 @@ import pandas as pd
 from .circuits import CircuitBundle, add_final_measurements
 from .circuits.primitive import ite_angle
 from .execution import CircuitExecution
-from .executors.base import BackendExecutor, ExecutionJob
+from .executors.base import BackendExecutor, ExecutionJob, check_seed
 from .measurements import (
     cycle_fluxes_from_counts,
     direct_energy_from_counts,
@@ -560,6 +560,7 @@ class PlantedExecutor(BackendExecutor):
     """
 
     provider = "planted"
+    backend = PLANTED_BACKEND_NAME
 
     def is_local_run(self, plans=None) -> bool:
         return True
@@ -568,7 +569,7 @@ class PlantedExecutor(BackendExecutor):
         if shots <= 0:
             raise ValueError("shots must be positive.")
         self.shots = int(shots)
-        self.seed = seed
+        self.seed = check_seed(seed)
 
     def _rng(self, basis: str) -> np.random.Generator:
         if self.seed is None:

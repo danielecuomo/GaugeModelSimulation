@@ -423,6 +423,13 @@ class _HeavyHexGraph:
 
         return (min(a, b), max(a, b)) not in self.faulty
 
+    def neighbours(self, spin: int) -> list[int]:
+        """Qubits next to ``spin`` that may be used, through a working coupler."""
+
+        return [
+            q for q in self.adjacency[spin] if q not in self.excluded and self.usable(q, spin)
+        ]
+
     def ancilla(self, u: int, v: int) -> int:
         return self.bridge[(min(u, v), max(u, v))]
 
@@ -461,12 +468,7 @@ def _assign_fields(
     cost = graph.cost
     free_options = {
         index: sorted(
-            (
-                q
-                for q in graph.adjacency.get(qubit, ())
-                if q not in used and q not in graph.excluded and graph.usable(q, qubit)
-            ),
-            key=lambda q: (cost[q], q),
+            (q for q in graph.neighbours(qubit) if q not in used), key=lambda q: (cost[q], q)
         )
         for index, qubit in enumerate(spins)
     }
@@ -482,12 +484,6 @@ def _assign_fields(
         )
         for index in needing
     }
-    for index in needing:
-        if not reuse_options[index]:
-            raise ValueError(
-                f"Spin on qubit {spins[index]} has no free neighbour and no bond ancilla "
-                "for its field term; exclude fewer qubits or choose more spins."
-            )
     reuse = _kuhn_matching(needing, reuse_options)
     reuse_bonds: list[int | None] = [None] * len(spins)
     for index in needing:
@@ -562,12 +558,12 @@ def _resolve_graph_inputs(
         backend_name = _backend_name(edges)
     coupling = coupling_edges_from_backend(edges)
     excluded = {int(q) for q in exclude}
-    if faulty_couplers is None:
-        faulty_couplers = ()
-        if is_backend:
-            faulty_qubits, faulty_couplers = faulty_components(edges)
-            excluded |= set(faulty_qubits)
-    return coupling, excluded, faulty_couplers, backend_name
+    couplers = list(faulty_couplers or ())
+    if is_backend:
+        faulty_qubits, broken = faulty_components(edges)
+        excluded |= faulty_qubits
+        couplers.extend(broken)
+    return coupling, excluded, couplers, backend_name
 
 
 def _qubit_costs(
@@ -699,12 +695,12 @@ def embed_honeycomb(
     exclude:
         Qubits that may not be used at all.
     faulty_couplers:
-        Couplers (qubit pairs) that may not carry a gate. ``None`` with a
-        backend: :func:`faulty_components` of the backend, whose faulty
-        qubits are excluded as well (broken couplers have error 1.0 in IBM
-        calibrations, and FakeFez has several); ``None`` with plain edges:
-        none. A bond whose bridge qubit has a faulty coupler is not
-        available, so patches route around it.
+        Couplers (qubit pairs) that may not carry a gate. With a backend they
+        add to its :func:`faulty_components`, whose faulty qubits are excluded
+        as well (broken couplers have error 1.0 in IBM calibrations, and
+        FakeFez has several); to ignore the calibration, pass plain edges
+        (``coupling_edges_from_backend(backend)``). A bond whose bridge qubit
+        has a faulty coupler is not available, so patches route around it.
     objective:
         ``"cycles"``: maximise the cycle rank of the induced spin graph
         (compact face clusters); ties are broken by the total cost of the
@@ -745,14 +741,14 @@ def embed_honeycomb(
             RuntimeWarning,
             stacklevel=2,
         )
-    if not seeds:
-        seeds = {frozenset((q,)) for q in graph.spins}
+    if not seeds:  # a spin without neighbours has no qubit for its field term
+        seeds = {frozenset((q,)) for q in graph.spins if graph.neighbours(q)}
 
     finalists = _max_rank_finalists(graph, seeds, num_spins)
     if not finalists:
         raise ValueError(
             f"No connected set of {num_spins} spins exists on this coupling graph "
-            "(the spin graph components are too small)."
+            "(the usable parts of the spin graph are too small)."
         )
 
     with_score = bool(qubit_error)

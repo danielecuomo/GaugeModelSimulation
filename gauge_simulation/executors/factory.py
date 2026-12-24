@@ -14,9 +14,9 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
     and forwarded: IBM accepts ``initial_layout``, ``sampler_options``,
     ``require_swap_free`` and ``readout_calibration``; IonQ accepts
     ``noise_model``, ``input_instances``, ``mixed_input`` and
-    ``error_mitigation``.  Submission stays locked unless
-    ``config.submit`` is true.  ``"planted"`` samples the exact one-step
-    planted model offline (:class:`planted.PlantedExecutor`, seeded by
+    ``error_mitigation``.  Both stay locked unless ``config.submit`` is true;
+    ``QuantinuumExecutor`` has no such lock.  ``"planted"`` samples the exact
+    one-step planted model offline (:class:`planted.PlantedExecutor`, seeded by
     ``config.seed``), to rehearse a whole run without Aer or a device.
     """
 

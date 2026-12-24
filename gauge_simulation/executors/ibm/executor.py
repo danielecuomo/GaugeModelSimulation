@@ -21,6 +21,7 @@ from ..base import (
     backend_name,
     basis_seed,
     check_basis,
+    check_seed,
     is_dynamic_circuit,
     job_status_name,
     raw_job_id,
@@ -128,9 +129,9 @@ class IBMRuntimeExecutor(BackendExecutor):
         self.optimization_level = int(optimization_level)
         self.hardware_submission_enabled = bool(submit)
         self.initial_layout = _validated_layout(initial_layout)
-        self.sampler_options = _plain_mapping(sampler_options) if sampler_options else None
+        self.sampler_options = _checked_sampler_options(sampler_options)
         self.require_swap_free = require_swap_free
-        self.seed_transpiler = seed_transpiler
+        self.seed_transpiler = check_seed(seed_transpiler, "seed_transpiler")
         self.readout_calibration = readout_calibration
         self._service = service
         self._fake_backends: dict[str, Any] = {}
@@ -220,14 +221,29 @@ class IBMRuntimeExecutor(BackendExecutor):
         kwargs = {"instance": self.instance} if self.instance else {}
         return self.service.backend(selection, **kwargs)
 
-    def select_backend(self, bundle: CircuitBundle):
-        """Resolve the backend; fake names and objects need no service."""
+    def _picks_device(self) -> bool:
+        """``backend="auto"``: every selection asks for the device that is least busy then."""
 
         selection = self.backend_selection
+        return isinstance(selection, str) and selection.strip().lower() == "auto"
+
+    def _on_device(self, name: str) -> IBMRuntimeExecutor:
+        """This executor; with ``backend="auto"``, a copy that uses the device ``name``."""
+
+        if not self._picks_device():
+            return self
+        fixed = copy.copy(self)
+        fixed.backend_selection = str(name).strip()
+        return fixed
+
+    def select_backend(self, bundle: CircuitBundle):
+        """Resolve the backend and check that it can run ``bundle`` now.
+
+        Fake names and objects need no service.
+        """
+
         dynamic = is_dynamic_circuit(bundle.circuit)
-        if not isinstance(selection, str) or selection.strip().lower().startswith("fake_"):
-            backend = self.resolve_backend()
-        elif selection.lower() == "auto":
+        if self._picks_device():
             backend = self.service.least_busy(
                 min_num_qubits=bundle.circuit.num_qubits,
                 operational=True,
@@ -261,10 +277,8 @@ class IBMRuntimeExecutor(BackendExecutor):
             return None
         options = _plain_mapping(self.sampler_options)
         simulator = options.get("simulator")
-        if basis is not None and isinstance(simulator, dict):
-            seed = simulator.get("seed_simulator")
-            if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:
-                simulator["seed_simulator"] = basis_seed(seed, basis)
+        if basis is not None and isinstance(simulator, dict) and "seed_simulator" in simulator:
+            simulator["seed_simulator"] = basis_seed(simulator["seed_simulator"], basis)
         return options
 
     def _make_sampler(self, backend: Any, basis: str | None = None):
@@ -674,13 +688,16 @@ class IBMRuntimeExecutor(BackendExecutor):
         """Copy of this executor (same device selection, account and lock) with saved settings.
 
         ``settings`` uses the names of :meth:`run_settings` plus the ``backend`` they were
-        saved for; an executor configured for another device is refused.
+        saved for; an executor configured for another device is refused, and one with
+        ``backend="auto"`` keeps to that device.
         """
 
         saved = {**self.run_settings(), **settings}
+        source = self
         if "backend" in saved:
             self._check_run_backend(saved["backend"], local_backend=False)
-        restored = copy.copy(self)
+            source = self._on_device(saved["backend"])
+        restored = copy.copy(source)
         restored.shots = int(saved["shots"])
         restored.optimization_level = int(saved["optimization_level"])
         options = saved["sampler_options"]
@@ -717,19 +734,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         )
         missing = [basis for basis in bases if basis not in compiled]
         if missing and pinned is None:
-            if (
-                names
-                and isinstance(self.backend_selection, str)
-                and self.backend_selection.strip().lower() == "auto"
-            ):
-                target_name = names[0]
-                if target_name.lower().startswith("fake_"):
-                    pinned = fake_backend(target_name)
-                else:
-                    kwargs = {"instance": self.instance} if self.instance else {}
-                    pinned = self.service.backend(target_name, **kwargs)
-            else:
-                pinned = self.select_backend(bundle)
+            pinned = (self._on_device(names[0]) if names else self).select_backend(bundle)
         for basis in missing:
             compiled[basis] = self.compile(bundle, basis, backend=pinned)
         return compiled
@@ -807,12 +812,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 None,
             )
             if pinned is None:
-                selection = self.backend_selection
-                if isinstance(selection, str) and selection.strip().lower() == "auto":
-                    kwargs = {"instance": self.instance} if self.instance else {}
-                    pinned = self.service.backend(str(run_backend).strip(), **kwargs)
-                else:
-                    pinned = self.resolve_backend()
+                pinned = self._on_device(run_backend).select_backend(bundle)
             for basis in missing:
                 compiled[basis] = self.compile(bundle, basis, backend=pinned)
         return compiled
@@ -935,6 +935,18 @@ def _validated_layout(layout: Sequence[int] | None) -> tuple[int, ...] | None:
     if not values:
         raise ValueError("initial_layout must not be empty.")
     return tuple(values)
+
+
+def _checked_sampler_options(options: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Plain copy of ``sampler_options`` with a valid simulator seed; ``None`` if empty."""
+
+    if not options:
+        return None
+    plain = _plain_mapping(options)
+    simulator = plain.get("simulator")
+    if isinstance(simulator, dict) and "seed_simulator" in simulator:
+        simulator["seed_simulator"] = check_seed(simulator["seed_simulator"], "seed_simulator")
+    return plain
 
 
 def _plain_mapping(value: Any) -> Any:

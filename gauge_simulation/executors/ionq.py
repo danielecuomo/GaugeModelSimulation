@@ -51,6 +51,7 @@ from .base import (
     backend_name,
     canonical_counts,
     check_basis,
+    check_seed,
     combine_job_statuses,
     is_dynamic_circuit,
     job_status_name,
@@ -487,7 +488,7 @@ class IonQExecutor(BackendExecutor):
         self.input_instances = int(input_instances)
         self.mixed_input = mixed
         self.hardware_submission_enabled = bool(submit)
-        self.seed = seed
+        self.seed = check_seed(seed)
         self.optimization_level = int(optimization_level)
         self._provider = provider
         self._backend_object: Any = None
@@ -1031,7 +1032,11 @@ class IonQExecutor(BackendExecutor):
         # After a rerun, the instances and the seed are the job's own, not the run's.
         metadata = record.metadata
         variants, groups, instance_shots, bits = _variants_from_metadata(bundle, metadata)
-        settings = metadata.get("run_settings") or {}
+        settings = {
+            "seed": run.manifest.seed,
+            **run.manifest.provider_options,
+            **(metadata.get("run_settings") or {}),
+        }
         execution = execution_from_ionq_results(
             [job.result() for job in raw_jobs],
             bundle=bundle,
@@ -1045,8 +1050,12 @@ class IonQExecutor(BackendExecutor):
             instance_basis_bits=bits,
             backend_name=run.manifest.backend,
             job_ids=list(record.job_ids),
-            seed=settings.get("seed", run.manifest.seed),
-            metadata={"input_strategy": metadata.get("input_strategy")},
+            seed=settings["seed"],
+            metadata={
+                "input_strategy": metadata.get("input_strategy"),
+                "noise_model": settings.get("noise_model"),
+                "error_mitigation": settings.get("error_mitigation"),
+            },
         )
         return status, execution, None
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import inspect
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -21,8 +22,9 @@ from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez
 
-from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation import GaugeITEExperiment, ITEProtocol, TFIMSpec
 from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.cli import main
 from gauge_simulation.executors import (
     BackendExecutor,
     ExecutionJob,
@@ -126,6 +128,21 @@ class _Sampler:
 def _offline_runtime(monkeypatch) -> None:
     classes = (None, _Sampler, generate_preset_pass_manager)
     monkeypatch.setattr(IBMRuntimeExecutor, "_runtime_classes", lambda self: classes)
+
+
+class _Service:
+    """A Runtime service that names another least busy device every time."""
+
+    def __init__(self, log: _JobLog, *names: str) -> None:
+        self.devices = [_IBMDevice(log, name) for name in names]
+        self.questions = 0
+
+    def least_busy(self, **_) -> _IBMDevice:
+        self.questions += 1
+        return self.devices[(self.questions - 1) % len(self.devices)]
+
+    def backend(self, name: str, **_) -> _IBMDevice:
+        return next(device for device in self.devices if device.name == name)
 
 
 def _ionq(log: _JobLog, backend: str = "simulator", **settings) -> IonQExecutor:
@@ -314,6 +331,58 @@ def test_no_job_is_sent_to_another_device(
         with pytest.raises(ValueError, match=f"created on backend '{device}'.*'{other_device}'"):
             submit_run(load_run(path), executor(log, other_device, **settings), bundle, **options)
     assert len(log.sent) == 2 and _manifest_text(path) == manifest
+
+
+def test_a_dry_run_compiles_all_bases_for_one_device(monkeypatch, capsys) -> None:
+    log = _JobLog()
+    monkeypatch.setattr(IBMRuntimeExecutor, "service", _Service(log, "ibm_alpha", "ibm_beta"))
+    options = "--provider ibm --rows 1 --cols 2 --input-mode zero --observable energy --dry-run"
+    assert main(["run", *options.split()]) == 0
+    plans = json.loads(capsys.readouterr().out)["plans"]
+    assert {basis: plan["backend"] for basis, plan in plans.items()} == dict.fromkeys(
+        ("z", "x"), "ibm_alpha"
+    )
+    assert log.sent == []
+
+
+def test_an_experiment_measures_all_its_bases_on_one_device() -> None:
+    log = _JobLog()
+    executor = IBMRuntimeExecutor(service=_Service(log, "ibm_alpha", "ibm_beta"), submit=True)
+    experiment = GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor)
+    result = experiment.run("energy")
+    assert {execution.backend_name for execution in result.executions.values()} == {"ibm_alpha"}
+    experiment.submit("ancilla")
+    assert [job["device"] for job in log.sent] == ["ibm_alpha"] * 3
+
+    # The next experiment asks again, and the lock stays that of the executor.
+    other = GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor)
+    other.submit("z")
+    other.submit("x")
+    assert [job["device"] for job in log.sent[3:]] == ["ibm_beta"] * 2
+    executor.hardware_submission_enabled = False
+    with pytest.raises(PermissionError, match="locked"):
+        other.submit("z")
+    assert len(log.sent) == 5
+
+
+@pytest.mark.parametrize("backend", ["auto", "ibm_alpha"])
+def test_a_retry_checks_the_device_like_the_first_submission(tmp_path, backend) -> None:
+    log = _JobLog("DONE", "ERROR")
+    service = _Service(log, "ibm_alpha")
+    settings = {"backend": backend, "service": service, "shots": 60, "submit": True}
+    path = _submit(tmp_path, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    manifest = _manifest_text(path)
+
+    device = service.devices[0]
+    device.status = lambda: SimpleNamespace(operational=False)
+    for options in ({}, {"resubmit": ["x"]}, {"rerun": ["x"]}):
+        with pytest.raises(ValueError, match="'ibm_alpha' is not operational"):
+            submit_run(load_run(path), IBMRuntimeExecutor(**settings), IBM_BUNDLE, **options)
+    assert len(log.sent) == 2 and _manifest_text(path) == manifest
+
+    device.status = lambda: SimpleNamespace(operational=True)
+    submit_run(load_run(path), IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    assert len(log.sent) == 3 and log.sent[2] == log.sent[1]
 
 
 @pytest.mark.parametrize("instances", [1, 2], ids=["one-job", "job-groups"])
@@ -658,6 +727,8 @@ def test_ionq_results_have_the_seed_and_the_input_of_their_job(tmp_path, seed) -
     collected = jobs["x"].result()  # in the session that sent the job
     assert fetched["x"].measured_circuit == collected.measured_circuit
     assert fetched["x"].counts == collected.counts
+    assert fetched["x"].metadata == collected.metadata
+    assert fetched["x"].metadata["noise_model"] == "aria-1"
 
     # A record that names no seed (saved by an earlier version) has that of the run.
     run = load_run(path)

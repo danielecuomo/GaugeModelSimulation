@@ -18,6 +18,7 @@ from .base import (
     check_basis,
     check_seed,
     raw_job_id,
+    register_marginals,
 )
 
 
@@ -139,7 +140,7 @@ class AerExecutor(BackendExecutor):
                 backend_name=name,
                 provider=self.provider,
                 job_id=identifier,
-                register_counts={"measurement": counts},
+                register_counts=register_marginals(counts, measured),
                 metadata=metadata,
             )
 

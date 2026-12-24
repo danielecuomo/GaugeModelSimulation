@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import itertools
+import json
 
+import numpy as np
 import pytest
 from qiskit import QuantumCircuit
 from qiskit_aer import AerSimulator
 
-from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation import ITEProtocol, PlantedExecutor, TFIMSpec
 from gauge_simulation.backends.aer import sampled_counts
 from gauge_simulation.circuits import build_tfim_circuit
-from gauge_simulation.executors import AerExecutor, IBMRuntimeExecutor
+from gauge_simulation.executors import AerExecutor, IBMRuntimeExecutor, IonQExecutor
 from gauge_simulation.executors.base import (
     BASIS_SEED_STREAMS,
     basis_seed,
@@ -41,8 +44,13 @@ def test_basis_seeds_are_deterministic_distinct_and_far_apart() -> None:
 def test_invalid_seeds_are_rejected(seed) -> None:
     with pytest.raises(ValueError, match="seed"):
         check_seed(seed)
-    with pytest.raises(ValueError, match="seed"):
-        AerExecutor(shots=10, seed=seed)
+    for executor in (AerExecutor, IonQExecutor, PlantedExecutor):
+        with pytest.raises(ValueError, match="seed must be a non-negative integer"):
+            executor(shots=10, seed=seed)
+    with pytest.raises(ValueError, match="seed_transpiler must be a non-negative integer"):
+        IBMRuntimeExecutor(shots=10, seed_transpiler=seed)
+    with pytest.raises(ValueError, match="seed_simulator must be a non-negative integer"):
+        IBMRuntimeExecutor(shots=10, sampler_options={"simulator": {"seed_simulator": seed}})
 
 
 def test_default_backend_is_the_precise_mps_simulator_and_widens() -> None:
@@ -112,10 +120,12 @@ def test_sampled_counts_hashes_its_seed_per_basis() -> None:
     assert sampled_counts(bundle, "z", shots=32, seed=7) == sampled_counts(bundle, "z", shots=32, seed=7)
 
 
-def test_ibm_local_sampler_seed_is_derived_per_basis() -> None:
+@pytest.mark.parametrize("seed", [7, np.int64(7)], ids=["int", "numpy"])
+def test_ibm_local_sampler_seed_is_derived_per_basis(seed) -> None:
     executor = IBMRuntimeExecutor(
-        shots=10, backend="fake_fez", sampler_options={"simulator": {"seed_simulator": 7}}
+        shots=10, backend="fake_fez", sampler_options={"simulator": {"seed_simulator": seed}}
     )
+    json.dumps(executor.run_settings())  # a run saves its settings as JSON
     assert executor._sampler_options_for(None) == {"simulator": {"seed_simulator": 7}}
     derived = {
         basis: executor._sampler_options_for(basis)["simulator"]["seed_simulator"]
@@ -125,6 +135,22 @@ def test_ibm_local_sampler_seed_is_derived_per_basis() -> None:
     assert executor.sampler_options == {"simulator": {"seed_simulator": 7}}  # unchanged
     unseeded = IBMRuntimeExecutor(shots=10, backend="fake_fez")
     assert unseeded._sampler_options_for("z") is None
+
+
+@pytest.mark.parametrize(
+    "architecture, registers",
+    [("coherent_reuse", ["measurement"]), ("measure_reset_trajectory", ["record", "system"])],
+)
+def test_aer_counts_are_kept_per_register(architecture, registers) -> None:
+    protocol = ITEProtocol(beta=0.8, steps=2, architecture=architecture)
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), protocol)
+    execution = AerExecutor(shots=64).run(bundle, "z")
+    assert list(execution.register_counts) == registers
+    for position, name in enumerate(reversed(registers)):
+        expected = Counter()
+        for key, count in execution.counts.items():
+            expected[key.split(" ")[position]] += count
+        assert execution.register_counts[name] == expected
 
 
 def test_aer_executor_gives_every_submission_a_unique_job_id() -> None:

@@ -55,3 +55,10 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 ### Changed
 
 - `CITATION.cff` is valid CFF 1.2.0 and lists Adisa & Cuomo (2026) as a reference.
+
+### Fixed
+
+- `GaugeITEExperiment` and `gauge-ite run --observable energy` with `backend="auto"` measure
+  Z and X on one IBM device. Before, each basis went to the device that was least busy then,
+  so an energy could combine two devices.
+- Aer runs save their counts per classical register, as the other providers do.

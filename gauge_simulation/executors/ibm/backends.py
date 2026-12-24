@@ -9,7 +9,7 @@ from typing import Any
 
 from qiskit import QuantumCircuit
 
-from ...heavy_hex import MAX_COUPLER_ERROR, faulty_components
+from ...heavy_hex import MAX_COUPLER_ERROR, MAX_QUBIT_GATE_ERROR, faulty_components
 from ..base import active_qubits
 
 #: Snake-case names resolved to ``qiskit_ibm_runtime.fake_provider`` classes
@@ -193,10 +193,11 @@ def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]
     Broken couplers and faulty qubits are those of
     :func:`~gauge_simulation.heavy_hex.faulty_components`
     without its readout threshold: couplers whose calibrated two-qubit error
-    is at least ``MAX_COUPLER_ERROR`` (IBM reports a broken coupler with error
-    1.0) or that the backend properties flag, and qubits the properties flag.
-    A gate on a broken coupler wipes out its term, so a layout saved on an
-    earlier calibration must be checked again before it runs.
+    is at least ``MAX_COUPLER_ERROR`` and qubits with a one-qubit gate error of
+    at least ``MAX_QUBIT_GATE_ERROR`` (IBM reports broken gates with error 1.0),
+    and those the backend properties flag. A gate on a broken coupler wipes out
+    its term, so a layout saved on an earlier calibration must be checked again
+    before it runs.
     """
 
     flagged, broken = faulty_components(backend, max_readout_error=math.inf)
@@ -221,7 +222,10 @@ def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]
     if flagged:
         on_faulty = sorted(set(active_qubits(compiled)) & set(flagged))
         if on_faulty:
-            problems.append(f"active qubits flagged faulty by the backend: {on_faulty}")
+            problems.append(
+                f"active qubits that are faulty (one-qubit gate error >= {MAX_QUBIT_GATE_ERROR} "
+                f"or flagged faulty): {on_faulty}"
+            )
     return problems
 
 

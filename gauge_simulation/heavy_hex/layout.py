@@ -10,6 +10,7 @@ from .circuit import logical_two_qubit_pairs
 from .embedding import HoneycombEmbedding
 from .target import (
     MAX_COUPLER_ERROR,
+    MAX_QUBIT_GATE_ERROR,
     PhysicalEdge,
     _backend_name,
     coupling_edges_from_backend,
@@ -90,10 +91,11 @@ def check_layout_on_backend(
 
     An empty list means every two-qubit interaction maps to a coupling edge
     that is not broken (:func:`faulty_components`), every used qubit exists,
-    can be measured and is not flagged faulty by the backend properties, and
-    reset is available when the circuit is dynamic. A layout built for one
-    device is generally invalid on another (e.g. FakeFez vs FakeTorino), and
-    a saved layout can go stale on the same device when a coupler breaks.
+    can be measured and is not faulty (a broken one-qubit gate, or flagged by
+    the backend properties), and reset is available when the circuit is
+    dynamic. A layout built for one device is generally invalid on another
+    (e.g. FakeFez vs FakeTorino), and a saved layout can go stale on the same
+    device when a coupler or a qubit breaks.
     Qubits with a high readout error are not reported (they run, with a
     large readout correction); :func:`embed_honeycomb` avoids them.
     """
@@ -118,7 +120,10 @@ def check_layout_on_backend(
     problems.extend(_check_interaction_edges(pairs, coupling, broken, name))
     faulty_used = sorted(set(used) & set(flagged))
     if faulty_used:
-        problems.append(f"Qubits {faulty_used} are flagged faulty on {name}; re-embed the patch.")
+        problems.append(
+            f"Qubits {faulty_used} are faulty on {name} (one-qubit gate error >= "
+            f"{MAX_QUBIT_GATE_ERROR} or flagged faulty); re-embed the patch."
+        )
     problems.extend(_check_target_capabilities(target, used, dynamic, name))
     return problems
 
