@@ -1,0 +1,230 @@
+"""``gauge-ite jobs submit`` and ``jobs list``: continue a saved run from the command line.
+
+The provider stand-ins record every job they are given. Nothing contacts a provider or
+runs a circuit.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+
+import pytest
+from qiskit.providers.fake_provider import GenericBackendV2
+from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
+from qiskit_aer import AerSimulator
+
+from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.cli import main
+from gauge_simulation.executors import IBMRuntimeExecutor, IonQExecutor
+from gauge_simulation.executors.ibm import parse_emulator_name
+from gauge_simulation.planted import PlantedExecutor
+from gauge_simulation.runs import create_run, executor_for_run, load_run
+
+SETTINGS = {"shots": 60, "optimization_level": 2}
+IBM_SETTINGS = {
+    **SETTINGS,
+    "seed_transpiler": 7,
+    "initial_layout": (0, 1, 2, 3, 4),
+    "sampler_options": {"twirling": {"enable_measure": True}},
+}
+IONQ_SETTINGS = {**SETTINGS, "seed": 11, "input_instances": 2, "noise_model": "aria-1"}
+
+
+class _Provider:
+    """Accepts every job; ``outcomes`` are the statuses of the first ones (then QUEUED)."""
+
+    def __init__(self) -> None:
+        self.outcomes: list[str] = []
+        self.sent: list[dict] = []
+
+    def accept(self, **job) -> SimpleNamespace:
+        self.sent.append(job)
+        number = len(self.sent)
+        outcome = self.outcomes.pop(0) if self.outcomes else "QUEUED"
+        if outcome == "TIMEOUT":
+            raise RuntimeError("The provider did not answer.")
+        return SimpleNamespace(job_id=lambda: f"job-{number}", status=lambda: outcome)
+
+
+class _IBMDevice(GenericBackendV2):
+    def __init__(self, name: str) -> None:
+        super().__init__(8, coupling_map=CouplingMap.from_line(8), seed=5)
+        self.name = name
+
+
+_IBMDevice.__module__ = "qiskit_ibm_runtime.ibm_backend"  # counts as a real device
+
+
+@pytest.fixture
+def provider(monkeypatch) -> _Provider:
+    log = _Provider()
+
+    class Sampler:
+        def __init__(self, mode=None, options=None) -> None:
+            self.mode, self.options = mode, options
+
+        def run(self, pubs, *, shots=None):
+            return log.accept(device=self.mode.name, shots=shots, options=self.options)
+
+    class IonQDevice(AerSimulator):
+        def run(self, run_input, **options):
+            return log.accept(device="simulator", circuits=len(run_input), **options)
+
+    service = SimpleNamespace(backend=lambda name, **_: _IBMDevice(name))
+    monkeypatch.setattr(IBMRuntimeExecutor, "service", service)
+    monkeypatch.setattr(
+        IBMRuntimeExecutor,
+        "_runtime_classes",
+        lambda self: (None, Sampler, generate_preset_pass_manager),
+    )
+    monkeypatch.setattr(IonQExecutor, "_resolve_backend", lambda self: IonQDevice())
+    return log
+
+
+def _saved_run(tmp_path, name: str):
+    """A dry run, as reviewed before the submission."""
+
+    if name == "ibm":
+        protocol = ITEProtocol(beta=0.75, input_mode="basis", basis_bits=(0, 1))
+        executor = IBMRuntimeExecutor(backend="ibm_alpha", **IBM_SETTINGS)
+    else:
+        protocol = ITEProtocol(beta=0.75)
+        executor = IonQExecutor("simulator", **IONQ_SETTINGS)
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), protocol)
+    return create_run(bundle, executor, root=tmp_path, run_id=name, include_calibration=False)
+
+
+def _submit(run, capsys, *options: str) -> dict:
+    assert main(["jobs", "submit", str(run.path), *options]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("name", ["ibm", "ionq"])
+def test_submit_sends_the_reviewed_run_once_and_only_with_the_flag(
+    name, tmp_path, capsys, provider
+) -> None:
+    run = _saved_run(tmp_path, name)
+    report = _submit(run, capsys)
+    assert provider.sent == [] and not load_run(run.path).manifest.jobs
+    assert report["to_submit"]["bases"] == ["z", "x"] and not report["submitted"]
+    assert report["to_submit"]["shots"] == 60 and "--submit" in report["next_step"]
+
+    report = _submit(run, capsys, "--submit")
+    assert report["submitted"] and set(report["jobs"]) == {"z", "x"}
+    assert report["next_step"] == f"gauge-ite jobs fetch {run.path}"
+    assert len(provider.sent) == report["to_submit"]["jobs"] == sum(
+        len(row["job_ids"]) for row in report["jobs"].values()
+    )
+    created = run.manifest
+    for record in load_run(run.path).manifest.jobs:
+        settings = record.metadata["run_settings"]
+        assert settings["shots"] == 60 and settings["optimization_level"] == 2
+        assert {key: settings[key] for key in created.provider_options} == created.provider_options
+
+    report = _submit(run, capsys, "--submit")  # both bases have live jobs
+    assert report["to_submit"]["bases"] == [] and not report["submitted"]
+    assert len(provider.sent) == sum(len(row["job_ids"]) for row in report["jobs"].values())
+
+
+def test_submit_repeats_only_what_is_asked(tmp_path, capsys, provider) -> None:
+    run = _saved_run(tmp_path, "ibm")
+    provider.outcomes = ["QUEUED", "TIMEOUT"]
+    with pytest.raises(SystemExit):
+        main(["jobs", "submit", str(run.path), "--submit"])
+    with pytest.raises(SystemExit):  # x may have arrived: ask before it is paid twice
+        main(["jobs", "submit", str(run.path), "--submit"])
+    assert "may already have accepted the job" in capsys.readouterr().err
+    assert len(provider.sent) == 2
+
+    assert _submit(run, capsys, "--resubmit", "x")["to_submit"]["bases"] == ["x"]
+    report = _submit(run, capsys, "--resubmit", "x", "--submit")
+    assert report["jobs"]["x"]["job_ids"] == ["job-3"] and len(provider.sent) == 3
+    assert _submit(run, capsys, "--resubmit", "x", "--submit")["to_submit"]["bases"] == []
+
+    report = _submit(run, capsys, "--rerun", "z", "--submit")
+    assert report["to_submit"]["bases"] == ["z"] and report["to_submit"]["jobs"] == 1
+    assert report["jobs"]["z"]["job_ids"] == ["job-4"]
+    assert [job["options"] for job in provider.sent] == [provider.sent[0]["options"]] * 4
+    with pytest.raises(SystemExit):
+        main(["jobs", "submit", str(run.path), "--rerun", "ancilla"])
+    assert "does not have the bases ['ancilla']" in capsys.readouterr().err
+
+
+def test_submit_repeats_only_the_missing_jobs_of_a_basis(tmp_path, capsys, provider) -> None:
+    # The seeded ideal IonQ simulator gets one job per input instance: four for this basis.
+    executor = IonQExecutor("simulator", shots=60, input_instances=4, seed=11)
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
+    run = create_run(bundle, executor, bases=["z"], root=tmp_path, run_id="groups")
+    assert _submit(run, capsys)["to_submit"]["jobs"] == 4
+    provider.outcomes = ["QUEUED", "QUEUED", "TIMEOUT"]
+    with pytest.raises(SystemExit):
+        main(["jobs", "submit", str(run.path), "--submit"])
+    capsys.readouterr()
+    assert len(provider.sent) == 3
+    assert _submit(run, capsys, "--resubmit", "z")["to_submit"]["jobs"] == 2
+    report = _submit(run, capsys, "--resubmit", "z", "--submit")
+    assert report["jobs"]["z"]["job_ids"] == ["job-1", "job-2", "job-4", "job-5"]
+
+
+def test_a_local_run_is_analysed_at_once_and_not_repeated(tmp_path, capsys, monkeypatch) -> None:
+    common = ["heavy-hex", "--spins", "6", "--bases", "z,x", "--output-root", str(tmp_path)]
+    assert main([*common, "--save", "--run-name", "local"]) == 0
+    run_dir = json.loads(capsys.readouterr().out)["run_dir"]
+    planted = PlantedExecutor(shots=4000, seed=11)  # stands in for the slow noisy simulation
+    monkeypatch.setattr(
+        IBMRuntimeExecutor,
+        "submit_plan",
+        lambda self, bundle, plan: planted.submit(bundle, plan.basis),
+    )
+    assert main(["jobs", "submit", run_dir, "--submit", "--format", "text"]) == 0
+    text = capsys.readouterr().out
+    assert "Submitted: z, x (2 job(s), 4000 shots per basis" in text and "Raw energy" in text
+    counts = load_run(run_dir).load_counts("z")
+    assert main(["jobs", "submit", run_dir, "--submit", "--format", "text"]) == 0
+    assert "Nothing to submit" in capsys.readouterr().out
+    assert load_run(run_dir).load_counts("z") == counts
+
+
+def test_the_executor_of_a_saved_run_is_locked_unless_asked(tmp_path) -> None:
+    run = _saved_run(tmp_path, "ionq")
+    assert not executor_for_run(run.manifest).hardware_submission_enabled
+    executor = executor_for_run(run.manifest, submit=True)
+    assert executor.hardware_submission_enabled
+    assert (executor.shots, executor.seed, executor.input_instances) == (60, 11, 2)
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [("emulator_fake_fez", ("fake_fez", "alap")), ("emulator_ibm_fez_asap", ("ibm_fez", "asap"))],
+)
+def test_the_emulator_name_of_a_saved_run_is_understood(name, expected) -> None:
+    assert parse_emulator_name(name) == expected
+
+
+def test_list_shows_every_run_of_a_folder(tmp_path, capsys, provider) -> None:
+    first, second = _saved_run(tmp_path, "ibm"), _saved_run(tmp_path, "ionq")
+    for run, day in ((first, 1), (second, 2)):
+        run.manifest = replace(run.manifest, created_utc=f"2026-12-0{day}T10:00:00Z")
+        run.save()
+    _submit(first, capsys, "--submit")
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "manifest.json").write_text("{")
+    (tmp_path / "no-run").mkdir()
+
+    assert main(["jobs", "list", str(tmp_path)]) == 0
+    rows = json.loads(capsys.readouterr().out)["runs"]
+    assert [row["run_id"] for row in rows] == ["ionq", "ibm", "broken"]
+    assert rows[0]["jobs"] == {"z": "NOT_SUBMITTED", "x": "NOT_SUBMITTED"}
+    assert rows[1]["jobs"] == {"z": "QUEUED", "x": "QUEUED"} and rows[1]["counts"] == []
+    assert (rows[1]["backend"], rows[1]["beta"], rows[1]["shots"]) == ("ibm_alpha", 0.75, 60)
+    assert "JSONDecodeError" in rows[2]["error"]
+
+    assert main(["jobs", "list", str(tmp_path), "--format", "text"]) == 0
+    text = capsys.readouterr().out
+    assert "z QUEUED, x QUEUED" in text and "Unreadable: broken" in text
+    with pytest.raises(SystemExit):
+        main(["jobs", "list", str(tmp_path / "nowhere")])
+    assert "is not a folder" in capsys.readouterr().err

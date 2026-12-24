@@ -44,6 +44,9 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 - Readout-error mitigation, a correlated-flip diagnostic, and `DeviceLikeEmulator`.
 - Run directories (`Run`), `gauge-ite heavy-hex`, `gauge-ite jobs`, and the `run` options
   `--dry-run`, `--format`, and `--provider-option`.
+- `gauge-ite jobs submit` sends the jobs that a saved run still needs, and `gauge-ite jobs
+  list` shows the runs of a folder. In Python, `executor_for_run(manifest, submit=True)`
+  gives the executor for it.
 - General lattices (`GraphLattice`) and the closed-form planted reference model
   (`PlantedExecutor`).
 - Reproduction of Adisa & Cuomo (2026): `gauge-ite paper`, three notebooks

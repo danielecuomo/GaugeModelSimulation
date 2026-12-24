@@ -419,10 +419,15 @@ def _save_or_submit_heavy_hex(
         predictions=predictions,
     )
     report["run_dir"] = str(run.path)
-    if not args.submit:
-        return
-    jobs = run.submit(executor, bundle)
-    report["submitted"] = True
+    if args.submit:
+        _submit_and_report(run, executor, bundle, report)
+
+
+def _submit_and_report(run, executor, bundle, report: dict[str, object], **options) -> None:
+    """Submit ``run``; a local run lives only in this session, so it is analysed at once."""
+
+    jobs = run.submit(executor, bundle, **options)
+    report["submitted"] = bool(jobs)
     report["jobs"] = {basis: list(job.job_ids) for basis, job in jobs.items()}
     if run.manifest.local_backend:
         run.fetch(jobs=jobs, bundle=bundle)
@@ -514,6 +519,73 @@ def _print_jobs_output(report: dict[str, object], args) -> None:
         print(format_jobs_report(report, args.jobs_command))
     else:
         _print_json(report)
+
+
+def _command_submit(args) -> int:
+    """Submit the bases of a saved run that still need a job, or list them."""
+
+    from .runs import Run, bases_to_submit, executor_for_run, run_preflight
+
+    run = Run.load(args.run_dir)
+    manifest = run.manifest
+    options = {"resubmit": args.resubmit, "rerun": args.rerun}
+    needed = bases_to_submit(run, **options)
+    if manifest.local_backend and not args.rerun and all(map(run.has_counts, manifest.bases)):
+        needed = {}  # a finished local run; run.submit would simulate it again
+    stats = {basis: dict(manifest.compile_stats.get(basis, {})) for basis in needed}
+    for basis, groups in needed.items():
+        if groups is not None:  # only some jobs of the basis are repeated
+            stats[basis]["num_jobs"] = len(groups)
+    report: dict[str, object] = {
+        "run_id": run.run_id,
+        "provider": manifest.provider,
+        "backend": manifest.backend,
+        "local_backend": manifest.local_backend,
+        "to_submit": {"bases": list(needed), "shots": manifest.shots, **run_preflight(stats)},
+        "submitted": False,
+    }
+    if needed and args.submit:
+        executor = executor_for_run(
+            manifest, profile=args.profile, instance=args.instance, submit=True
+        )
+        _submit_and_report(run, executor, run.rebuild_bundle(), report, **options)
+    elif needed:
+        report["next_step"] = "Nothing was sent. Add --submit to send these jobs."
+    report["jobs"] = _job_rows(run)
+    _print_jobs_output(report, args)
+    return 0
+
+
+def _command_list(args) -> int:
+    """The saved runs of a folder, newest first."""
+
+    from .runs import MANIFEST_NAME, Run
+
+    if not args.root.is_dir():
+        raise FileNotFoundError(f"{args.root} is not a folder.")
+    rows = []
+    for path in args.root.glob(f"*/{MANIFEST_NAME}"):
+        try:
+            run = Run.load(path)
+        except (OSError, TypeError, ValueError) as exc:
+            rows.append({"run_id": path.parent.name, "error": f"{type(exc).__name__}: {exc}"})
+            continue
+        manifest = run.manifest
+        records = {record.basis: record.status for record in manifest.jobs}
+        rows.append(
+            {
+                "run_id": run.run_id,
+                "created_utc": manifest.created_utc,
+                "backend": manifest.backend,
+                "beta": manifest.protocol.get("beta"),
+                "shots": manifest.shots,
+                "jobs": {basis: records.get(basis, "NOT_SUBMITTED") for basis in manifest.bases},
+                "counts": [basis for basis in manifest.bases if run.has_counts(basis)],
+            }
+        )
+    rows.sort(key=lambda row: str(row.get("created_utc", "")), reverse=True)
+    _print_jobs_output({"root": str(args.root), "runs": rows}, args)
+    return 0
 
 
 def _command_jobs(args) -> int:
@@ -857,8 +929,40 @@ def build_parser() -> argparse.ArgumentParser:
     )
     heavy.set_defaults(func=_command_heavy_hex)
 
-    jobs = subparsers.add_parser("jobs", help="Status, fetch and analysis of a saved run.")
+    jobs = subparsers.add_parser(
+        "jobs", help="Saved runs: list, submit, status, fetch and analysis."
+    )
     jobs_subparsers = jobs.add_subparsers(dest="jobs_command", required=True)
+    listing = jobs_subparsers.add_parser("list", help="The saved runs of a folder, newest first.")
+    listing.add_argument("root", type=Path, nargs="?", default=Path("runs"))
+    submit = jobs_subparsers.add_parser(
+        "submit", help="Submit the bases of a saved run that still need a job."
+    )
+    submit.add_argument("run_dir", type=Path)
+    submit.add_argument(
+        "--submit",
+        action="store_true",
+        help="Send the jobs (they can cost money). Without it, they are only listed.",
+    )
+    submit.add_argument(
+        "--resubmit",
+        type=_basis_names,
+        default=(),
+        metavar="BASES",
+        help="Also repeat jobs that are missing, failed, or may not have arrived (e.g. z,x).",
+    )
+    submit.add_argument(
+        "--rerun",
+        type=_basis_names,
+        default=(),
+        metavar="BASES",
+        help="Submit these bases again, even if their jobs are live or done.",
+    )
+    submit.add_argument("--profile", help="Saved IBM profile (default: the manifest's).")
+    submit.add_argument("--instance")
+    for command, function in ((listing, _command_list), (submit, _command_submit)):
+        command.add_argument("--format", choices=("json", "text"), default="json")
+        command.set_defaults(func=function)
     for name, text in (
         ("status", "Query the provider for job status."),
         ("fetch", "Fetch finished jobs by id and store their counts."),

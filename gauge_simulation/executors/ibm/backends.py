@@ -40,12 +40,18 @@ def _json_number(value: Any) -> float | None:
 def parse_emulator_name(selection: str) -> tuple[str, str] | None:
     """``(device, scheduling)`` of an ``"emulator:<device>[:alap|:asap]"`` name.
 
-    Returns ``None`` for any other selection. The device keeps its spelling
+    The name that a saved run gives its emulator, ``"emulator_<device>[_asap]"``, works
+    too. Returns ``None`` for any other selection. The device keeps its spelling
     (fake names are matched case-insensitively later); the scheduling is
     lower case and ``"alap"`` when omitted.
     """
 
     text = selection.strip()
+    if text.lower().startswith("emulator_"):
+        device_name = text[len("emulator_") :]
+        if device_name.lower().endswith("_asap"):
+            return device_name[: -len("_asap")], "asap"
+        return device_name, "alap"
     if not text.lower().startswith(EMULATOR_PREFIX):
         return None
     device_name, separator, qualifier = text[len(EMULATOR_PREFIX) :].partition(":")

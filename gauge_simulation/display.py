@@ -439,11 +439,52 @@ def _format_analysis_report(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _format_run_list(report: Mapping[str, Any]) -> str:
+    rows = [
+        [
+            run["run_id"],
+            run["created_utc"],
+            run["backend"],
+            _fmt_float(run["beta"]),
+            run["shots"],
+            ", ".join(f"{basis} {status}" for basis, status in run["jobs"].items()),
+            ", ".join(run["counts"]) or "—",
+        ]
+        for run in report["runs"]
+        if "error" not in run
+    ]
+    headers = ["run", "created (UTC)", "backend", "beta", "shots", "jobs", "counts"]
+    lines = [f"Runs in {report['root']}", "", _aligned_table(headers, rows)]
+    lines.extend(
+        f"Unreadable: {run['run_id']} ({run['error']})" for run in report["runs"] if "error" in run
+    )
+    return "\n".join(lines)
+
+
+def _submit_lines(report: Mapping[str, Any]) -> list[str]:
+    plan = report["to_submit"]
+    if not plan["bases"]:
+        return ["Nothing to submit: every basis has a live or finished job."]
+    seconds = plan["qpu_time_estimate_seconds"]
+    lines = [
+        f"{'Submitted' if report['submitted'] else 'To submit'}: {', '.join(plan['bases'])} "
+        f"({plan['jobs']} job(s), {plan['shots']} shots per basis"
+        + (f", about {seconds:.1f} s of QPU time)" if seconds is not None else ")")
+    ]
+    for basis, problems in plan["problems"].items():
+        lines.append(f"Problems in {basis}: {'; '.join(problems)}")
+    if "next_step" in report:
+        lines.append(f"Next step: {report['next_step']}")
+    return lines
+
+
 def format_jobs_report(report: Mapping[str, Any], command: str) -> str:
-    """Human-readable summary of ``gauge-ite jobs status|fetch|analyse``."""
+    """Human-readable summary of ``gauge-ite jobs list|submit|status|fetch|analyse``."""
 
     if command == "analyse":
         return _format_analysis_report(report)
+    if command == "list":
+        return _format_run_list(report)
     locality = "local" if report.get("local_backend") else "remote"
     lines = [
         f"Jobs ({command}) — {report['run_id']} "
@@ -451,6 +492,8 @@ def format_jobs_report(report: Mapping[str, Any], command: str) -> str:
     ]
     if "fetched" in report:
         lines.append(f"Fetched this call: {', '.join(report['fetched']) or 'none'}")
+    if command == "submit":
+        lines.extend(_submit_lines(report))
     rows = [
         [
             basis,
@@ -462,6 +505,8 @@ def format_jobs_report(report: Mapping[str, Any], command: str) -> str:
         for basis, info in (report.get("jobs") or {}).items()
     ]
     lines.extend(["", _aligned_table(["basis", "status", "job_ids", "counts", "error"], rows)])
+    if "analysis" in report:
+        lines.extend(["", _format_analysis_report(report["analysis"])])
     return "\n".join(lines)
 
 

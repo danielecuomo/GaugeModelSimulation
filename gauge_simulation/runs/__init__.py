@@ -25,6 +25,7 @@ from ._json import REDACTED, json_safe, redact_secrets
 from .analysis import FLIP_CORRELATION_ALPHA, READOUT_CHOICES, analyse_run
 from .batch import run_experiment_file, run_preflight
 from .lifecycle import (
+    bases_to_submit,
     create_run,
     executor_for_run,
     executor_options,
@@ -70,6 +71,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "SUBMITTING",
     "analyse_run",
+    "bases_to_submit",
     "create_run",
     "executor_for_run",
     "executor_options",

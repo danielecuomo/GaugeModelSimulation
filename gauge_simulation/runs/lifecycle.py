@@ -777,6 +777,29 @@ def submit_run(
     return jobs
 
 
+def bases_to_submit(
+    run: Run, *, resubmit: Sequence[str] = (), rerun: Sequence[str] = ()
+) -> dict[str, list[int] | None]:
+    """The bases that :func:`submit_run` would send now; nothing is sent.
+
+    The value is the list of job groups to repeat, or ``None`` for the whole basis. As
+    in :func:`submit_run`, a job that the provider may already have accepted raises
+    ``ValueError`` until its basis is named in ``resubmit``.
+    """
+
+    again = {check_basis(basis) for basis in resubmit}
+    whole = {check_basis(basis) for basis in rerun}
+    unknown = sorted((again | whole) - set(run.manifest.bases))
+    if unknown:
+        raise ValueError(f"Run {run.run_id!r} does not have the bases {unknown}.")
+    chosen = {}
+    for basis in run.manifest.bases:
+        submit, groups = _submission_plan(run, basis, again, whole)
+        if submit:
+            chosen[basis] = groups
+    return chosen
+
+
 def write_counts(run: Run, execution: CircuitExecution) -> Path:
     """Store an execution's canonical counts in ``counts/<basis>.json``."""
 
@@ -798,17 +821,28 @@ def write_counts(run: Run, execution: CircuitExecution) -> Path:
 
 
 def executor_for_run(
-    manifest: RunManifest, *, profile: str | None = None, instance: str | None = None
+    manifest: RunManifest,
+    *,
+    profile: str | None = None,
+    instance: str | None = None,
+    submit: bool = False,
 ) -> Any:
-    """Executor that retrieves this run's jobs by id (submission stays locked).
+    """Executor for this run's jobs: it retrieves them by id, and submits them if asked to.
 
     IBM uses ``profile``/``instance`` when given, else the names recorded in
-    the manifest; IonQ reads ``IONQ_API_KEY`` when a job is retrieved.
+    the manifest; IonQ reads ``IONQ_API_KEY`` when it contacts the provider.
+    Submission stays locked unless ``submit=True``. The executor then has the
+    settings the run was created with, so ``run.submit(executor)`` sends the run
+    that was reviewed.
     """
 
     from ..executors.factory import executor_for_manifest
 
-    return executor_for_manifest(manifest, profile=profile, instance=instance)
+    executor = executor_for_manifest(manifest, profile=profile, instance=instance)
+    if submit:
+        executor = executor.with_run_settings(_created_settings(manifest))
+        executor.hardware_submission_enabled = True
+    return executor
 
 
 def _with_error(metadata: Mapping[str, Any], exc: Exception) -> dict[str, Any]:

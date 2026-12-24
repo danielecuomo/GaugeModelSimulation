@@ -145,7 +145,19 @@ the planted model, Aer) until you pass `--submit`.
 5. **Submit only after the explicit go-ahead.** Add `--submit` to the same
    command; it implies `--save`. The executor recompiles nothing: it submits
    the transpiled circuits of the dry run and stores the job ids in the
-   manifest. On a fake backend `--submit` runs a local noisy simulation. That
+   manifest. To submit the run saved in step 4 instead, name its folder. The
+   first command lists the jobs and their estimated QPU time, the second sends
+   them:
+
+   ```bash
+   gauge-ite jobs submit runs/fez-hh14-beta1
+   gauge-ite jobs submit runs/fez-hh14-beta1 --profile lab --submit
+   ```
+
+   The jobs keep the settings of the saved run, and their circuits are compiled
+   again for its device. Bases with a live or finished job are left alone.
+
+   On a fake backend `--submit` runs a local noisy simulation. That
    is slow beyond a few qubits (minutes for 18 qubits), and its results are
    fetched and analysed immediately. A faster rehearsal, used by
    `notebooks/tutorials/08_pilot_rehearsal.ipynb`, passes
@@ -189,9 +201,11 @@ the planted model, Aer) until you pass `--submit`.
    `python tools/device_like_emulator.py` compares the inputs of
    the pilot and its control on the emulator, raw and readout-mitigated.
 
-6. **Fetch later, by job id**, from any session:
+6. **Fetch later, by job id**, from any session. `jobs list` shows the runs of a
+   folder, newest first:
 
    ```bash
+   gauge-ite jobs list    runs
    gauge-ite jobs status  runs/fez-hh14-beta1 --profile lab
    gauge-ite jobs fetch   runs/fez-hh14-beta1 --profile lab
    gauge-ite jobs analyse runs/fez-hh14-beta1
@@ -497,6 +511,10 @@ ids stay in `metadata["replaced_job_ids"]`. If a multi-run call to
 `run_experiment_file(..., submit=True)` stops part-way, resume each pending folder
 with `Run.load(...).submit(executor)` rather than re-running the batch, which
 creates new timestamped folders.
+
+On the command line, `gauge-ite jobs submit <run>` lists what `submit_run` would send,
+and `--submit` sends it. `--resubmit z` and `--rerun z` name bases as above.
+`gauge-ite jobs list <folder>` shows which runs still have bases without a job.
 
 **Settings of a retry.** The run directory decides what a job runs: backend, shots,
 seeds, input instances, noise model, error mitigation, compile and sampler options.
