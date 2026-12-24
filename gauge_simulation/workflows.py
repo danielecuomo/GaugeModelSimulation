@@ -431,11 +431,7 @@ def inspect_architectures(
                 **circuit_resource_row(spec, protocol),
                 "logical_depth": bundle.circuit.depth(),
                 "transpiled_depth": compiled.depth(),
-                "transpiled_two_qubit_gates": sum(
-                    count
-                    for name, count in compiled.count_ops().items()
-                    if name in {"cx", "cz", "ecr", "rzz", "swap"}
-                ),
+                "transpiled_two_qubit_gates": two_qubit_gate_count(compiled),
                 "artifact_directory": str(architecture_dir),
             }
         )

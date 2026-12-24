@@ -55,3 +55,9 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 ### Changed
 
 - `CITATION.cff` is valid CFF 1.2.0 and lists Adisa & Cuomo (2026) as a reference.
+
+### Fixed
+
+- `gauge-ite` shows errors of IBM Runtime and IonQ as one line, for example when
+  `configure ibm` finds that the profile exists. They ended in a Python traceback.
+- The table of `gauge-ite draw` counts every two-qubit gate. It left out `rzx` and `cp`.

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
+from qiskit.exceptions import QiskitError
 
 from .config import ExecutionConfig, ExperimentConfig, OBSERVABLES, thaw
 from .circuits import build_tfim_circuit
@@ -928,6 +929,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         RuntimeError,
     ) as exc:
         parser.error(str(exc))
+    except QiskitError as exc:  # also the errors of IBM Runtime and IonQ
+        parser.error(exc.message)
     return 2
 
 
