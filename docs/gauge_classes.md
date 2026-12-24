@@ -22,3 +22,4 @@ gauge-ite classify counts.json --rows 2 --cols 3
 ```
 
 writes both the record-level `branches.csv` and the aggregated `classes.csv`.
+The file can also be `counts/<basis>.json` of a run folder.

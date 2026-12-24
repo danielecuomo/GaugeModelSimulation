@@ -17,9 +17,9 @@ Its notebooks are in
 | Gauge covariance within a class | `gauge_simulation.quenched_classes.operational.operational_gauge_covariance_report` | `gauge_covariance.csv` |
 | Exact class Gibbs quantities | `gauge_simulation.thermodynamics.exact_class_thermodynamics` | `exact_class_thermodynamics.csv` |
 | Circuit class weights | `gauge_simulation.backends.probability_sweep` | `circuit_class_probabilities.csv` |
-| Annealed versus uniform distance | `gauge_simulation.backends.probability_diagnostics` | `class_weight_diagnostics` |
-| Class-conditioned energy | `gauge_simulation.backends.exact_conditioned_energies` | `class_energies_beta_*` |
-| Energy reconstruction | `gauge_simulation.thermodynamics.reconstruction_table` | `energy_reconstruction` |
+| Annealed versus uniform distance | `gauge_simulation.backends.probability_diagnostics` | `probability_diagnostics.csv`, figure `class_weight_diagnostics` |
+| Class-conditioned energy | `gauge_simulation.backends.exact_conditioned_energies` | `exact_class_energies.csv`, `sampled_class_energies.csv`, figure `class_energies_beta_*` |
+| Energy reconstruction | `gauge_simulation.thermodynamics.reconstruction_table` | `reconstruction.csv`, figure `energy_reconstruction` |
 
 Run `gauge-ite paper --output artifacts/paper` (default config:
 [`notebooks/paper_2_quenched_classes/configs/paper_2x3.json`](../notebooks/paper_2_quenched_classes/configs/paper_2x3.json))

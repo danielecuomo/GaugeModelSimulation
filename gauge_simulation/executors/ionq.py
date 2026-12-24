@@ -41,6 +41,7 @@ from qiskit import QuantumCircuit, transpile
 from scipy.sparse import SparseEfficiencyWarning
 
 from ..circuits import CircuitBundle, add_final_measurements, build_tfim_circuit
+from ..config import check_shots
 from ..execution import CircuitExecution
 from .base import (
     BASIS_SEED_STREAMS,
@@ -452,8 +453,7 @@ class IonQExecutor(BackendExecutor):
         optimization_level: int = 1,
         provider: Any = None,
     ) -> None:
-        if isinstance(shots, bool) or int(shots) != shots or int(shots) <= 0:
-            raise ValueError("shots must be a positive integer.")
+        self.shots = check_shots(shots)
         if (
             isinstance(input_instances, bool)
             or int(input_instances) != input_instances
@@ -483,7 +483,6 @@ class IonQExecutor(BackendExecutor):
 
         self.noise_model = self._validated_noise_model(noise_model)
         self.error_mitigation = self._validated_error_mitigation(error_mitigation)
-        self.shots = int(shots)
         self.input_instances = int(input_instances)
         self.mixed_input = mixed
         self.hardware_submission_enabled = bool(submit)

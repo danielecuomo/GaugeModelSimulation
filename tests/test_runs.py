@@ -53,6 +53,8 @@ from gauge_simulation.runs import (
     submit_run,
 )
 
+pytestmark = pytest.mark.usefixtures("no_ionq_provider")
+
 FEZ_NATIVE_LAYOUT = (16, 3, 2, 23, 4)  # SWAP-free for the 1x2 basis-input circuit
 
 
@@ -151,12 +153,9 @@ def test_manifest_redacts_credentials_and_rejects_unknown_fields() -> None:
         RunManifest.from_dict({**manifest.to_dict(), "surprise": 1})
     with pytest.raises(ValueError, match="schema_version"):
         RunManifest.from_dict({**manifest.to_dict(), "schema_version": 2})
-    assert json_safe({"nan": float("nan"), "n": np.int64(3), "s": {2, 1}, "t": (1, 2)}) == {
-        "nan": None,
-        "n": 3,
-        "s": [1, 2],
-        "t": [1, 2],
-    }
+    assert json_safe(
+        {"nan": float("nan"), "inf": -np.inf, "n": np.int64(3), "s": {2, 1}, "t": (1, 2)}
+    ) == {"nan": None, "inf": None, "n": 3, "s": [1, 2], "t": [1, 2]}
 
 
 def test_aer_round_trip_reproduces_the_in_memory_numbers(tmp_path) -> None:
@@ -354,8 +353,7 @@ def test_ionq_results_are_fetched_by_job_id_in_a_later_session(tmp_path) -> None
         seed=11,
         provider=provider,
     )
-    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
-        run = create_run(bundle, executor, root=tmp_path, run_id="ionq")
+    run = create_run(bundle, executor, root=tmp_path, run_id="ionq")
     assert run.manifest.provider_options == {
         "error_mitigation": None,
         "input_instances": 4,
@@ -638,8 +636,7 @@ def test_ionq_jobs_of_a_basis_are_saved_one_by_one(tmp_path) -> None:
         provider=provider,
     )
     assert executor.one_job_per_instance(dynamic=False)  # four provider jobs per basis
-    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
-        run = create_run(bundle, executor, root=tmp_path, run_id="ionq")
+    run = create_run(bundle, executor, root=tmp_path, run_id="ionq")
     with pytest.raises(TimeoutError, match="timed out"):
         submit_run(run, executor, bundle)
 
@@ -1089,8 +1086,7 @@ def test_ionq_partial_resume_mixed_statuses_and_unseeded_instances(tmp_path) -> 
         seed=11,
         provider=provider,
     )
-    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
-        run = create_run(bundle, executor, bases=("z",), root=tmp_path, run_id="mixed")
+    run = create_run(bundle, executor, bases=("z",), root=tmp_path, run_id="mixed")
     submit_run(run, executor, bundle)
     assert load_run(run.path).manifest.job("z").job_ids == ("ionq-1", "ionq-2", "ionq-3")
 
@@ -1174,10 +1170,9 @@ def test_ionq_partial_resume_mixed_statuses_and_unseeded_instances(tmp_path) -> 
         seed=None,
         provider=dyn_provider,
     )
-    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
-        dyn_run = create_run(
-            dyn_bundle, unseeded_exec, bases=("z",), root=tmp_path, run_id="unseeded-dyn"
-        )
+    dyn_run = create_run(
+        dyn_bundle, unseeded_exec, bases=("z",), root=tmp_path, run_id="unseeded-dyn"
+    )
     with pytest.raises(TimeoutError, match="timed out"):
         submit_run(dyn_run, unseeded_exec, dyn_bundle)
     partial = load_run(dyn_run.path).manifest.job("z")
@@ -1229,8 +1224,7 @@ def _ionq_executor(provider, **overrides) -> IonQExecutor:
 
 def _ionq_run(tmp_path, executor, run_id: str = "ionq"):
     bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
-    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no provider")):
-        run = create_run(bundle, executor, bases=("z",), root=tmp_path, run_id=run_id)
+    run = create_run(bundle, executor, bases=("z",), root=tmp_path, run_id=run_id)
     return run, bundle
 
 

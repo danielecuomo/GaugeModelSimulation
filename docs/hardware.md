@@ -377,7 +377,7 @@ preflight: 6 run(s), 18 job(s), 0 SWAP(s), QPU time ~54.6 s plus per-job overhea
 
 The format has schema `gauge-ite-experiment/1`. It is validated by
 `config.validate_experiment_file`, which rejects unknown and credential-like
-keys.
+keys, and `input` or `protocol` when no patch uses them.
 
 | key | required | meaning (default) |
 | --- | --- | --- |
@@ -389,7 +389,7 @@ keys.
 | `patches` | yes | `{"type": "heavy_hex", "spins": n}` (also `exclude`, `basis_bits`) or `{"type": "rectangular", "rows": r, "cols": c, "boundary": "open"}` |
 | `backend` | heavy-hex | device or fake backend that hosts the patches (`fake_fez`); IonQ: `simulator` |
 | `bases` | no | `["ancilla", "z", "x"]` for heavy-hex, else `["z", "x"]` |
-| `input` | no | heavy-hex input `measure_plus`, `zero` or `basis` (`measure_plus`) |
+| `input` | no | input of heavy-hex patches: `measure_plus`, `zero` or `basis` (`measure_plus`); rectangular ones take `protocol.input_mode` |
 | `gate_order` | no | heavy-hex gate order `pinned` or `compact` (`pinned`) |
 | `gamma`, `eta` | no | uniform couplings (pi/4) |
 | `calibration` | no | calibration-aware embedding (true); broken couplers are avoided either way |

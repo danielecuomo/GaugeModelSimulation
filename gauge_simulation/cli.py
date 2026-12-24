@@ -10,7 +10,14 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from .config import ExecutionConfig, ExperimentConfig, OBSERVABLES, thaw
+from .config import (
+    ExecutionConfig,
+    ExperimentConfig,
+    OBSERVABLES,
+    check_seed,
+    check_shots,
+    thaw,
+)
 from .circuits import build_tfim_circuit
 from .execution import decode_counts
 from .executors import create_executor
@@ -302,6 +309,10 @@ def _command_draw(args) -> int:
 
 def _command_classify(args) -> int:
     counts = json.loads(Path(args.counts).read_text(encoding="utf-8"))
+    if isinstance(counts, dict) and isinstance(counts.get("counts"), dict):
+        counts = counts["counts"]  # counts/<basis>.json of a run folder
+    if not isinstance(counts, dict):
+        raise ValueError(f"{args.counts} must contain a JSON object of counts.")
     bundle = build_tfim_circuit(_spec_from_args(args), _protocol_from_args(args))
     result = decode_counts(bundle, counts)
     output = Path(args.output)
@@ -561,7 +572,7 @@ def _command_jobs(args) -> int:
 
 # `gauge-ite paper`: the settings a --config file may change (a command-line flag
 # wins over the file, the file over these defaults), and the settings it may only
-# restate, because paper.py fixes them.
+# restate, because the paper workflow fixes them.
 _PAPER_DEFAULTS: dict[str, Any] = {
     "beta_values": (0.0, 0.25, 0.5, 0.75, 1.0),
     "selected_beta": 0.75,
@@ -585,8 +596,8 @@ def _beta_list(values: Any) -> tuple[float, ...]:
 _PAPER_CONVERTERS: dict[str, Any] = {
     "beta_values": _beta_list,
     "selected_beta": float,
-    "shots": int,
-    "seed": int,
+    "shots": check_shots,
+    "seed": check_seed,
 }
 
 
@@ -631,8 +642,8 @@ def _command_paper(args) -> int:
         args.output,
         beta_values=tuple(settings["beta_values"]),
         selected_beta=float(settings["selected_beta"]),
-        shots=int(settings["shots"]),
-        seed=int(settings["seed"]),
+        shots=check_shots(settings["shots"]),
+        seed=check_seed(settings["seed"]),
     )
     print(f"Saved paper tables and figures to {Path(args.output).resolve()}")
     return 0
@@ -742,7 +753,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     classify = subparsers.add_parser(
         "classify",
-        help="Decode an existing Qiskit counts JSON file into gauge classes.",
+        help="Decode a JSON file of counts (e.g. counts/<basis>.json of a run) into gauge classes.",
     )
     _add_model_arguments(classify)
     _add_protocol_arguments(classify)

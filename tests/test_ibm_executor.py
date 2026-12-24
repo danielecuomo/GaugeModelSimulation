@@ -132,10 +132,16 @@ def test_two_qubit_gate_counts_skip_directives_and_measurements() -> None:
 
 
 def test_fake_backend_names_resolve_without_any_service() -> None:
-    for name in FAKE_BACKENDS:
-        assert fake_backend(name).name == name
+    from qiskit_ibm_runtime import fake_provider
+
+    for name, device in FAKE_BACKENDS.items():
+        if hasattr(fake_provider, device):
+            assert fake_backend(name).name == name
+        else:  # FakeKingston is newer than the oldest supported qiskit-ibm-runtime
+            with pytest.raises(ValueError, match=f"has no fake backend '{name}'"):
+                fake_backend(name)
     assert fake_backend("fake_lagos").name == "fake_lagos"  # generic Fake<Name>V2 lookup
-    with pytest.raises(ValueError, match="Unknown fake backend"):
+    with pytest.raises(ValueError, match="has no fake backend 'fake_atlantis'"):
         fake_backend("fake_atlantis")
     executor = IBMRuntimeExecutor(
         backend="fake_fez", optimization_level=1, service=ExplodingService()

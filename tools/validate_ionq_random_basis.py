@@ -6,10 +6,10 @@ credentials) and compares the random-basis estimate with
 * the exact purification reference (``exact_conditioned_energies``, Aer MPS), and
 * a sampled purification run (``AerExecutor``).
 
-PROJECT_CONTEXT section 4.3 quotes, for 2x3 open, gamma = eta = pi/4:
-"energy -4.9812 (random basis) vs -4.9750 (purification), 19 qubits instead
-of 25".  The exact one-step purification energy is -4.9754 at beta = 0.9,
-which identifies the setting.  The exact reference takes ~40 s for 2x3.
+For 2x3 open, gamma = eta = pi/4 and beta = 0.9 the exact one-step energy is
+-4.9754. An earlier run gave -4.9812 with random basis inputs (19 qubits) and
+-4.9750 with the purification (25 qubits). The exact reference takes ~40 s for
+2x3.
 
 Example (log the output; takes a few minutes)::
 

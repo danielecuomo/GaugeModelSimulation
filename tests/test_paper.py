@@ -354,6 +354,9 @@ def test_cli_paper_config_keeps_defaults_and_rejects_unsupported_keys(
         ({"beta_values": "0.5"}, "invalid beta_values '0.5'"),
         ({"beta_values": []}, "invalid beta_values []"),
         ({"shots": "many"}, "invalid shots 'many'"),
+        ({"shots": -5}, "invalid shots -5"),
+        ({"shots": 10.5}, "invalid shots 10.5"),
+        ({"seed": -1}, "invalid seed -1"),
         ([0.5, 1.0], "must be a JSON object"),
     ):
         partial.write_text(json.dumps(config), encoding="utf-8")
@@ -361,6 +364,9 @@ def test_cli_paper_config_keeps_defaults_and_rejects_unsupported_keys(
             cli.main(command)
         assert raised.value.code == 2
         assert message in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli.main(["paper", "--shots", "0"])
+    assert "shots must be a positive integer" in capsys.readouterr().err
     assert len(calls) == 1
 
 

@@ -26,6 +26,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..circuits import CircuitBundle, build_tfim_circuit
+from ..config import check_shots
 
 
 def split_shots(shots: int, instances: int) -> tuple[int, ...]:
@@ -36,11 +37,10 @@ def split_shots(shots: int, instances: int) -> tuple[int, ...]:
     are returned.
     """
 
-    if isinstance(shots, bool) or int(shots) != shots or int(shots) <= 0:
-        raise ValueError(f"shots must be a positive integer; got {shots!r}.")
+    shots = check_shots(shots)
     if isinstance(instances, bool) or int(instances) != instances or int(instances) <= 0:
         raise ValueError(f"instances must be a positive integer; got {instances!r}.")
-    shots, instances = int(shots), int(instances)
+    instances = int(instances)
     count = min(instances, shots)
     base, remainder = divmod(shots, count)
     return tuple(base + (1 if index < remainder else 0) for index in range(count))

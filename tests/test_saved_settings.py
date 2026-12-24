@@ -284,6 +284,7 @@ def test_ibm_retry_repeats_the_failed_job(tmp_path, name, options) -> None:
 def test_ionq_qpu_retry_repeats_the_failed_job(tmp_path, shots, jobs, options) -> None:
     """61 shots over 2 input instances are 31 + 30, which IonQ takes as two jobs."""
 
+    pytest.importorskip("qiskit_ionq")  # its ErrorMitigation settings
     log = _JobLog(*["DONE"] * (2 * jobs - 1), "ERROR")
     saved = {"shots": shots, "input_instances": 2, "seed": 11, "error_mitigation": "debiasing"}
     path = _submit(tmp_path, _ionq(log, "qpu.forte-1", **saved), IONQ_BUNDLE)

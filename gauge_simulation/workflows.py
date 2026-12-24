@@ -210,8 +210,10 @@ def execution_resource_row(execution: CircuitExecution) -> dict[str, object]:
 
 
 def _write_json(path: Path, value: object) -> None:
+    from .runs import json_safe
+
     path.write_text(
-        json.dumps(value, indent=2, sort_keys=True, default=str) + "\n",
+        json.dumps(json_safe(value), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
 

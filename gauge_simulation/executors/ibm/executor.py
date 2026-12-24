@@ -11,6 +11,7 @@ from qiskit import QuantumCircuit
 from scipy.sparse import SparseEfficiencyWarning
 
 from ...circuits import CircuitBundle, add_final_measurements
+from ...config import check_shots
 from ...execution import CircuitExecution
 from ...mitigation import CALIBRATION_PREPARATIONS, measured_qubits
 from ..base import (
@@ -108,8 +109,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         seed_transpiler: int | None = 2026,
         readout_calibration: bool = False,
     ) -> None:
-        if isinstance(shots, bool) or int(shots) <= 0:
-            raise ValueError("shots must be positive.")
+        self.shots = check_shots(shots)
         if optimization_level not in range(4):
             raise ValueError("optimization_level must be 0, 1, 2, or 3.")
         if require_swap_free not in (None, True, False):
@@ -121,7 +121,6 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "sampler_options must be a mapping of SamplerV2 options, e.g. "
                 "{'default_shots': 4096, 'twirling': {'enable_measure': True}}."
             )
-        self.shots = int(shots)
         self.backend_selection = backend
         self.profile = profile
         self.instance = instance

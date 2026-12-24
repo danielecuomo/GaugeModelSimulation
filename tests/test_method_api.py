@@ -195,6 +195,26 @@ def test_honeycomb_embedding_bundle_and_experiment_methods_match_functions() -> 
         GaugeITEExperiment(TFIMSpec.rectangular(2, 2), bundle.protocol, bundle=bundle)
 
 
+def test_an_experiment_with_its_own_executor_records_no_other_settings() -> None:
+    experiment = GaugeITEExperiment(
+        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.5), executor=AerExecutor(shots=50, seed=1)
+    )
+    assert experiment.execution_config is None
+    assert experiment.with_protocol(beta=1.0).execution_config is None
+    result = experiment.run()
+    assert result.config.execution is None
+    assert result.executions["ancilla"].shots == 50
+
+
+@pytest.mark.parametrize("change", [{"input_mode": "zero"}, {"input_mode": "ZERO", "beta": 0.5}])
+def test_with_protocol_drops_the_bits_of_a_basis_input(change) -> None:
+    protocol = ITEProtocol(beta=1.0, input_mode="basis", basis_bits=(0, 1))
+    fixed = GaugeITEExperiment(TFIMSpec.rectangular(1, 2), protocol)
+    zero = fixed.with_protocol(**change).protocol
+    assert (zero.input_mode, zero.basis_bits) == ("zero", None)
+    assert fixed.with_protocol(beta=0.5).protocol.basis_bits == (0, 1)
+
+
 def test_with_protocol_keeps_execution_settings_and_heavy_hex_limits() -> None:
     from dataclasses import replace
 
@@ -222,6 +242,10 @@ def test_with_protocol_keeps_execution_settings_and_heavy_hex_limits() -> None:
     assert zero.bundle.circuit.metadata["gate_order"] == "compact"
     assert zero.execution_config == execution
     assert heavy.with_protocol(steps=1).bundle.circuit == heavy.bundle.circuit
+    fixed = heavy.with_protocol(beta=0.5, input_mode="basis", basis_bits=(0, 1, 0, 1, 1, 0))
+    assert fixed.with_protocol(input_mode="zero").bundle.circuit == zero.bundle.circuit
+    with pytest.raises(ValueError, match="basis_bits"):
+        fixed.with_protocol(input_mode="zero", basis_bits=(0, 1, 0, 1, 1, 0))
     for change in (
         {"steps": 2},
         {"angle_mapping": "linear"},

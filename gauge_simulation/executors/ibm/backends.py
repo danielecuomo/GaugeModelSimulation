@@ -83,9 +83,10 @@ def fake_backend(name: str):
     for class_name in candidates:
         if class_name and hasattr(fake_provider, class_name):
             return getattr(fake_provider, class_name)()
+    installed = sorted(key for key, value in FAKE_BACKENDS.items() if hasattr(fake_provider, value))
     raise ValueError(
-        f"Unknown fake backend {name!r}. Known names: {sorted(FAKE_BACKENDS)} "
-        "(other qiskit_ibm_runtime.fake_provider classes work as 'fake_<device>')."
+        f"The installed qiskit-ibm-runtime has no fake backend {name!r}. It has {installed} "
+        "(its other fake_provider classes also work as 'fake_<device>')."
     )
 
 

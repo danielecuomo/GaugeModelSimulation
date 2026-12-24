@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from getpass import getpass
+import re
 from typing import Any
+
+from .config import SECRET_MARKERS
+
+_HIDDEN = "<stored securely>"
 
 
 def _runtime_service_class():
@@ -18,13 +23,21 @@ def _runtime_service_class():
 
 
 def _redact(value: Any) -> Any:
+    """Copy of ``value`` without credentials: secret keys, and logins in proxy addresses."""
+
     if isinstance(value, dict):
         return {
-            key: ("<stored securely>" if "token" in str(key).lower() else _redact(item))
+            key: (
+                _HIDDEN
+                if any(marker in str(key).lower() for marker in SECRET_MARKERS)
+                else _redact(item)
+            )
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
         return [_redact(item) for item in value]
+    if isinstance(value, str):  # http://user:password@host:port
+        return re.sub(r"(?<=://)\S*@", f"{_HIDDEN}@", value)
     return value
 
 
@@ -61,7 +74,7 @@ def configure_ibm_account(
         "profile": profile,
         "channel": channel,
         "instance": instance,
-        "token": "<stored securely>",
+        "token": _HIDDEN,
         "set_as_default": set_as_default,
     }
 

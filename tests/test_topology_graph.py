@@ -284,6 +284,13 @@ def test_tfim_spec_on_graph_and_exact_description_round_trip() -> None:
         TFIMSpec.from_description({"lattice": lattice.describe()})
 
 
+@pytest.mark.parametrize("coupling", ["gamma", "eta"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_couplings_must_be_finite(coupling, value) -> None:
+    with pytest.raises(ValueError, match="gamma and eta must be finite"):
+        TFIMSpec.rectangular(1, 2, **{coupling: value})
+
+
 def test_generic_circuit_on_graph_matches_rectangular() -> None:
     rectangular = TFIMSpec.rectangular(2, 2, gamma=0.4, eta=0.6, compiled_bond_signs=(1, -1, 1, 1))
     graph = TFIMSpec.from_graph(
