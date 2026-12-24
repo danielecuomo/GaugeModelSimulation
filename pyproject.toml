@@ -47,14 +47,15 @@ include = ["gauge_simulation*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not slow and not hardware'"
-markers = [
-    "slow: multi-second numerical certification checks; run with `-m slow`",
-    "integration: simulator-level end-to-end checks (Aer, fake IBM backends)",
-    "hardware: needs provider credentials or network access; never run by default",
-]
+addopts = "-ra --strict-markers -m 'not slow'"
+markers = ["slow: multi-second numerical certification checks; run with `-m slow`"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
 extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+# Errors and likely bugs. CI runs the same `ruff check`.
+select = ["E4", "E7", "E9", "F", "B", "PLE"]
+ignore = ["B905", "B027"]  # zip() without strict=; optional hooks that do nothing

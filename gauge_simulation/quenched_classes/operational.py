@@ -69,6 +69,10 @@ def trajectory_kraus(
     return result
 
 
+def _expectation(operator: np.ndarray, state: np.ndarray) -> float:
+    return float(np.real(np.trace(operator @ state)))
+
+
 def operational_class_energy_sweep(
     spec: TFIMSpec,
     beta_values: Sequence[float],
@@ -152,17 +156,14 @@ def operational_class_energy_sweep(
                 )
             hamiltonian = zz_hamiltonian + x_hamiltonian
 
-            def expectation(operator: np.ndarray) -> float:
-                return float(np.real(np.trace(operator @ state)))
-
-            zz_energy = expectation(zz_hamiltonian)
-            x_energy = expectation(x_hamiltonian)
+            zz_energy = _expectation(zz_hamiltonian, state)
+            x_energy = _expectation(x_hamiltonian, state)
             zz_variance = max(
-                expectation(zz_hamiltonian @ zz_hamiltonian) - zz_energy**2,
+                _expectation(zz_hamiltonian @ zz_hamiltonian, state) - zz_energy**2,
                 0.0,
             )
             x_variance = max(
-                expectation(x_hamiltonian @ x_hamiltonian) - x_energy**2,
+                _expectation(x_hamiltonian @ x_hamiltonian, state) - x_energy**2,
                 0.0,
             )
             rows.append(
