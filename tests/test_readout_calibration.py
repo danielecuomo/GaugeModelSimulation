@@ -319,7 +319,7 @@ def test_flip_correlations_are_exact_and_find_correlated_pairs() -> None:
     assert (quiet["p_value"] == 1.0).all() and quiet["phi"].isna().all()
     with pytest.raises(ValueError, match="distinct"):
         calibration_flip_correlations({"00": 1}, {"11": 1}, [4, 4])
-    with pytest.raises(ValueError, match="no counts"):
+    with pytest.raises(ValueError, match="at least one shot"):
         calibration_flip_correlations({}, {"11": 1}, [4, 5])
 
 

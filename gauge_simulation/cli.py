@@ -16,7 +16,7 @@ from .execution import decode_counts
 from .executors import create_executor
 from .experiments import ExperimentResult, GaugeITEExperiment
 from .models import TFIMSpec
-from .protocols import ANGLE_MAPPINGS, ARCHITECTURES, INPUT_MODES, ITEProtocol
+from .protocols import ANGLE_MAPPINGS, ARCHITECTURES, INPUT_MODES, ITEProtocol, check_beta
 from .workflows import (
     inspect_architectures,
     lattice_label,
@@ -582,12 +582,12 @@ _PAPER_FIXED: dict[str, Any] = {
 def _beta_list(values: Any) -> tuple[float, ...]:
     if not isinstance(values, list) or not values:
         raise ValueError("expected a non-empty list of numbers")
-    return tuple(float(value) for value in values)
+    return tuple(check_beta(value) for value in values)
 
 
 _PAPER_CONVERTERS: dict[str, Any] = {
     "beta_values": _beta_list,
-    "selected_beta": float,
+    "selected_beta": check_beta,
     "shots": int,
     "seed": int,
 }

@@ -3,22 +3,45 @@
 from __future__ import annotations
 
 import math
+import warnings
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from gauge_simulation import ITEProtocol, TFIMSpec
-from gauge_simulation.backends import probability_diagnostics, sampled_conditioned_energies
-from gauge_simulation.circuits import CircuitBundle, build_tfim_circuit
+from gauge_simulation.backends import (
+    probability_diagnostics,
+    probability_sweep,
+    sampled_conditioned_energies,
+)
+from gauge_simulation.circuits import (
+    CircuitBundle,
+    add_final_measurements,
+    build_tfim_circuit,
+)
 from gauge_simulation.execution import decode_counts
+from gauge_simulation.executors import aggregate_counts
+from gauge_simulation.executors.base import canonical_counts
 from gauge_simulation.measurements import conditioned_energy_from_counts
+from gauge_simulation.mitigation import (
+    ReadoutCalibration,
+    ReadoutErrors,
+    ReadoutMitigator,
+    calibration_flip_correlations,
+)
 from gauge_simulation.models import pauli_term_matrix
 from gauge_simulation.planted import native_energy
-from gauge_simulation.quenched_classes.operational import operational_class_energy_sweep
+from gauge_simulation.quenched_classes.analysis import class_study
+from gauge_simulation.quenched_classes.operational import (
+    all_one_step_kraus,
+    certify_kraus_map,
+    operational_class_energy_sweep,
+)
 from gauge_simulation.quenched_classes.studies import QuenchedFreeEnergyStudy
 from gauge_simulation.simulation import clean_thermodynamics
 from gauge_simulation.thermodynamics import (
+    branch_thermodynamics,
     class_prior_from_random_bonds,
     exact_class_thermodynamics,
     quenched_free_energy_summary,
@@ -61,6 +84,32 @@ def test_record_columns_count_records_and_not_system_outcomes(bundle: CircuitBun
 def test_invalid_counts_are_refused(bundle: CircuitBundle, counts: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         decode_counts(bundle, counts)
+
+
+@pytest.mark.parametrize("wrong", [-1, 1.5, True, None, math.nan, "3"])
+def test_every_reader_of_counts_refuses_what_is_no_number_of_shots(bundle, wrong) -> None:
+    counts, right, qubits = {PLUS: 5, MINUS: wrong}, {PLUS: 5}, range(len(PLUS))
+    measured = add_final_measurements(bundle, "ancilla")
+    for read in (
+        lambda: canonical_counts(counts, measured),
+        lambda: aggregate_counts([right, counts]),
+        lambda: ReadoutCalibration.from_counts(right, counts, qubits),
+        lambda: ReadoutCalibration.from_counts(counts, right, qubits),
+        lambda: calibration_flip_correlations(right, counts, qubits),
+    ):
+        with pytest.raises(ValueError, match="must be non-negative integers"):
+            read()
+
+
+def test_mitigation_takes_probabilities_but_no_negative_ones(bundle: CircuitBundle) -> None:
+    qubits = range(bundle.circuit.num_qubits)
+    errors = ReadoutErrors({q: 0.01 for q in qubits}, {q: 0.02 for q in qubits})
+    mitigator = ReadoutMitigator(bundle, errors)
+    signs, weights = mitigator.signs({PLUS: 0.75, MINUS: 0.25, "1" * 8: 0.0}, "ancilla")
+    assert weights.tolist() == [0.75, 0.25] and len(signs) == 2
+    for wrong in (-0.25, math.nan, math.inf):
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            mitigator.signs({PLUS: 1.0, MINUS: wrong}, "ancilla")
 
 
 def test_hexadecimal_keys_can_leave_out_leading_zeros(bundle: CircuitBundle) -> None:
@@ -151,10 +200,33 @@ def test_a_missing_energy_error_stays_missing_and_never_becomes_zero() -> None:
         errors(energies[energies["class_id"] == 0])
 
 
+def test_a_class_of_weight_zero_does_not_make_the_average_unknown() -> None:
+    betas = [0.0, 0.25, 0.5]
+    exact = exact_class_thermodynamics(SPEC, betas)
+    energies = operational_class_energy_sweep(SPEC, betas, shots_per_basis=100)
+    unknown = energies["class_id"] == 1
+    energies = energies.assign(energy_stderr=energies["energy_stderr"].mask(unknown))
+    only_class_0 = class_prior_from_random_bonds(SPEC, p_negative=0.0)
+    assert only_class_0["quenched_class_weight"].tolist() == [1.0, 0.0]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # log(0)
+        tables = quenched_free_energy_summary(
+            exact, energies, only_class_0, dimension=16, method="trapezoid"
+        )
+    summary, classes = tables["summary"], tables["class_reconstruction"]
+    clean = classes[classes["class_id"] == 0]
+    assert len(classes) == 2 * len(betas)
+    assert summary["operational_uniform_quenched_energy_stderr"].tolist() == pytest.approx(
+        clean["energy_stderr"].tolist()
+    )
+    assert (summary["operational_ti_uniform_quenched_free_energy_stderr"][1:] > 0).all()
+
+
 @pytest.mark.parametrize("function", [exact_class_thermodynamics, operational_class_energy_sweep])
-def test_repeated_beta_values_are_refused_where_tables_are_normalised(function) -> None:
+@pytest.mark.parametrize("betas", [[0.5, 0.5], [0.3, 0.1 + 0.2, 0.5]])
+def test_repeated_beta_values_are_refused_where_tables_are_normalised(function, betas) -> None:
     with pytest.raises(ValueError, match="must not contain duplicates"):
-        function(SPEC, [0.5, 0.5])
+        function(SPEC, betas)
 
 
 def test_studies_with_equal_beta_values_are_equal_and_hashable() -> None:
@@ -165,9 +237,14 @@ def test_studies_with_equal_beta_values_are_equal_and_hashable() -> None:
 
 
 # ----------------------------------------------------------- invalid values
-@pytest.mark.parametrize("beta", [math.nan, math.inf, -0.5])
-def test_beta_must_be_finite_and_non_negative(beta: float) -> None:
+@pytest.mark.parametrize("beta", [math.nan, math.inf, -0.5, True, None])
+def test_beta_must_be_finite_and_non_negative(beta: object) -> None:
     for call in (
+        lambda: branch_thermodynamics(SPEC, (1,) * 4, (1,) * 4, beta),
+        lambda: certify_kraus_map(SPEC, beta, all_one_step_kraus(SPEC, 0.5), "one step"),
+        lambda: class_study([0.0, beta]),
+        lambda: class_study([0.0, 0.5], selected_beta=beta),
+        lambda: probability_sweep(SPEC, [beta]),
         lambda: ITEProtocol(beta=beta),
         lambda: native_energy(SPEC, beta),
         lambda: clean_thermodynamics(SPEC, [0.0, beta]),

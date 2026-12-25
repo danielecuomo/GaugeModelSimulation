@@ -16,7 +16,7 @@ from scipy.sparse import SparseEfficiencyWarning
 from ..branches import BranchRecord, record_from_bits, record_from_signs
 from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec, local_pauli_unitary, pauli_term_matrix
-from ..protocols import ITEProtocol
+from ..protocols import ITEProtocol, check_beta
 from ..circuits.primitive import ite_angle
 from ..thermodynamics import check_beta_values, class_representatives
 
@@ -345,7 +345,8 @@ def certify_kraus_map(
 ) -> dict:
     """Compare exact operational branches with intended branch Gibbs states."""
 
-    if beta <= 0:
+    beta = check_beta(beta)
+    if beta == 0:
         raise ValueError("Operational Hamiltonian certification requires beta > 0.")
     dimension = 2**spec.num_system_qubits
     rows = []

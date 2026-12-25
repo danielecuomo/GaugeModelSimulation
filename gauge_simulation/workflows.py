@@ -14,6 +14,7 @@ from typing import Any, Sequence
 
 import pandas as pd
 from qiskit import QuantumCircuit, transpile
+from qiskit.exceptions import QiskitError
 from qiskit_aer import AerSimulator
 
 from .backends import exact_class_probabilities, exact_conditioned_energies
@@ -455,7 +456,8 @@ def quickstart_report(
     """Return the energy summary printed by ``gauge-ite quickstart``.
 
     The circuit energies are included for one step only, and the class probabilities unless
-    several steps measure their record during the circuit. ``notes`` says what is left out.
+    several steps measure their record during the circuit or need more memory than there is.
+    ``notes`` says what is left out.
     """
 
     bundle = build_tfim_circuit(spec, protocol)
@@ -474,7 +476,15 @@ def quickstart_report(
     else:
         notes.append("No circuit energy: a branch has one fixed Hamiltonian only with --steps 1.")
     if protocol.steps == 1 or protocol.architecture != "measure_reset_trajectory":
-        output["class_probabilities"] = exact_class_probabilities(bundle)["classes"]
+        try:
+            output["class_probabilities"] = exact_class_probabilities(bundle)["classes"]
+        except QiskitError as exc:
+            if "Insufficient memory" not in str(exc):
+                raise
+            notes.append(
+                f"No class probabilities: exact results for {bundle.circuit.num_qubits} qubits "
+                "need more memory than there is; they can be sampled ('gauge-ite run')."
+            )
     else:
         notes.append(
             "No class probabilities: this circuit measures its record midway, so they can only "

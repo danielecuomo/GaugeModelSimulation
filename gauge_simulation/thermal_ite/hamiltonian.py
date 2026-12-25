@@ -42,12 +42,18 @@ def exp_func(beta: np.ndarray | float, a: float, b: float, c: float) -> np.ndarr
 
 
 def _fitted_energies(betas: np.ndarray, energies: np.ndarray) -> np.ndarray:
-    """``exp_func`` fitted to <H>(beta), at ``betas``; empty for fewer than its three parameters."""
+    """``exp_func`` fitted to <H>(beta), at ``betas``.
+
+    Empty for fewer beta values than its three parameters, and if the fit does not converge.
+    """
     if len(betas) < 3:
         return np.array([])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", OptimizeWarning)  # only about the covariance, not used here
-        params, _ = curve_fit(exp_func, betas, energies, p0=[1, 1, 0])
+        try:
+            params, _ = curve_fit(exp_func, betas, energies, p0=[1, 1, 0])
+        except RuntimeError:  # the points do not follow an exponential
+            return np.array([])
     return exp_func(betas, *params)
 
 
@@ -192,7 +198,7 @@ class GaugeModel:
         -------
         dict
             Contains keys: 'betas', 'thermal_avgs', 'variance', 'free_energy', 'entropy', 
-            'fitted_exact_avgs' (empty for fewer than three $\beta$), 'free_energy_betas',
+            'fitted_exact_avgs' (empty without a fit), 'free_energy_betas',
             'entropy_betas'.
         """
         beta_vals = check_beta_values(beta_vals)
@@ -244,7 +250,7 @@ class GaugeModel:
         -------
         dict
             Contains keys: 'betas', 'thermal_avgs', 'variance', 'free_energy', 'entropy', 
-            'fitted_estimated_avgs' (empty for fewer than three beta), 'free_energy_betas',
+            'fitted_estimated_avgs' (empty without a fit), 'free_energy_betas',
             'entropy_betas' and 'quantum_circuit' (the circuit at the last beta).
         """
         beta_vals = check_beta_values(beta_vals)
@@ -313,8 +319,8 @@ class GaugeModel:
     def approximate_thermal_average(self, beta: float) -> float:
         """
         Computes the simulated thermal average <H> for a given beta.
-        Every beta above 1.4, including infinity, is simulated at 1.4, the optimal value to
-        approximate the ground state: beyond it the circuit energy rises again.
+        Every beta above 1.4, including infinity, is simulated at 1.4. For the 2x2 TFIM with
+        two steps, for example, the circuit energy rises again beyond about 1.3.
         """
 
         beta_array = np.array([1.4 if beta == math.inf else min(check_beta(beta), 1.4)])

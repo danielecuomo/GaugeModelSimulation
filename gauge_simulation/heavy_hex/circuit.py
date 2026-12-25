@@ -270,7 +270,7 @@ def build_heavy_hex_bundle(
     bits = _validate_bundle_inputs(embedding, spec, input_strategy, basis_bits, gate_order)
     pinned = gate_order == "pinned"
     protocol = ITEProtocol(
-        beta=float(beta),
+        beta=beta,
         steps=1,
         angle_mapping="exact_kraus",
         architecture="coherent_reuse",

@@ -215,7 +215,7 @@ def test_aggregate_counts_requires_identical_register_structure() -> None:
     }
     with pytest.raises(ValueError, match="register widths"):
         aggregate_counts([{"01 101": 1}, {"01101": 1}])
-    with pytest.raises(ValueError, match="Negative count"):
+    with pytest.raises(ValueError, match="non-negative integers"):
         aggregate_counts([{"01 101": -1}])
     with pytest.raises(ValueError, match="at least one"):
         aggregate_counts([])
@@ -292,7 +292,7 @@ def test_canonical_counts_accepts_compact_spaced_hex_and_integer_keys() -> None:
     for key in ("01 101", "01101", "0xd", 13):
         assert canonical_counts({key: 2}, measured) == {"01 101": 2}
     assert canonical_counts({"01101": 1, "0xd": 2, "00000": 0}, measured) == {"01 101": 3}
-    with pytest.raises(ValueError, match="Negative count"):
+    with pytest.raises(ValueError, match="non-negative integers"):
         canonical_counts({"01101": -1}, measured)
     with pytest.raises(ValueError, match="does not fit"):
         canonical_counts({32: 1}, measured)

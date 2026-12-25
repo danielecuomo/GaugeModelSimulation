@@ -231,9 +231,10 @@ def class_study(
 ) -> dict:
     """Run the paper-facing 2x3 gauge-class and energy study."""
 
-    beta_values = tuple(float(value) for value in beta_values)
+    beta_values = tuple(check_beta_values(beta_values, unique=True).tolist())
+    selected_beta = check_beta(selected_beta, "selected_beta")
     if not any(np.isclose(selected_beta, value) for value in beta_values):
-        beta_values = tuple(sorted((*beta_values, float(selected_beta))))
+        beta_values = tuple(sorted((*beta_values, selected_beta)))
     spec = TFIMSpec.rectangular(2, 3)
     exact = exact_class_thermodynamics(spec, beta_values)
     sweep = probability_sweep(spec, beta_values, return_branches=True)

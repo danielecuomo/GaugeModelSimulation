@@ -252,7 +252,7 @@ def probability_sweep(
     backend = backend or default_simulator()
     for beta in beta_values:
         protocol = ITEProtocol(
-            beta=float(beta),
+            beta=beta,
             steps=steps,
             angle_mapping=angle_mapping,
             architecture=architecture,

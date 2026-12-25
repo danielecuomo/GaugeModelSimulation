@@ -26,7 +26,7 @@ from qiskit.circuit import ControlFlowOp
 
 from ..circuits import CircuitBundle
 from ..execution import CircuitExecution
-from ..measurements import displayed_bits_little_endian
+from ..measurements import displayed_bits_little_endian, shot_number
 
 
 #: Instructions that never count as gates in resource statistics.
@@ -169,9 +169,7 @@ def canonical_counts(counts: Mapping[Any, int], circuit: QuantumCircuit) -> dict
     total_bits = circuit.num_clbits
     output: Counter[str] = Counter()
     for key, raw_value in counts.items():
-        value = int(raw_value)
-        if value < 0:
-            raise ValueError(f"Negative count {raw_value!r} for key {key!r}.")
+        value = shot_number(key, raw_value)
         if value == 0:
             continue
         bits = _little_endian_bits(key, total_bits)

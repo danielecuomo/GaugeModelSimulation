@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from math import sqrt
-from typing import Mapping
+from typing import Any, Mapping
 import warnings
 
 import numpy as np
@@ -13,25 +13,32 @@ from .branches import record_from_bits
 from .circuits import CircuitBundle
 
 
-def positive_counts(counts: Mapping[str, int]) -> dict[str, int]:
-    """The outcomes with at least one shot.
+def shot_number(key: Any, value: Any, name: str = "counts") -> int:
+    """The count ``value`` of the outcome ``key`` as an ``int``.
 
-    Raises ``ValueError`` if there are none, or if a count is no number of shots: negative,
-    fractional (as in a quasi-probability distribution), infinite, ``None`` or a ``bool``.
+    Raises ``ValueError`` if it is no number of shots: negative, fractional (as in a
+    quasi-probability distribution), NaN, infinite, ``None``, text or a ``bool``.
     """
 
-    positive: dict[str, int] = {}
-    for key, value in counts.items():
-        try:
-            count = int(value)
-        except (TypeError, ValueError, OverflowError):
-            count = -1
-        if isinstance(value, (bool, np.bool_)) or count < 0 or count != value:
-            raise ValueError(f"counts must be non-negative integers; {key!r} has {value!r}.")
-        if count:
-            positive[str(key)] = count
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        count = -1
+    if isinstance(value, (bool, np.bool_)) or count < 0 or count != value:
+        raise ValueError(f"{name} must be non-negative integers; {key!r} has {value!r}.")
+    return count
+
+
+def positive_counts(counts: Mapping[str, int], name: str = "counts") -> dict[str, int]:
+    """The outcomes with at least one shot; ``ValueError`` if there are none.
+
+    Every count is checked by :func:`shot_number`; ``name`` is what the messages call them.
+    """
+
+    numbers = {str(key): shot_number(key, value, name) for key, value in counts.items()}
+    positive = {key: number for key, number in numbers.items() if number}
     if not positive:
-        raise ValueError("counts must contain at least one shot.")
+        raise ValueError(f"{name} must contain at least one shot.")
     return positive
 
 
@@ -346,5 +353,6 @@ __all__ = [
     "displayed_bits_little_endian",
     "joint_count_table",
     "positive_counts",
+    "shot_number",
     "term_correlators_from_counts",
 ]

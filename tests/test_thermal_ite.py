@@ -97,6 +97,14 @@ def test_short_beta_lists_give_curves_and_plots(count: int, screen: list[plt.Fig
     assert len(screen[0].axes[0].lines) == (2 if fitted else 0)
 
 
+def test_a_fit_that_does_not_converge_leaves_out_only_the_fitted_line(screen) -> None:
+    curve = GaugeModel("tfim", [1, 2], 1).get_exact_thermal_quantities([0.0, 0.1, 0.2])
+    assert curve["fitted_exact_avgs"].size == 0
+    assert curve["thermal_avgs"].shape == (3,) and curve["free_energy"].shape == (2,)
+    plot_simulation_results(curve, {**curve, "fitted_estimated_avgs": np.array([])})
+    assert len(screen[0].axes[0].lines) == 0
+
+
 @pytest.mark.parametrize("wrong", [-0.5, math.inf, math.nan, True, None, "hot"])
 def test_wrong_betas_are_refused(wrong: object) -> None:
     model = GaugeModel("tfim", [1, 2], 1)

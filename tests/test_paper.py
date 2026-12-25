@@ -413,6 +413,8 @@ def test_cli_paper_config_keeps_defaults_and_rejects_unsupported_keys(
         ({"beta_values": 0.5}, "invalid beta_values 0.5"),
         ({"beta_values": "0.5"}, "invalid beta_values '0.5'"),
         ({"beta_values": []}, "invalid beta_values []"),
+        ({"beta_values": [0, True]}, "invalid beta_values [0, True]"),
+        ({"selected_beta": True}, "invalid selected_beta True"),
         ({"shots": "many"}, "invalid shots 'many'"),
         ([0.5, 1.0], "must be a JSON object"),
     ):

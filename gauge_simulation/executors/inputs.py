@@ -26,6 +26,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..circuits import CircuitBundle, build_tfim_circuit
+from ..measurements import shot_number
 
 
 def split_shots(shots: int, instances: int) -> tuple[int, ...]:
@@ -128,9 +129,7 @@ def aggregate_counts(counts_list: Iterable[Mapping[str, int]]) -> dict[str, int]
                     f"{key_shape}, expected {shape}; aggregate only counts of circuits "
                     "with identical classical registers."
                 )
-            if int(value) < 0:
-                raise ValueError(f"Negative count {value!r} for key {key!r}.")
-            total[str(key)] += int(value)
+            total[str(key)] += shot_number(key, value)
     if not seen_any:
         raise ValueError("aggregate_counts needs at least one count dictionary.")
     return {key: value for key, value in sorted(total.items()) if value > 0}

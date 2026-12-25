@@ -14,9 +14,10 @@ from unittest import mock
 
 import pandas as pd
 import pytest
+from qiskit.exceptions import QiskitError
 from qiskit_aer import AerSimulator
 
-from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation import ITEProtocol, TFIMSpec, workflows
 from gauge_simulation.circuits import CircuitBundle, build_tfim_circuit
 from gauge_simulation.cli import _provider_option, main
 from gauge_simulation.config import ExecutionConfig, thaw
@@ -290,6 +291,22 @@ def test_cli_quickstart_names_the_values_it_leaves_out(
     assert (tmp_path / "class_probabilities.csv").exists() != sampled_only
     table = pd.read_csv(tmp_path / "clean_thermodynamics.csv")
     assert table["beta"].tolist() == [0.0, 0.25, 0.5]  # beta is already in the default list
+
+
+def test_quickstart_leaves_out_what_does_not_fit_into_the_memory(monkeypatch, capsys) -> None:
+    def simulate(message: str) -> None:
+        error = mock.Mock(side_effect=QiskitError(message))
+        monkeypatch.setattr(workflows, "exact_class_probabilities", error)
+
+    command = ["quickstart", "--rows", "1", "--cols", "2", "--steps", "3"]
+    simulate("ERROR: Insufficient memory to run circuit circuit-1")
+    assert main(command) == 0
+    output = capsys.readouterr().out
+    assert "Exact clean thermodynamics" in output
+    assert "No class probabilities: exact results for 7 qubits need more memory" in output
+    simulate("ERROR: something else")
+    with pytest.raises(QiskitError, match="something else"):
+        main(command)
 
 
 # ---------------------------------------------------------------- workflows
