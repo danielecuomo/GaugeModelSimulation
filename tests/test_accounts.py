@@ -9,6 +9,7 @@ import json
 
 import pytest
 from qiskit_ibm_runtime.accounts import management
+import requests
 
 from gauge_simulation import accounts
 from gauge_simulation.cli import main
@@ -64,3 +65,23 @@ def test_a_saved_profile_is_replaced_only_when_asked(account_file, capsys) -> No
 
     assert main(["configure", "ibm", "--profile", "lab", "--overwrite"]) == 0
     assert "the-first-one" not in account_file.read_text(encoding="utf-8")
+
+
+def test_without_a_connection_the_error_says_so(monkeypatch, capsys) -> None:
+    def no_network(*args, **kwargs):
+        raise requests.exceptions.ConnectionError("Failed to resolve 'iam.cloud.ibm.com'")
+
+    accounts.configure_ibm_account(token=TOKEN, profile="lab")
+    monkeypatch.setattr(requests.Session, "send", no_network)
+    command = ["heavy-hex", "--backend", "ibm_fez", "--profile", "lab"]
+    with pytest.raises(SystemExit) as raised:  # Runtime only says that the token may be wrong
+        main(command)
+    assert raised.value.code == 2
+    assert "ConnectionError: Failed to resolve 'iam.cloud.ibm.com'" in capsys.readouterr().err
+
+    # An error of the connection itself, as qiskit-ionq passes it on when a job is sent.
+    monkeypatch.setattr("gauge_simulation.cli._command_heavy_hex", no_network)
+    with pytest.raises(SystemExit) as raised:
+        main(command)
+    assert raised.value.code == 2
+    assert "error: Failed to resolve 'iam.cloud.ibm.com'" in capsys.readouterr().err

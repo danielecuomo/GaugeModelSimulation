@@ -920,17 +920,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (
-        ValueError,
-        FileNotFoundError,
-        FileExistsError,
-        ImportError,
-        PermissionError,
-        RuntimeError,
-    ) as exc:
+    except (ValueError, OSError, ImportError, RuntimeError) as exc:  # OSError: files and network
         parser.error(str(exc))
     except QiskitError as exc:  # also the errors of IBM Runtime and IonQ
-        parser.error(getattr(exc, "message", None) or repr(exc))
+        message = getattr(exc, "message", None) or repr(exc)
+        if exc.__cause__ is not None:
+            message += f" ({type(exc.__cause__).__name__}: {exc.__cause__})"
+        parser.error(message)
     return 2
 
 

@@ -58,8 +58,9 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 
 ### Fixed
 
-- `gauge-ite` shows errors of IBM Runtime and IonQ as one line, for example when
-  `configure ibm` finds that the profile exists. They ended in a Python traceback.
+- `gauge-ite` shows errors of IBM Runtime, IonQ and the network as one line with their cause,
+  for example when `configure ibm` finds that the profile exists. They ended in a Python
+  traceback.
 - The table of `gauge-ite draw` counts every two-qubit gate. It left out `rzx` and `cp`.
 - `gauge-ite draw` compares the architectures for two steps unless `--steps` is given. With
   the old default of one step, all of them compile to the same circuit. Circuits with more
