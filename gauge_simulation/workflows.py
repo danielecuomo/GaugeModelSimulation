@@ -14,9 +14,8 @@ from typing import Any, Sequence
 
 import pandas as pd
 from qiskit import QuantumCircuit, transpile
-from qiskit_aer import AerSimulator
 
-from .backends import exact_class_probabilities, exact_conditioned_energies
+from .backends import default_simulator, exact_class_probabilities, exact_conditioned_energies
 from .circuit_io import circuit_statistics, save_circuit_set
 from .circuits import add_final_measurements, build_tfim_circuit, circuit_resource_row
 from .execution import CircuitExecution, decode_counts, run_aer_experiment
@@ -398,7 +397,6 @@ def inspect_architectures(
 ) -> pd.DataFrame:
     """Save side-by-side logical, measured, and Aer-transpiled architectures."""
 
-    backend = AerSimulator(method="matrix_product_state")
     rows = []
     for architecture in (
         "coherent_reuse",
@@ -415,6 +413,7 @@ def inspect_architectures(
         )
         bundle = build_tfim_circuit(spec, protocol)
         measured = add_final_measurements(bundle, basis="ancilla")
+        backend = default_simulator(measured.num_qubits)
         compiled = transpile(measured, backend=backend, optimization_level=optimization_level)
         architecture_dir = Path(output_dir) / architecture
         save_circuit_set(
@@ -431,11 +430,7 @@ def inspect_architectures(
                 **circuit_resource_row(spec, protocol),
                 "logical_depth": bundle.circuit.depth(),
                 "transpiled_depth": compiled.depth(),
-                "transpiled_two_qubit_gates": sum(
-                    count
-                    for name, count in compiled.count_ops().items()
-                    if name in {"cx", "cz", "ecr", "rzz", "swap"}
-                ),
+                "transpiled_two_qubit_gates": two_qubit_gate_count(compiled),
                 "artifact_directory": str(architecture_dir),
             }
         )

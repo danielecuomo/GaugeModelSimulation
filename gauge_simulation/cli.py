@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
+from qiskit.exceptions import QiskitError
 
 from .config import ExecutionConfig, ExperimentConfig, OBSERVABLES, thaw
 from .circuits import build_tfim_circuit
@@ -738,7 +739,7 @@ def build_parser() -> argparse.ArgumentParser:
     draw.add_argument("--optimization-level", type=int, choices=range(4), default=0)
     draw.add_argument("--output", default="artifacts/circuits")
     draw.add_argument("--no-png", action="store_true")
-    draw.set_defaults(func=_command_draw)
+    draw.set_defaults(func=_command_draw, steps=2)  # the architectures agree for one step
 
     classify = subparsers.add_parser(
         "classify",
@@ -919,15 +920,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (
-        ValueError,
-        FileNotFoundError,
-        FileExistsError,
-        ImportError,
-        PermissionError,
-        RuntimeError,
-    ) as exc:
+    except (ValueError, OSError, ImportError, RuntimeError) as exc:  # OSError: files and network
         parser.error(str(exc))
+    except QiskitError as exc:  # also the errors of IBM Runtime and IonQ
+        message = getattr(exc, "message", None) or repr(exc)
+        if exc.__cause__ is not None:
+            message += f" ({type(exc.__cause__).__name__}: {exc.__cause__})"
+        parser.error(message)
     return 2
 
 

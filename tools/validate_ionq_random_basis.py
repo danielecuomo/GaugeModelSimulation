@@ -171,7 +171,6 @@ def main(argv: list[str] | None = None) -> dict[str, object]:
             flush=True,
         )
 
-    print("section 4.3 quoted: random basis -4.9812 vs purification -4.9750 (2x3)", flush=True)
     if args.output is not None:
         args.output.write_text(
             json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"

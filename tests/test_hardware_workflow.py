@@ -519,12 +519,20 @@ def test_planted_provider_and_rough_qpu_estimates(capsys) -> None:
     assert qpu_time_estimate(SimpleNamespace(estimate_duration=broken), backend, 10) is None
 
 
-def test_package_import_loads_no_provider_sdk() -> None:
+def test_package_import_loads_no_provider_sdk_and_no_paper_code() -> None:
+    modules = (
+        "gauge_simulation.quenched_classes",
+        "gauge_simulation.thermal_ite",
+        "matplotlib",
+        "pytket",
+        "qiskit_ibm_runtime",
+        "qiskit_ionq",
+    )
     code = (
         "import sys\n"
         "import gauge_simulation as package\n"
         "assert package.create_run and package.IonQExecutor and package.IBMRuntimeExecutor\n"
-        "print(sorted(m for m in ('qiskit_ibm_runtime', 'qiskit_ionq') if m in sys.modules))\n"
+        f"print([name for name in {modules} if name in sys.modules])\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120
