@@ -1,4 +1,4 @@
-"""docs/data_dictionary.md describes the columns that the commands really write."""
+"""The documentation describes every command, and the columns that the commands write."""
 
 from __future__ import annotations
 
@@ -9,10 +9,11 @@ import pandas as pd
 import pytest
 
 from gauge_simulation import TFIMSpec
-from gauge_simulation.cli import main
+from gauge_simulation.cli import build_parser, main
 from gauge_simulation.quenched_classes import analysis
 
-DICTIONARY = Path(__file__).parents[1] / "docs" / "data_dictionary.md"
+DOCS = Path(__file__).parents[1] / "docs"
+DICTIONARY = DOCS / "data_dictionary.md"
 
 
 def _documented_columns() -> tuple[dict[str, set[str]], set[str]]:
@@ -28,7 +29,7 @@ def _documented_columns() -> tuple[dict[str, set[str]], set[str]]:
         elif line.startswith("| `"):
             for section in sections:
                 section.update(re.findall(r"`(\w+)`", line.split("|")[1]))
-        elif line.startswith("- `"):
+        elif line.startswith("- `") and ".json" not in line.split(":")[0]:  # not keys of JSON files
             shared.update(re.findall(r"`(\w+)`", line.split(":")[0]))
     return tables, shared
 
@@ -46,9 +47,10 @@ def written_columns(tmp_path_factory) -> dict[str, set[str]]:
         patch.setattr(analysis.TFIMSpec, "rectangular", lambda *shape: square)
         results = analysis.run_paper_analysis(beta_values=(0.0, 0.75), shots=100)
     analysis.save_result_tables(results, folder)
-    return {
-        path.name: set(pd.read_csv(path, nrows=0).columns) for path in folder.rglob("*.csv")
-    }
+    columns: dict[str, set[str]] = {}
+    for path in folder.rglob("*.csv"):  # a run writes some of its tables once per basis
+        columns.setdefault(path.name, set()).update(pd.read_csv(path, nrows=0).columns)
+    return columns
 
 
 def test_every_table_and_column_is_described(written_columns) -> None:
@@ -63,10 +65,19 @@ def test_every_table_and_column_is_described(written_columns) -> None:
 
 
 def test_every_described_column_exists(written_columns) -> None:
-    tables, _ = _documented_columns()
+    tables, shared = _documented_columns()
     outdated = {
         name: sorted(columns - written_columns[name])
         for name, columns in tables.items()
         if columns - written_columns.get(name, set())
     }
     assert outdated == {}
+    assert shared - set().union(*written_columns.values()) == set()
+
+
+def test_the_guide_lists_every_command() -> None:
+    section = (DOCS / "guide.md").read_text(encoding="utf-8").split("## Command line")[1]
+    section = section.split("\n## ")[0]
+    listed = re.findall(r"`([\w-]+)`", " ".join(re.findall(r"^\| (`[^|]+)\|", section, re.M)))
+    commands = re.search(r"\{([\w,-]+)\}", build_parser().format_usage())
+    assert commands is not None and sorted(listed) == sorted(commands.group(1).split(","))
