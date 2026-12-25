@@ -200,7 +200,8 @@ the planted model, Aer) until you pass `--submit`.
    `jobs` uses the profile recorded in the manifest unless `--profile` or
    `--instance` is given. If the provider cannot be reached or a download fails,
    each job keeps its last known status, with the message next to it, and
-   `jobs fetch` exits with status 1; repeat it later. Results of local runs (fake
+   `jobs fetch` exits with status 1; repeat it later. A job that failed on the
+   device is `ERROR` instead, and a retry sends it again. Results of local runs (fake
    backends, Aer, planted) existed only in the submitting session, so `jobs fetch`
    explains that and exits with status 1.
 
@@ -472,7 +473,7 @@ QPY file per basis.
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name and the `calibration_snapshot` of their qubits) |
+| `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `failure` reason of an IonQ job, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name and the `calibration_snapshot` of their qubits) |
 | `notes` | free text |
 
 **Failures and resubmission.** `submit_run`, `record_jobs`, `fetch_results` and
@@ -491,21 +492,24 @@ refused until you check the provider and pass `resubmit=[...]` (in Python on
 Any other status is the last one the provider reported. If `refresh_status` or
 `fetch_results` cannot reach a job or download its results, the job keeps its status,
 the message goes to `metadata["error"]`, and the next call asks again. The job is
-still there, so there is no need to submit another one.
+still there, so there is no need to submit another one. A failed IonQ job is told apart
+from this: qiskit-ionq raises `IonQJobFailureError` when it is looked up, and the job
+becomes `ERROR`, with the reason in `metadata["failure"]`.
 
 Calling `submit_run` again preserves live and completed jobs. A single-job basis
 in `ERROR`, `CANCELLED`, or `FAILED` is submitted again. A multi-job IonQ basis
 resumes only confirmed missing (`NOT_SUBMITTED`) or failed groups while keeping
 completed and running jobs and the original `job_groups` and
-`instance_basis_bits`. Any group with uncertain status (`SUBMITTING` or `UNKNOWN`)
-blocks automatic retry until you run `refresh_status` / check the provider and pass
-`resubmit=[basis]`, which resubmits only the missing, failed, or uncertain jobs, never
-one last seen queued, running or done. (In a folder of an earlier version, a job without
-a status of its own has that of its basis, unless this is a failure.) Once the jobs are
-live or done, repeating the same request submits nothing; `rerun=[basis]` submits the
-whole basis again on purpose. The earlier jobs and their results stay in use until the
-provider accepts a job of the rerun; an attempt that got no answer is saved in
-`metadata["unconfirmed_rerun"]`, so check with the provider before you repeat it.
+`instance_basis_bits`. A group that was sent without an answer (`SUBMITTING`) blocks
+the automatic retry until you check the provider and pass `resubmit=[basis]`. This
+submits only the jobs that failed, were never sent or got no answer. Any other job whose
+id is saved was accepted by the provider and is not sent again, even if an earlier
+version saved `UNKNOWN` for it. (If it saved a failure without saying which job failed,
+run `refresh_status` first.) Repeating the same request therefore submits nothing;
+`rerun=[basis]` submits the whole basis again on purpose. The earlier jobs and their
+results stay in use until the provider accepts a job of the rerun. An attempt that got no
+answer is saved in `metadata["unconfirmed_rerun"]` and also blocks automatic retries:
+check with the provider before you repeat it.
 Replaced ids stay in `metadata["replaced_job_ids"]`. If the provider stops answering
 during `run_experiment_file(..., submit=True)`, resume each pending folder with
 `Run.load(...).submit(executor)` rather than re-running the batch, which creates new

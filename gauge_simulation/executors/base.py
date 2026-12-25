@@ -52,6 +52,16 @@ def raw_job_id(job: Any) -> str | None:
     return None if value is None or value == "" else str(value)
 
 
+def _says_job_failed(exc: Exception) -> bool:
+    """Whether a provider raised ``exc`` because the job itself failed.
+
+    qiskit-ionq has no status for such a job: it raises ``IonQJobFailureError``, also when
+    the job is retrieved by id.
+    """
+
+    return any(cls.__name__ == "IonQJobFailureError" for cls in type(exc).__mro__)
+
+
 def job_status_name(job: Any) -> str:
     """Return a provider job status as an upper-case string such as ``"DONE"``.
 
@@ -60,7 +70,12 @@ def job_status_name(job: Any) -> str:
 
     value = getattr(job, "status", None)
     if callable(value):
-        value = value()
+        try:
+            value = value()
+        except Exception as exc:
+            if not _says_job_failed(exc):
+                raise
+            value = "ERROR"
     name = getattr(value, "name", value)
     return str(name or "UNKNOWN").upper()
 
@@ -296,13 +311,15 @@ def look_up_jobs(retriever: Any, record: Any) -> tuple[list[Any], list[str]]:
 
     A job that cannot be reached is returned as ``None`` and keeps its last known status: a
     lost connection says nothing about the job. The reason is saved in
-    ``record.metadata["error"]``, and the statuses of several jobs in
+    ``record.metadata["error"]``. A failed job that the provider does not return (IonQ) is
+    ``None`` with the status ``"ERROR"``, and the provider's reason is saved in
+    ``record.metadata["failure"]``. The statuses of several jobs are saved in
     ``record.metadata["job_statuses"]``.
     """
 
     jobs: list[Any] = []
     statuses: list[str] = []
-    errors: list[str] = []
+    messages: dict[str, list[str]] = {"error": [], "failure": []}
     for job_id, status in record.slots():
         job = None
         if job_id:
@@ -310,13 +327,16 @@ def look_up_jobs(retriever: Any, record: Any) -> tuple[list[Any], list[str]]:
                 found = retriever.retrieve_job(job_id)
                 status, job = job_status_name(found), found
             except Exception as exc:  # noqa: BLE001 - ask for the remaining jobs too
-                errors.append(f"{job_id}: {type(exc).__name__}: {exc}")
+                failed = _says_job_failed(exc)
+                status = "ERROR" if failed else status
+                messages["failure" if failed else "error"].append(
+                    f"{job_id}: {type(exc).__name__}: {exc}"
+                )
         jobs.append(job)
         statuses.append(status)
     if len(statuses) > 1 or "job_statuses" in record.metadata:
         record.metadata["job_statuses"] = statuses
-    if errors:
-        record.metadata["error"] = "; ".join(errors)
+    record.metadata.update({name: "; ".join(texts) for name, texts in messages.items() if texts})
     return jobs, statuses
 
 

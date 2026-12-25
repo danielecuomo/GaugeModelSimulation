@@ -522,6 +522,7 @@ def _command_jobs(args) -> int:
     import sys
 
     from .runs import Run, executor_for_run
+    from .runs.lifecycle import _pending_records
 
     run = Run.load(args.run_dir)
     if args.jobs_command == "analyse":
@@ -549,15 +550,17 @@ def _command_jobs(args) -> int:
             print(message, file=sys.stderr)
         return 1 if pending and args.jobs_command == "fetch" else 0
     executor = executor_for_run(run.manifest, profile=args.profile, instance=args.instance)
+    asked: set[str] = set()  # the bases whose results this command downloads
     if args.jobs_command == "status":
         run.refresh(executor=executor)
     else:
+        asked = {record.basis for record in _pending_records(run, {}, args.refetch)}
         fetched = run.fetch(executor=executor, refetch=args.refetch)
         report["fetched"] = sorted(fetched)
     report["jobs"] = _job_rows(run)
     _print_jobs_output(report, args)
-    failed = any("error" in record.metadata for record in run.manifest.jobs)
-    return 1 if failed and args.jobs_command == "fetch" else 0
+    failed = any("error" in run.manifest.job(basis).metadata for basis in asked)
+    return 1 if failed else 0
 
 
 # `gauge-ite paper`: the settings a --config file may change (a command-line flag

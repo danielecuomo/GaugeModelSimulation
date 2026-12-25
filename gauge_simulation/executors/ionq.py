@@ -400,21 +400,9 @@ def _resolve_resume_state(
 ) -> tuple[list[str], list[str], list[int]]:
     """Initial slot ids, per-slot statuses and indices to submit for a basis."""
 
-    if previous is None:
-        job_ids = [""] * n_groups
-        statuses = ["NOT_SUBMITTED"] * n_groups
-    else:
-        prev_ids = list(previous.job_ids)
-        job_ids = [prev_ids[i] if i < len(prev_ids) else "" for i in range(n_groups)]
-        prev_statuses = previous.metadata.get("job_statuses")
-        if (
-            isinstance(prev_statuses, Sequence)
-            and not isinstance(prev_statuses, str)
-            and len(prev_statuses) == n_groups
-        ):
-            statuses = [str(value).upper() for value in prev_statuses]
-        else:
-            statuses = ["SUBMITTED" if job_ids[i] else "NOT_SUBMITTED" for i in range(n_groups)]
+    slots = [("", "NOT_SUBMITTED")] * n_groups if previous is None else previous.slots()
+    job_ids = [job_id for job_id, _ in slots]
+    statuses = [status for _, status in slots]
     if group_indices is None:
         to_run = list(range(n_groups))
     else:
@@ -953,13 +941,24 @@ class IonQExecutor(BackendExecutor):
     def check_for_run(
         self, bundle: CircuitBundle, basis: str, plan: Any = None, *, record: Any = None
     ) -> None:
-        """Raise if the submission is locked or the jobs of ``record`` cannot be repeated."""
+        """Raise if the submission is locked, the jobs of ``record`` cannot be repeated or the
+        circuits, which are compiled when they are sent, have too many qubits for the device."""
 
         self._check_lock()
+        if record is None:
+            variants = self.instances(bundle)
+        else:
+            variants = self._saved_jobs(bundle, basis, record.metadata)[0]
+        measured = add_final_measurements(variants[0][0], basis)  # all instances have its size
         if record is not None:
-            self._saved_jobs(bundle, basis, record.metadata)
             runner = self.with_run_settings(record.metadata["run_settings"])
-            runner._check_dynamic_support(is_dynamic_circuit(add_final_measurements(bundle, basis)))
+            runner._check_dynamic_support(is_dynamic_circuit(measured))
+        available = getattr(self._resolve_backend(), "num_qubits", None) if self.remote else None
+        if available is not None and measured.num_qubits > available:
+            raise ValueError(
+                f"The circuits of basis {basis!r} need {measured.num_qubits} qubits, but "
+                f"{self.backend_label!r} has {available}. Nothing was submitted."
+            )
 
     def submit_for_run(
         self,

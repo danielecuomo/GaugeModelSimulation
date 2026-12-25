@@ -283,6 +283,12 @@ def test_jobs_status_and_fetch_by_id_for_remote_runs(tmp_path, capsys) -> None:
         queue["job-x"] = _RuntimeJob("DONE", "0" * 12, "0" * 6)
         assert main(["jobs", "fetch", str(run.path)]) == 0
         fetched = json.loads(capsys.readouterr().out)
+
+        # The exit status tells what failed in this command, not in an earlier one.
+        queue.clear()
+        assert main(["jobs", "fetch", str(run.path), "--refetch"]) == 1
+        assert main(["jobs", "fetch", str(run.path)]) == 0  # all the counts are here
+        capsys.readouterr()
     assert fetched["fetched"] == ["x"] and "error" not in fetched["jobs"]["x"]
     reloaded = load_run(run.path)
     assert [r.status for r in reloaded.manifest.jobs] == ["DONE", "DONE"]
@@ -440,6 +446,32 @@ def test_experiment_runner_checks_every_run_before_the_first_job(tmp_path, refus
     submit.assert_not_called()
     assert check.call_count == len(answers)
     assert all(load_run(path).manifest.jobs == () for path in tmp_path.iterdir())
+
+
+def test_experiment_runner_checks_the_size_of_every_ionq_circuit_first(tmp_path) -> None:
+    """IonQ circuits are compiled when they are sent, so their size is checked before."""
+
+    pytest.importorskip("qiskit_ionq")
+    experiment = {
+        "schema": "gauge-ite-experiment/1",
+        "name": "sizes",
+        "provider": "ionq",
+        "backend": "qpu.aria-1",
+        "shots": 40,
+        "betas": [1.0],
+        "bases": ["z"],
+        "patches": [{"type": "rectangular", "rows": 2, "cols": cols} for cols in (2, 3)],
+        "provider_options": {"input_instances": 2},
+    }
+    device = mock.Mock(num_qubits=12)  # enough for 4 spins and 8 ancillas, not for 6 and 13
+    provider = SimpleNamespace(get_backend=lambda name: device)
+    with (
+        mock.patch("qiskit_ionq.IonQProvider", return_value=provider),
+        pytest.raises(ValueError, match="need 19 qubits, but 'qpu.aria-1' has 12"),
+    ):
+        run_experiment_file(experiment, submit=True, output_root=tmp_path, stamp="T")
+    device.run.assert_not_called()
+    assert [load_run(path).manifest.jobs for path in tmp_path.iterdir()] == [(), ()]
 
 
 def test_experiment_runner_saves_notes_and_predictions_for_zero_input(tmp_path) -> None:

@@ -18,6 +18,7 @@ import pandas as pd
 import pytest
 from qiskit.primitives import BitArray, DataBin, SamplerPubResult
 from qiskit.providers.fake_provider import GenericBackendV2
+from qiskit.qpy import QpyError
 from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez
@@ -66,15 +67,26 @@ class _Results(list):
         return self[position].join_data().get_counts()
 
 
+class IonQJobFailureError(Exception):
+    """qiskit-ionq raises this, instead of returning a status, for a job that failed."""
+
+
 class _JobLog:
     """Records every job; ``outcomes`` are the statuses of the first ones (then QUEUED).
 
-    It is also the executor that retrieves them, finished, in a later session.
+    It is also the executor that retrieves them, finished, in a later session, except
+    the ``failed`` ones (``{id: reason}``).
     """
 
     def __init__(self, *outcomes: str) -> None:
         self.outcomes = list(outcomes)
         self.sent: list[dict] = []
+        self.failed: dict[str, str] = {}
+
+    def status(self, identifier: str, status: str) -> str:
+        if identifier in self.failed:
+            raise IonQJobFailureError(self.failed[identifier])
+        return status
 
     def accept(self, **job) -> SimpleNamespace:
         self.sent.append(job)
@@ -84,13 +96,16 @@ class _JobLog:
             raise TimeoutError("The provider did not answer.")
         finished = self.retrieve_job(identifier)
         return SimpleNamespace(
-            job_id=lambda: identifier, status=lambda: outcome, result=finished.result
+            job_id=lambda: identifier,
+            status=lambda: self.status(identifier, outcome),
+            result=finished.result,
         )
 
     def retrieve_job(self, identifier: str) -> SimpleNamespace:
         number = int(identifier.removeprefix("job-"))
+        status = self.status(identifier, "DONE")
         return SimpleNamespace(
-            status=lambda: "DONE", result=lambda: _Results(self.sent[number - 1], seed=number)
+            status=lambda: status, result=lambda: _Results(self.sent[number - 1], seed=number)
         )
 
 
@@ -744,13 +759,14 @@ def test_a_failed_download_is_repeated_without_a_new_job(
     assert all("error" not in record.metadata for record in load_run(run.path).manifest.jobs)
 
 
-def test_a_failed_download_saved_by_an_earlier_version_is_not_paid_again(tmp_path) -> None:
-    """Earlier versions replaced the status by RETRIEVE_FAILED; the job itself was accepted."""
+@pytest.mark.parametrize("status", [RETRIEVE_FAILED, "UNKNOWN"])
+def test_a_job_that_an_earlier_version_did_not_reach_is_not_paid_again(tmp_path, status) -> None:
+    """Earlier versions replaced the status by one of these; the job itself was accepted."""
 
     log = _JobLog("DONE", "DONE")
     path = _submit(tmp_path, _ibm(log, **IBM_SAVED), IBM_BUNDLE)
     run = load_run(path)
-    jobs = tuple(replace(record, status=RETRIEVE_FAILED) for record in run.manifest.jobs)
+    jobs = tuple(replace(record, status=status) for record in run.manifest.jobs)
     run.manifest = replace(run.manifest, jobs=jobs)
     run.save()
     for options in ({}, {"resubmit": ["z", "x"]}):
@@ -760,43 +776,111 @@ def test_a_failed_download_saved_by_an_earlier_version_is_not_paid_again(tmp_pat
     assert [record.status for record in load_run(path).manifest.jobs] == ["DONE", "DONE"]
 
 
-@pytest.mark.parametrize("job_statuses", [None, ["UNKNOWN"] * 3])
-@pytest.mark.parametrize("status", ["SUBMITTED", "RUNNING", RETRIEVE_FAILED])
-def test_several_jobs_saved_by_an_earlier_version_are_not_paid_again(
-    tmp_path, status, job_statuses
-) -> None:
-    """Earlier versions saved the least advanced status of a basis, or UNKNOWN for each job."""
+def _old_ionq_run(root, log: _JobLog, **saved):
+    """The path and executor of a run of three jobs, with its record as earlier versions left it."""
 
-    log = _JobLog("DONE", "RUNNING", "QUEUED")
-    run, executor = _ionq_run_of_three_jobs(tmp_path, log)
+    run, executor = _ionq_run_of_three_jobs(root, log)
     submit_run(run, executor, IONQ_BUNDLE)
     old = load_run(run.path)
     record = old.manifest.job("z")
-    metadata = {**record.metadata, "job_statuses": job_statuses}
-    old.manifest = replace(
-        old.manifest, jobs=(replace(record, status=status, metadata=metadata),)
-    )
+    metadata = {**record.metadata, "job_statuses": saved.pop("job_statuses")}
+    old.manifest = replace(old.manifest, jobs=(replace(record, metadata=metadata, **saved),))
     old.save()
+    return run.path, executor
+
+
+@pytest.mark.parametrize(
+    "status, job_statuses, known",
+    [
+        ("SUBMITTED", None, ["SUBMITTED"] * 3),
+        ("RUNNING", None, ["RUNNING"] * 3),
+        ("RUNNING", ["UNKNOWN"] * 3, ["RUNNING"] * 3),
+        (RETRIEVE_FAILED, ["UNKNOWN"] * 3, [RETRIEVE_FAILED] * 3),
+        ("UNKNOWN", ["UNKNOWN"] * 3, ["SUBMITTED"] * 3),
+        ("UNKNOWN", ["UNKNOWN", "RUNNING", "QUEUED"], ["SUBMITTED", "RUNNING", "QUEUED"]),
+    ],
+)
+def test_several_jobs_saved_by_an_earlier_version_are_not_paid_again(
+    tmp_path, status, job_statuses, known
+) -> None:
+    """Earlier versions could save UNKNOWN for a job, for the basis, or nothing for each job."""
+
+    log = _JobLog("DONE", "RUNNING", "QUEUED")
+    path, executor = _old_ionq_run(tmp_path, log, status=status, job_statuses=job_statuses)
+    for options in ({}, {"resubmit": ["z"]}):
+        assert submit_run(load_run(path), executor, IONQ_BUNDLE, **options) == {}
 
     offline = SimpleNamespace(retrieve_job=mock.Mock(side_effect=ConnectionError("offline")))
-    refresh_status(load_run(run.path), executor=offline)
-    record = load_run(run.path).manifest.job("z")
-    assert (record.status, record.metadata["job_statuses"]) == (status, [status] * 3)
+    refresh_status(load_run(path), executor=offline)
+    assert load_run(path).manifest.job("z").metadata["job_statuses"] == known
     for options in ({}, {"resubmit": ["z"]}):
-        assert submit_run(load_run(run.path), executor, IONQ_BUNDLE, **options) == {}
+        assert submit_run(load_run(path), executor, IONQ_BUNDLE, **options) == {}
     assert len(log.sent) == 3
-    assert set(fetch_results(load_run(run.path), executor=log)) == {"z"}
-    assert load_run(run.path).manifest.job("z").status == "DONE"
+    assert set(fetch_results(load_run(path), executor=log)) == {"z"}
+    assert load_run(path).manifest.job("z").status == "DONE"
 
 
-def test_a_failure_saved_for_several_jobs_does_not_say_which_one_failed(tmp_path) -> None:
+@pytest.mark.parametrize(
+    "saved, repeated",
+    [
+        ({"status": "CANCELLED", "job_statuses": ["UNKNOWN", "CANCELLED", "RUNNING"]}, [1]),
+        (
+            {
+                "status": "INCOMPLETE",
+                "job_ids": ("job-1", "", ""),
+                "job_statuses": ["UNKNOWN", SUBMITTING, "NOT_SUBMITTED"],
+            },
+            [1, 2],
+        ),
+    ],
+    ids=["one-failed", "two-missing"],
+)
+def test_resubmit_does_not_repeat_the_job_that_an_earlier_version_did_not_reach(
+    tmp_path, saved, repeated
+) -> None:
+    log = _JobLog("DONE", "CANCELLED", "RUNNING")
+    path, executor = _old_ionq_run(tmp_path, log, **saved)
+    submit_run(load_run(path), executor, IONQ_BUNDLE, resubmit=["z"])
+    seeds = [job["sampler_seed"] for job in log.sent]
+    assert seeds[3:] == [seeds[index] for index in repeated]
+    assert load_run(path).manifest.job("z").job_ids[0] == "job-1"
+
+
+def test_a_failure_that_does_not_say_which_job_failed_must_be_looked_up_first(tmp_path) -> None:
     log = _JobLog("DONE", "ERROR", "DONE")
+    path, executor = _old_ionq_run(tmp_path, log, status="ERROR", job_statuses=None)
+    for options in ({}, {"resubmit": ["z"]}):
+        with pytest.raises(ValueError, match="refresh_status"):
+            submit_run(load_run(path), executor, IONQ_BUNDLE, **options)
+    assert len(log.sent) == 3
+    log.failed["job-2"] = "the machine stopped"
+    refresh_status(load_run(path), executor=log)
+    submit_run(load_run(path), executor, IONQ_BUNDLE)
+    assert load_run(path).manifest.job("z").job_ids == ("job-1", "job-4", "job-3")
+
+
+@pytest.mark.parametrize("ask", ["refresh", "fetch", "fetch-in-session"])
+def test_a_failed_ionq_job_is_sent_again(tmp_path, ask) -> None:
+    """A failed job must not be taken for one that cannot be reached."""
+
+    log = _JobLog("DONE", "DONE", "QUEUED")
     run, executor = _ionq_run_of_three_jobs(tmp_path, log)
-    submit_run(run, executor, IONQ_BUNDLE)
+    jobs = submit_run(run, executor, IONQ_BUNDLE)
+    log.failed["job-3"] = "the machine stopped"
+    if ask == "refresh":
+        assert refresh_status(load_run(run.path), executor=log) == {"z": "ERROR"}
+    else:
+        source = {"executor": log} if ask == "fetch" else {"jobs": jobs}
+        assert fetch_results(load_run(run.path), **source) == {}
     record = load_run(run.path).manifest.job("z")
-    metadata = {name: value for name, value in record.metadata.items() if name != "job_statuses"}
-    old = replace(record, status="ERROR", metadata=metadata)
-    assert old.slots() == [(job_id, "UNKNOWN") for job_id in ("job-1", "job-2", "job-3")]
+    assert (record.status, record.metadata["job_statuses"]) == ("ERROR", ["DONE", "DONE", "ERROR"])
+    if ask != "fetch-in-session":
+        assert record.error == "job-3: IonQJobFailureError: the machine stopped"
+
+    submit_run(load_run(run.path), executor, IONQ_BUNDLE)
+    record = load_run(run.path).manifest.job("z")
+    assert (record.job_ids, record.error) == (("job-1", "job-2", "job-4"), None)
+    assert log.sent[3]["sampler_seed"] == log.sent[2]["sampler_seed"] and len(log.sent) == 4
 
 
 @both_providers
@@ -834,6 +918,45 @@ def test_a_rerun_without_an_answer_keeps_the_finished_result(
     assert load_run(path).load_counts("z") is None and record.metadata == {
         name: value for name, value in kept.metadata.items() if name != "unconfirmed_rerun"
     }
+
+
+@both_providers
+@pytest.mark.parametrize("final", ["CANCELLED", "ERROR"])
+def test_a_rerun_without_an_answer_blocks_the_automatic_retry(
+    tmp_path, executor, bundle, saved, other, final
+) -> None:
+    """The provider may be running the rerun, so a retry could be a second paid job."""
+
+    log = _JobLog("QUEUED", "DONE", "TIMEOUT")
+    path = _submit(tmp_path, executor(log, **saved), bundle)
+    with pytest.raises(TimeoutError):
+        submit_run(load_run(path), executor(log, **other), bundle, rerun=["z"])
+    ended = SimpleNamespace(status=lambda: final)
+    refresh_status(load_run(path), executor=SimpleNamespace(retrieve_job=lambda _: ended))
+    before = _manifest_text(path)
+    with pytest.raises(ValueError, match="rerun of .* got no answer.*check with the provider"):
+        submit_run(load_run(path), executor(log, **saved), bundle)
+    assert len(log.sent) == 3 and _manifest_text(path) == before
+    assert load_run(path).manifest.job("z").status == final
+
+    # Once the user has checked, the failed job is repeated with its own settings.
+    submit_run(load_run(path), executor(log, **saved), bundle, resubmit=["z"])
+    record = load_run(path).manifest.job("z")
+    assert (record.job_ids, record.error) == (("job-4",), None)
+    assert log.sent[3]["shots"] == log.sent[0]["shots"] != log.sent[2]["shots"]
+
+
+def test_a_rerun_without_an_answer_keeps_the_finished_jobs_next_to_a_failed_one(tmp_path) -> None:
+    log = _JobLog("DONE", "CANCELLED", "DONE", "TIMEOUT")
+    run, executor = _ionq_run_of_three_jobs(tmp_path, log)
+    submit_run(run, executor, IONQ_BUNDLE)
+    with pytest.raises(TimeoutError):
+        submit_run(load_run(run.path), executor, IONQ_BUNDLE, rerun=["z"])
+    record = load_run(run.path).manifest.job("z")
+    assert record.slots() == [("job-1", "DONE"), ("job-2", "CANCELLED"), ("job-3", "DONE")]
+    assert "rerun" in record.error
+    submit_run(load_run(run.path), executor, IONQ_BUNDLE, resubmit=["z"])
+    assert load_run(run.path).manifest.job("z").job_ids == ("job-1", "job-5", "job-3")
 
 
 def test_a_rerun_of_several_jobs_replaces_the_result_with_its_first_accepted_job(tmp_path) -> None:
@@ -899,6 +1022,18 @@ def test_every_circuit_is_checked_before_the_first_job(tmp_path) -> None:
     run = create_run(IBM_BUNDLE, executor, plans=plans, root=tmp_path, run_id="run")
     with pytest.raises(ValueError, match="layout problems: 1 SWAP"):
         submit_run(run, executor, IBM_BUNDLE)
+    assert log.sent == [] and load_run(run.path).manifest.jobs == ()
+
+
+def test_an_unreadable_circuit_file_stops_the_call_before_the_first_job(tmp_path) -> None:
+    """Z could be sent, but the saved circuit of X was only copied in part."""
+
+    log = _JobLog()
+    run = _create(tmp_path, _ibm(log, **IBM_SAVED), IBM_BUNDLE)
+    file = run.circuit_path("x", "transpiled")
+    file.write_bytes(file.read_bytes()[:200])
+    with pytest.raises(QpyError):
+        submit_run(load_run(run.path), _ibm(log, **IBM_SAVED), IBM_BUNDLE)
     assert log.sent == [] and load_run(run.path).manifest.jobs == ()
 
 

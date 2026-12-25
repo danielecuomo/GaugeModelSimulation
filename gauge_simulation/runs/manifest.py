@@ -13,7 +13,12 @@ from qiskit import QuantumCircuit, qpy
 
 from ..circuits import CircuitBundle, add_final_measurements, build_tfim_circuit
 from ..execution import CircuitExecution
-from ..executors.base import _PROGRESS_ORDER, ExecutionJob, check_basis
+from ..executors.base import (
+    _FINAL_FAILURE_STATES,
+    _PROGRESS_ORDER,
+    ExecutionJob,
+    check_basis,
+)
 from ..models import TFIMSpec
 from ..protocols import ITEProtocol
 from ..workflows import lattice_description, lattice_label
@@ -48,7 +53,8 @@ class JobRecord:
     ``"INCOMPLETE"`` when a multi-job basis's submission stopped part-way
     (``job_ids`` holds the jobs accepted so far, aligned with ``job_groups``,
     and ``metadata["job_statuses"]`` tracks each slot). A failed lookup or
-    download changes no status: its message is in ``metadata["error"]``.
+    download changes no status: its message is in ``metadata["error"]``. The
+    provider's reason for a failed IonQ job is in ``metadata["failure"]``.
     ``counts_path`` is relative to the run directory and set once counts are
     stored. ``metadata`` keeps what re-fetching and resuming need (the
     ``run_settings`` the jobs were sent with; IonQ job grouping, per-slot
@@ -79,32 +85,37 @@ class JobRecord:
         """``(job_id, last known status)`` of each provider job the basis needs.
 
         One, or one per IonQ job group. The id is empty if the provider has not accepted
-        that job; the status is ``"UNKNOWN"`` if none was saved for it.
+        that job. A job with an id was accepted, so it is at least ``"SUBMITTED"``; its
+        status is ``"UNKNOWN"`` only if a failure was saved for the basis, but not for which
+        of its jobs.
         """
 
         groups = self.metadata.get("job_groups")
         several = isinstance(groups, list) and len(groups) > 1
         size = len(groups) if several else max(len(self.job_ids), 1)
         ids = [self.job_ids[i] if i < len(self.job_ids) else "" for i in range(size)]
-        saved = self.metadata.get("job_statuses")
-        if size == 1:
-            return [(ids[0], self.status)]
+        saved = [self.status] if size == 1 else self.metadata.get("job_statuses")
         listed = isinstance(saved, list) and len(saved) == size
         statuses = [str(value).upper() for value in saved] if listed else ["UNKNOWN"] * size
+        # Earlier versions saved "UNKNOWN", or nothing, for a job they did not reach.
         if self.status in ACCEPTED:
-            # Earlier versions saved "UNKNOWN", or nothing, for a job they did not reach. The
-            # status of the basis is that of its least advanced job.
-            statuses = [
-                self.status if job_id and status == "UNKNOWN" else status
-                for job_id, status in zip(ids, statuses)
-            ]
-        return list(zip(ids, statuses))
+            known = self.status  # that of the least advanced job of the basis
+        elif self.status in _FINAL_FAILURE_STATES and not any(
+            status in _FINAL_FAILURE_STATES for status in statuses
+        ):
+            known = "UNKNOWN"
+        else:
+            known = "SUBMITTED"
+        return [
+            (job_id, known if job_id and status == "UNKNOWN" else status)
+            for job_id, status in zip(ids, statuses)
+        ]
 
     @property
     def error(self) -> str | None:
-        """Why the last lookup or download failed, and whether a rerun got no answer."""
+        """Why a lookup, a download or a job failed, and whether a rerun got no answer."""
 
-        messages = [self.metadata.get("error")]
+        messages = [self.metadata.get("error"), self.metadata.get("failure")]
         rerun = self.metadata.get("unconfirmed_rerun")
         if rerun:
             messages.append(

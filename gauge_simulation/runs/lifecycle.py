@@ -349,10 +349,10 @@ def record_jobs(
         return _record_jobs_unlocked(run, jobs, submitted_utc=submitted_utc, status=status)
 
 
-def _accepted(record: JobRecord | None) -> bool:
-    """Whether the provider accepted every job of the basis and none is known to have failed."""
+def _has_live_job(record: JobRecord | None) -> bool:
+    """Whether the provider accepted a job of the basis that is not known to have failed."""
 
-    return record is not None and all(
+    return record is not None and any(
         job_id and status not in _FINAL_FAILURE_STATES for job_id, status in record.slots()
     )
 
@@ -364,16 +364,28 @@ def _submission_plan(
 
     ``group_indices`` is ``None`` for a first submission or a ``rerun``, else the
     sorted job slots to retry while keeping already-live or completed jobs (``[0]``
-    for a single-job basis).  ``resubmit`` retries only uncertain, missing or
-    failed jobs, never one last seen queued, running or done, so repeating the
-    same request is a no-op once they are live; ``rerun`` submits the whole basis
-    again.
+    for a single-job basis).  ``resubmit`` retries only the jobs that failed, were
+    never sent or got no answer, never another one whose id is saved, so repeating
+    the same request is a no-op once they are live; ``rerun`` submits the whole
+    basis again.
     """
 
     record = run.manifest.job(basis)
     if record is None or run.manifest.local_backend or basis in rerun:
         return True, None
     slots = record.slots()
+    unconfirmed = record.metadata.get("unconfirmed_rerun")
+    if (
+        unconfirmed
+        and basis not in resubmit
+        and any(state in _FINAL_FAILURE_STATES for _, state in slots)
+    ):
+        raise ValueError(
+            f"Basis {basis!r} of run {run.run_id!r} has a failed job, but its rerun of "
+            f"{unconfirmed.get('submitted_utc')} got no answer. The provider may have accepted "
+            f"that rerun; check with the provider, then pass resubmit=[{basis!r}] to repeat the "
+            f"failed job, or rerun=[{basis!r}] to submit the whole basis again."
+        )
     if len(slots) == 1:
         if basis in resubmit:
             ((job_id, status),) = slots
@@ -412,6 +424,13 @@ def _submission_plan(
             return True, confirmed_retry
         return False, None
 
+    unknown = [slots[index][0] for index in uncertain if slots[index][0]]
+    if unknown:
+        raise ValueError(
+            f"Basis {basis!r} of run {run.run_id!r} has a failed job, but it was not saved which "
+            f"of {', '.join(unknown)} it is, and the others may be running or done. Run "
+            f"refresh_status first, or pass rerun=[{basis!r}] to submit the whole basis again."
+        )
     targets = sorted(set(confirmed_retry) | set(uncertain))
     return (True, targets) if targets else (False, None)
 
@@ -619,23 +638,6 @@ def _store_circuits(run_path: Path, basis: str, plan: Any) -> str:
     return name
 
 
-def _circuit_details(run: Run, executor: Any, basis: str, plan: Any) -> dict[str, Any]:
-    """What the record of a job must say about its circuits, saved before it is sent.
-
-    Nothing if they are those the run was created with. Otherwise the name of their files
-    and, if the run has a calibration snapshot, one of the qubits they use: the run's
-    covers only the original ones.
-    """
-
-    name = _store_circuits(run.path, basis, plan)
-    if name == basis:
-        return {}
-    details = {"circuit_files": name}
-    if run.manifest.calibration is not None:
-        details["calibration_snapshot"] = _calibration(executor, {basis: plan})
-    return details
-
-
 @dataclass(frozen=True)
 class _Submission:
     """One basis that :func:`submit_run` sends, after every check."""
@@ -644,6 +646,25 @@ class _Submission:
     executor: Any  # the one whose settings the job runs with
     plan: Any  # compiled circuits; None if the executor compiles them when it sends them
     groups: list[int] | None  # job slots to repeat; None for the whole basis
+
+
+def _circuit_details(run: Run, item: _Submission) -> dict[str, Any]:
+    """What the record of a job must say about its circuits, saved before it is sent.
+
+    Nothing if they are those the run was created with. Otherwise the name of their files
+    and, if the run has a calibration snapshot, one of the qubits they use: the run's
+    covers only the original ones.
+    """
+
+    if item.plan is None:
+        return {}
+    name = _store_circuits(run.path, item.basis, item.plan)
+    if name == item.basis:
+        return {}
+    details = {"circuit_files": name}
+    if run.manifest.calibration is not None:
+        details["calibration_snapshot"] = _calibration(item.executor, {item.basis: item.plan})
+    return details
 
 
 def _checked_submissions(
@@ -709,13 +730,17 @@ def _submit_basis(
     return executor.submit(bundle, basis)
 
 
-def _send(run: Run, item: _Submission, bundle: CircuitBundle) -> ExecutionJob:
-    """Submit one basis; every step is saved, so an interrupted call leaves a record of it."""
+def _send(
+    run: Run, item: _Submission, bundle: CircuitBundle, details: Mapping[str, Any]
+) -> ExecutionJob:
+    """Submit one basis; every step is saved, so an interrupted call leaves a record of it.
+
+    ``details`` (:func:`_circuit_details`) are saved with its job.
+    """
 
     basis, sender = item.basis, item.executor
     previous = run.manifest.job(basis)
-    keep = _accepted(previous)
-    details = {} if item.plan is None else _circuit_details(run, sender, basis, item.plan)
+    keep = _has_live_job(previous)
 
     def save(job: ExecutionJob, status: str | None = None) -> None:
         job.metadata.update(details)
@@ -770,16 +795,16 @@ def submit_run(
     whose status is ``ERROR``, ``CANCELLED``, or ``FAILED`` are submitted again.
     Multi-job bases (IonQ) resume only confirmed missing (``NOT_SUBMITTED``) or
     failed groups while keeping completed/running jobs, original groupings, and
-    per-group seeds; any group with uncertain status (``SUBMITTING``,
-    ``UNKNOWN``) blocks automatic retry.  Passing ``resubmit=[basis]`` resubmits
-    only the uncertain, missing, or failed job(s) of a basis, never one last seen
-    queued, running or done; once they are live or done, repeating the same call
-    submits nothing.  ``rerun=[basis]`` submits the whole basis again even when its
-    jobs are live or done.  These jobs and their results stay in use until the
-    provider accepts a job of the rerun; an attempt that got no answer is saved in
-    ``metadata["unconfirmed_rerun"]``.  Replaced job ids stay in
-    ``metadata["replaced_job_ids"]``.  Local runs submit every basis: their results
-    live only in this session.
+    per-group seeds; a group that was sent without an answer (``SUBMITTING``)
+    blocks the automatic retry.  Passing ``resubmit=[basis]`` resubmits only the
+    job(s) of a basis that failed, were never sent or got no answer.  Any other
+    job whose id is saved was accepted by the provider and is not sent again, so
+    repeating the same call submits nothing.  ``rerun=[basis]`` submits the whole
+    basis again even when its jobs are live or done.  These jobs and their results
+    stay in use until the provider accepts a job of the rerun; an attempt that got
+    no answer is saved in ``metadata["unconfirmed_rerun"]`` and also blocks
+    automatic retries.  Replaced job ids stay in ``metadata["replaced_job_ids"]``.
+    Local runs submit every basis: their results live only in this session.
 
     The run directory decides the settings of its jobs (shots, seeds, input
     instances, noise model, error mitigation, compile and sampler options), so the
@@ -812,8 +837,11 @@ def submit_run(
                 raise ValueError(
                     f"{option} names bases that run {run.run_id!r} does not have: {unknown}"
                 )
-        for item in _checked_submissions(run, executor, bundle, again, whole):
-            jobs[item.basis] = _send(run, item, bundle)
+        items = _checked_submissions(run, executor, bundle, again, whole)
+        # Before the first job, so a file that cannot be read or written stops the call here.
+        details = [_circuit_details(run, item) for item in items]
+        for item, circuits in zip(items, details):
+            jobs[item.basis] = _send(run, item, bundle, circuits)
     return jobs
 
 
