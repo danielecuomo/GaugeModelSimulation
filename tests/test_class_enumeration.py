@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from functools import partial
 from itertools import product
 from math import cosh, log, prod
 
 import numpy as np
 import pytest
 
-from gauge_simulation import TFIMSpec
+from gauge_simulation import TFIMSpec, clean_spectrum
 from gauge_simulation.thermodynamics import (
     branch_spectrum,
     class_prior_from_random_bonds,
     class_representatives,
     exact_class_thermodynamics,
+    within_class_invariance_report,
 )
 from gauge_simulation.topology import GraphLattice, RectangularLattice, honeycomb_patch
 
@@ -90,6 +92,8 @@ def test_spectrum_in_two_blocks_is_the_spectrum_of_the_full_matrix(name) -> None
     fields = rng.choice([1, -1], spec.num_system_qubits).tolist()
     full = np.linalg.eigvalsh(spec.branch_hamiltonian(bonds, fields))
     assert branch_spectrum(spec, bonds, fields) == pytest.approx(full, abs=1e-12)
+    clean = np.linalg.eigvalsh(spec.clean_hamiltonian())
+    assert clean_spectrum(spec) == pytest.approx(clean, abs=1e-12)
 
 
 def test_exact_thermodynamics_beyond_16_bonds() -> None:
@@ -109,7 +113,22 @@ def test_exact_thermodynamics_beyond_16_bonds() -> None:
     assert class_prior_from_random_bonds(spec)["quenched_class_weight"].tolist() == [2**-10] * 2**10
 
 
+def test_the_number_of_sign_patterns_is_exact_for_long_chains() -> None:
+    for spins in (31, 32, 33, 80):
+        table = class_representatives(TFIMSpec.rectangular(1, spins))
+        assert table["bond_multiplicity"].tolist() == [2 ** (spins - 1)]
+        assert table["full_sign_multiplicity"].tolist() == [2 ** (2 * spins - 1)]
+
+
+def test_dense_spectra_have_a_limit_on_the_spins() -> None:
+    spec = TFIMSpec.rectangular(1, 13)
+    for table, beta in ((within_class_invariance_report, 1.0), (exact_class_thermodynamics, [1.0])):
+        with pytest.raises(ValueError, match="limited to 12 system qubits; received 13"):
+            table(spec, beta)
+
+
 def test_class_enumeration_has_a_limit_on_the_classes() -> None:
     spec = _spec(LATTICES["3x3"])
-    with pytest.raises(ValueError, match="limited to 8 classes; this lattice has 16"):
-        class_representatives(spec, max_classes=8)
+    for table in (class_representatives, partial(exact_class_thermodynamics, beta_values=[1.0])):
+        with pytest.raises(ValueError, match="limited to 8 classes; this lattice has 16"):
+            table(spec, max_classes=8)

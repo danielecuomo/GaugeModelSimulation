@@ -102,16 +102,24 @@ def class_representatives(
     table["representative_field_signs"] = [
         (1,) * spec.num_system_qubits
     ] * len(table)
-    table["full_sign_multiplicity"] = (
-        table["bond_multiplicity"] * 2**spec.num_system_qubits
-    )
+    # A Python integer: from 32 spins on, the product can be too large for a column of int64.
+    table["full_sign_multiplicity"] = [2 ** (len(tree) + spec.num_system_qubits)] * len(table)
     return table
+
+
+def _check_dense_size(spec: TFIMSpec, max_system_qubits: int) -> None:
+    if spec.num_system_qubits > max_system_qubits:
+        raise ValueError(
+            f"Dense exact thermodynamics are limited to {max_system_qubits} "
+            f"system qubits; received {spec.num_system_qubits}."
+        )
 
 
 def exact_class_thermodynamics(
     spec: TFIMSpec,
     beta_values: Sequence[float],
     max_system_qubits: int = 12,
+    max_classes: int = 4096,
 ) -> pd.DataFrame:
     """Compute exact Gibbs quantities for every gauge-flux class."""
 
@@ -120,13 +128,9 @@ def exact_class_thermodynamics(
         raise ValueError("beta_values must be a non-empty one-dimensional sequence.")
     if np.any(beta_values < 0):
         raise ValueError("beta_values must be non-negative.")
-    if spec.num_system_qubits > max_system_qubits:
-        raise ValueError(
-            f"Dense exact thermodynamics are limited to {max_system_qubits} "
-            f"system qubits; received {spec.num_system_qubits}."
-        )
+    _check_dense_size(spec, max_system_qubits)
 
-    representatives = class_representatives(spec)
+    representatives = class_representatives(spec, max_classes)
     rows = []
     for class_row in representatives.to_dict("records"):
         eigenvalues = branch_spectrum(
@@ -168,9 +172,11 @@ def within_class_invariance_report(
     spec: TFIMSpec,
     beta: float,
     samples_per_class: int = 4,
+    max_system_qubits: int = 12,
 ) -> pd.DataFrame:
     """Numerically verify that ideal Hamiltonians in one class are equivalent."""
 
+    _check_dense_size(spec, max_system_qubits)
     representatives = class_representatives(spec)
     candidates: dict[int, list[tuple[int, ...]]] = {
         int(row.class_id): [] for row in representatives.itertuples()
