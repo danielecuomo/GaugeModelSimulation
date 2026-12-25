@@ -35,6 +35,9 @@ ANALYSIS_TABLES = (
 #: Family-wise error rate at which ``analyse_run`` flags correlated calibration flips.
 FLIP_CORRELATION_ALPHA = 0.01
 
+#: Most independent cycles for a table of mitigated class probabilities (2^cycles classes).
+MAX_MITIGATED_CYCLES = 12
+
 
 def _check_readout(readout: Any) -> None:
     """Refuse an unknown ``readout`` of :func:`analyse_run`, even with nothing to mitigate."""
@@ -153,6 +156,28 @@ def _attach_calibration_reports(
         )["summary"]
 
 
+def _missing_for_mitigation(
+    bundle: CircuitBundle, available: Mapping[str, Mapping[str, int]]
+) -> str | None:
+    """Why the available counts allow no mitigated estimate, or ``None`` if they allow one."""
+
+    if "z" in available and "x" in available:
+        return None
+    cycles = bundle.spec.lattice.cycle_rank
+    if "ancilla" not in available:
+        return (
+            "Readout mitigation needs the counts of the Z and X runs (energy) or of the "
+            f"ancilla run (class probabilities). Stored counts: {sorted(available) or 'none'}."
+        )
+    if cycles > MAX_MITIGATED_CYCLES:
+        return (
+            f"Class probabilities are mitigated for up to {MAX_MITIGATED_CYCLES} independent "
+            f"cycles, and this lattice has {cycles}. The energy needs the counts of the Z and "
+            "X runs."
+        )
+    return None
+
+
 def _readout_mitigation(
     run: Run,
     bundle: CircuitBundle,
@@ -167,6 +192,9 @@ def _readout_mitigation(
 
     if readout is None:
         return None
+    missing = _missing_for_mitigation(bundle, available)
+    if missing is not None:
+        return None if readout == "auto" else {"summary": {"error": missing}, "tables": {}}
     primary, snapshot = readout, None
     calibrations: dict[str, Any] = {}
     if isinstance(readout, str):
@@ -181,14 +209,6 @@ def _readout_mitigation(
         if len(transpiled := run.load_circuits(basis, "transpiled")) == 1
     }
     result = _mitigated_estimates(bundle, primary, circuits, available)
-    if result is None:
-        if readout == "auto":
-            return None
-        error = (
-            "Readout mitigation needs the counts of the Z and X runs (energy) or of the "
-            "ancilla run (class probabilities)."
-        )
-        return {"summary": {"error": error}, "tables": {}}
     if calibrations and "error" not in result["summary"]:
         _attach_calibration_reports(
             run, bundle, circuits, available, calibrations, snapshot, result
@@ -322,8 +342,8 @@ def _mitigated_estimates(
     readout: Any,
     circuits: Mapping[str, QuantumCircuit],
     available: Mapping[str, Mapping[str, int]],
-) -> dict[str, Any] | None:
-    """Every mitigated estimate that the available counts allow, or ``None`` if there is none."""
+) -> dict[str, Any]:
+    """Every mitigated estimate that the available counts allow (at least one)."""
 
     from ..mitigation import ReadoutMitigator
 
@@ -343,14 +363,14 @@ def _mitigated_estimates(
                 "raw_direct_energy": float(energy["raw"]),
                 "max_abs_z_score": float(scores.max()),
             }
-        if "ancilla" in available and bundle.spec.lattice.cycle_rank <= 12:
+        if "ancilla" in available and bundle.spec.lattice.cycle_rank <= MAX_MITIGATED_CYCLES:
             tables["readout_mitigated_classes"] = mitigator.class_probabilities(
                 available["ancilla"]
             )
     except (ValueError, KeyError) as exc:
         error = f"{type(exc).__name__}: {exc}"
         return {"summary": {"source": summary["source"], "error": error}, "tables": {}}
-    return {"summary": summary, "tables": tables} if tables else None
+    return {"summary": summary, "tables": tables}
 
 
 def _calibration_table(

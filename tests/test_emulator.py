@@ -263,7 +263,7 @@ def test_a_local_run_says_how_to_continue_it(tmp_path, device, selection) -> Non
     )
     backend, advice = selection, repr(selection)
     if selection.startswith("own"):
-        options = {"name": "mine"} if selection == "own name" else {"idle_noise": False}
+        options = {"name": "emulator_mine"} if selection == "own name" else {"idle_noise": False}
         backend, advice = DeviceLikeEmulator(device, **options), "<the same backend object>"
 
     def executor(backend) -> IBMRuntimeExecutor:
@@ -361,6 +361,25 @@ def test_emulator_names_choose_the_idle_time_schedule(
     # The backend name that a run saves leads back to the emulator, in any case.
     for name in (backend_name, backend_name.upper()):
         assert parse_emulator_name(local_backend_selection(name)) == ("fake_manila", scheduling)
+
+
+@pytest.mark.parametrize(
+    ("name", "selection"),
+    [
+        ("fake_manila", "fake_manila"),
+        ("emulator_ibm_fez", "emulator:ibm_fez"),
+        ("emulator_ibm_fez_custom", None),
+        ("emulator_fake_manila_custom", None),
+        ("emulator_fake_manila_no_idle", None),  # the name that tutorial 6 gives, as any other
+        ("emulator_mine", None),
+        ("emulator_generic_backend_5q", None),
+        ("fake_mine", None),
+        ("generic_backend_5q", None),
+        ("ibm_fez", None),
+    ],
+)
+def test_only_the_name_of_a_known_device_selects_a_local_backend(name, selection) -> None:
+    assert local_backend_selection(name) == selection
 
 
 def test_emulator_names_reject_unknown_schedules() -> None:

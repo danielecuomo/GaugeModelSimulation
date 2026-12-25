@@ -10,6 +10,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -472,10 +473,10 @@ def test_analyse_run_adds_readout_mitigation_from_the_calibration(tmp_path) -> N
     ].get("readout_mitigation") is None
 
 
-def _local_run(root, bases=("z", "x"), shots=400, **protocol):
-    """A finished run on FakeGuadalupe, saved without predictions."""
+def _local_run(root, bases=("z", "x"), shots=400, rows=1, fetched=True, **protocol):
+    """A finished run on FakeGuadalupe, saved without predictions, or one not sent yet."""
 
-    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.8, **protocol))
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(rows, 2), ITEProtocol(beta=0.8, **protocol))
     executor = IBMRuntimeExecutor(
         backend="fake_guadalupe",
         shots=shots,
@@ -484,7 +485,8 @@ def _local_run(root, bases=("z", "x"), shots=400, **protocol):
         sampler_options={"simulator": {"seed_simulator": 3}},
     )
     run = create_run(bundle, executor, bases=bases, root=root, run_id="run")
-    fetch_results(run, jobs=submit_run(run, executor, bundle), bundle=bundle)
+    if fetched:
+        fetch_results(run, jobs=submit_run(run, executor, bundle), bundle=bundle)
     return load_run(run.path)
 
 
@@ -519,16 +521,32 @@ def test_mitigated_classes_need_the_ancilla_counts_only(tmp_path) -> None:
     assert "readout_error" in mitigation["source"] and "direct_energy" not in mitigation
 
 
-def test_requested_mitigation_is_done_or_its_absence_explained(tmp_path) -> None:
-    run = _local_run(tmp_path / "ibm", bases=("z",))
-    # The Z counts alone give no energy. By default there is nothing to report ...
+@pytest.mark.parametrize(
+    ("bases", "options", "reason"),
+    [
+        (("z", "x"), {"fetched": False}, "Z and X runs.*Stored counts: none"),
+        (("z",), {}, "Z and X runs.*Stored counts: .'z'"),  # these alone give no energy
+        (("ancilla",), {"rows": 2}, "up to 0 independent cycles, and this lattice has 1"),
+    ],
+    ids=["not-sent", "z-only", "too-many-cycles"],
+)
+def test_missing_counts_are_named_only_to_those_who_ask_for_mitigation(
+    tmp_path, monkeypatch, capsys, bases, options, reason
+) -> None:
+    monkeypatch.setattr("gauge_simulation.runs.analysis.MAX_MITIGATED_CYCLES", 0)
+    run = _local_run(tmp_path, bases, **options)
     assert "readout_mitigation" not in analyse_run(run)["summary"]
-    # ... but whoever asks for it is told why there is none.
-    given = ReadoutErrors.symmetric({q: 0.01 for q in range(16)})
-    for readout in ("snapshot", given, {"z": given}):
-        answer = analyse_run(run, readout=readout)["summary"]["readout_mitigation"]
-        assert "needs the counts of the Z and X runs" in answer["error"]
+    capsys.readouterr()
+    assert main(["jobs", "analyse", str(run.path), "--format", "text"]) == 0
+    assert "mitigation" not in capsys.readouterr().out.lower()
 
+    given = ReadoutErrors.symmetric({q: 0.01 for q in range(16)})
+    for readout in ("snapshot", "calibration", given, {basis: given for basis in bases}):
+        answer = analyse_run(run, readout=readout)["summary"]["readout_mitigation"]
+        assert re.search(reason, answer["error"])
+
+
+def test_a_run_without_a_calibration_says_so_only_when_asked(tmp_path) -> None:
     executor = AerExecutor(shots=50, seed=1)
     bundle = _basis_bundle()
     aer = create_run(bundle, executor, bases=("z", "x"), root=tmp_path / "aer", run_id="run")
@@ -537,11 +555,10 @@ def test_requested_mitigation_is_done_or_its_absence_explained(tmp_path) -> None
     answer = analyse_run(aer, readout="snapshot")["summary"]["readout_mitigation"]
     assert "no calibration snapshot" in answer["error"]
     # A misspelled choice is an error in every run, also where there is nothing to mitigate.
-    for each in (run, aer):
-        with pytest.raises(ValueError, match="readout must be one of .* received 'snapshots'"):
-            analyse_run(each, readout="snapshots")
-        with pytest.raises(TypeError, match="readout must be one of .* received float"):
-            analyse_run(each, readout=0.01)
+    with pytest.raises(ValueError, match="readout must be one of .* received 'snapshots'"):
+        analyse_run(aer, readout="snapshots")
+    with pytest.raises(TypeError, match="readout must be one of .* received float"):
+        analyse_run(aer, readout=0.01)
 
 
 def test_a_new_analysis_removes_the_tables_of_the_last_one(tmp_path) -> None:
