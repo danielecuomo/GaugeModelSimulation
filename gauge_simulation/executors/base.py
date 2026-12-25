@@ -396,6 +396,15 @@ class BackendExecutor(ABC):
     def run(self, bundle: CircuitBundle, basis: str = "ancilla") -> CircuitExecution:
         return self.submit(bundle, basis=basis).result()
 
+    def on_device(self, name: str) -> BackendExecutor:
+        """The executor for more jobs on the device ``name``, where it ran one.
+
+        This is the executor itself, unless it chooses a device for each job (IBM with
+        ``backend="auto"``): then it returns a copy that keeps to ``name``.
+        """
+
+        return self
+
     # --------------------------------------------------- run-lifecycle hooks
     def run_options(self) -> dict[str, Any]:
         """Provider-specific settings to record in a run manifest (never credentials)."""

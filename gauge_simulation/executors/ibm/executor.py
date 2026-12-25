@@ -228,7 +228,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         selection = self.backend_selection
         return isinstance(selection, str) and selection.strip().lower() == "auto"
 
-    def _on_device(self, name: str) -> IBMRuntimeExecutor:
+    def on_device(self, name: str) -> IBMRuntimeExecutor:
         """This executor; with ``backend="auto"``, a copy that uses the device ``name``."""
 
         if not self._picks_device():
@@ -253,6 +253,12 @@ class IBMRuntimeExecutor(BackendExecutor):
             )
         else:
             backend = self.resolve_backend()
+        self._check_device(backend, bundle)
+        return backend
+
+    @staticmethod
+    def _check_device(backend: Any, bundle: CircuitBundle) -> None:
+        """Raise ``ValueError`` if ``backend`` cannot run ``bundle`` now."""
 
         num_qubits = int(getattr(backend, "num_qubits", 0) or 0)
         if num_qubits < bundle.circuit.num_qubits:
@@ -264,12 +270,11 @@ class IBMRuntimeExecutor(BackendExecutor):
         status = status_method() if callable(status_method) else None
         if status is not None and not getattr(status, "operational", True):
             raise ValueError(f"Backend {backend_name(backend)!r} is not operational.")
-        if dynamic and not supports_dynamic_circuits(backend):
+        if is_dynamic_circuit(bundle.circuit) and not supports_dynamic_circuits(backend):
             raise ValueError(
                 f"Backend {backend_name(backend)!r} does not advertise the "
                 "mid-circuit measure/reset support this dynamic circuit needs."
             )
-        return backend
 
     def _sampler_options_for(self, basis: str | None) -> dict[str, Any] | None:
         """Plain copy of ``sampler_options``; with ``basis``, a per-basis simulator seed."""
@@ -697,8 +702,9 @@ class IBMRuntimeExecutor(BackendExecutor):
         source = self
         if "backend" in saved:
             self._check_run_backend(saved["backend"], local_backend=False)
-            source = self._on_device(saved["backend"])
-        names = ("shots", "optimization_level", "sampler_options", *self.run_options())
+            source = self.on_device(saved["backend"])
+        options = IBMRuntimeExecutor.run_options(self)  # a subclass can record more of them
+        names = ("shots", "optimization_level", "sampler_options", *options)
         checked = IBMRuntimeExecutor(**{name: saved[name] for name in names})
         restored = copy.copy(source)
         for name in names:
@@ -731,7 +737,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         )
         missing = [basis for basis in bases if basis not in compiled]
         if missing and pinned is None:
-            pinned = (self._on_device(names[0]) if names else self).select_backend(bundle)
+            pinned = (self.on_device(names[0]) if names else self).select_backend(bundle)
         for basis in missing:
             compiled[basis] = self.compile(bundle, basis, backend=pinned)
         return compiled
@@ -802,16 +808,15 @@ class IBMRuntimeExecutor(BackendExecutor):
             raise ValueError(
                 f"Plans target backend {names[0]!r}, but the run was created on {run_backend!r}."
             )
+        backends = [getattr(plan, "backend", None) for plan in compiled.values()]
+        pinned = next((backend for backend in backends if backend is not None), None)
+        if pinned is not None:
+            self._check_device(pinned, bundle)
         missing = [basis for basis in bases if basis not in compiled]
-        if missing:
-            pinned = next(
-                (plan.backend for plan in compiled.values() if getattr(plan, "backend", None) is not None),
-                None,
-            )
-            if pinned is None:
-                pinned = self._on_device(run_backend).select_backend(bundle)
-            for basis in missing:
-                compiled[basis] = self.compile(bundle, basis, backend=pinned)
+        if missing and pinned is None:
+            pinned = self.on_device(run_backend).select_backend(bundle)
+        for basis in missing:
+            compiled[basis] = self.compile(bundle, basis, backend=pinned)
         return compiled
 
     def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:

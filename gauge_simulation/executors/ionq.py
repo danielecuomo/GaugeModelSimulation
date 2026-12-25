@@ -709,7 +709,8 @@ class IonQExecutor(BackendExecutor):
 
         saved = {**self.run_settings(), **settings}
         self._check_run_backend(saved["backend"])
-        names = ("shots", "seed", "optimization_level", *self.run_options())
+        options = IonQExecutor.run_options(self)  # a subclass can record more of them
+        names = ("shots", "seed", "optimization_level", *options)
         checked = IonQExecutor(self.backend_selection, **{name: saved[name] for name in names})
         restored = copy.copy(self)
         for name in names:

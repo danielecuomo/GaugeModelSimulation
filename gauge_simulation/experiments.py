@@ -190,12 +190,12 @@ class GaugeITEExperiment:
         return tuple(notes)
 
     def _executor_on_device(self) -> BackendExecutor:
-        """The executor, on the device of this experiment's first job if it has one."""
+        """The executor; if it chooses devices itself, on that of this experiment's first job."""
 
-        restore = getattr(self.executor, "with_run_settings", None)
-        if self._device is None or restore is None:
+        on_device = getattr(self.executor, "on_device", None)
+        if self._device is None or on_device is None:
             return self.executor
-        return restore({**self.executor.run_settings(), "backend": self._device})
+        return on_device(self._device)
 
     def submit(self, basis: str = "ancilla") -> ExecutionJob:
         """Submit a raw basis measurement without waiting for its result."""

@@ -384,23 +384,60 @@ def test_an_experiment_measures_all_its_bases_on_one_device() -> None:
     assert len(log.sent) == 5
 
 
+def test_an_experiment_can_continue_with_another_executor() -> None:
+    log = _JobLog()
+    service = _Service(log, "ibm_alpha", "ibm_beta")
+
+    def executor(backend: str, **settings) -> IBMRuntimeExecutor:
+        return IBMRuntimeExecutor(backend=backend, service=service, submit=True, **settings)
+
+    experiment = GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor("auto", shots=60))
+    experiment.submit("z")
+    experiment.executor = executor("auto", shots=90)  # it keeps to the device of the first job
+    experiment.submit("z")
+    experiment.executor = executor("ibm_beta", shots=90)  # another device, on purpose
+    experiment.submit("z")
+    experiment.submit("x")
+    assert [(job["device"], job["shots"]) for job in log.sent] == [
+        ("ibm_alpha", 60),
+        ("ibm_alpha", 90),
+        ("ibm_beta", 90),
+        ("ibm_beta", 90),
+    ]
+
+
+@pytest.mark.parametrize("base", [IBMRuntimeExecutor, IonQExecutor])
+def test_a_subclass_can_record_one_more_setting(base) -> None:
+    class Labelled(base):
+        def run_options(self) -> dict:
+            return {**super().run_options(), "campaign": "december"}
+
+    executor = Labelled(shots=60)
+    restored = executor.with_run_settings({**executor.run_settings(), "shots": 90})
+    assert isinstance(restored, Labelled)
+    assert restored.run_settings() == {**executor.run_settings(), "shots": 90}
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
 @pytest.mark.parametrize("backend", ["auto", "ibm_alpha"])
-def test_a_retry_checks_the_device_like_the_first_submission(tmp_path, backend) -> None:
+def test_a_retry_checks_the_device_like_the_first_submission(tmp_path, backend, session) -> None:
     log = _JobLog("DONE", "ERROR")
     service = _Service(log, "ibm_alpha")
     settings = {"backend": backend, "service": service, "shots": 60, "submit": True}
-    path = _submit(tmp_path, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
-    manifest = _manifest_text(path)
+    run = _create(tmp_path, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    submit_run(run, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    manifest = _manifest_text(run.path)
 
     device = service.devices[0]
     device.status = lambda: SimpleNamespace(operational=False)
+    run = run if session == "same" else load_run(run.path)
     for options in ({}, {"resubmit": ["x"]}, {"rerun": ["x"]}):
         with pytest.raises(ValueError, match="'ibm_alpha' is not operational"):
-            submit_run(load_run(path), IBMRuntimeExecutor(**settings), IBM_BUNDLE, **options)
-    assert len(log.sent) == 2 and _manifest_text(path) == manifest
+            submit_run(run, IBMRuntimeExecutor(**settings), IBM_BUNDLE, **options)
+    assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
 
     device.status = lambda: SimpleNamespace(operational=True)
-    submit_run(load_run(path), IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    submit_run(run, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
     assert len(log.sent) == 3 and log.sent[2] == log.sent[1]
 
 

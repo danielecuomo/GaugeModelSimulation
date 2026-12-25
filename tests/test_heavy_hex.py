@@ -225,7 +225,7 @@ def test_given_faulty_couplers_add_to_those_of_the_calibration() -> None:
     fez = _backend("fake_fez")
     broken = faulty_components(fez)[1]
     cut = max(_pairs(embed_honeycomb(fez, 24).interaction_edges()))
-    for given in ([cut], [cut[::-1]]):
+    for given in ([cut], [cut[::-1]], np.array([cut])):
         rerouted = embed_honeycomb(fez, 24, faulty_couplers=given)
         assert not _pairs(rerouted.interaction_edges()) & (broken | {cut})
 

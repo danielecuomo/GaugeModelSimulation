@@ -558,7 +558,7 @@ def _resolve_graph_inputs(
         backend_name = _backend_name(edges)
     coupling = coupling_edges_from_backend(edges)
     excluded = {int(q) for q in exclude}
-    couplers = list(faulty_couplers or ())
+    couplers = [] if faulty_couplers is None else list(faulty_couplers)
     if is_backend:
         faulty_qubits, broken = faulty_components(edges)
         excluded |= faulty_qubits
