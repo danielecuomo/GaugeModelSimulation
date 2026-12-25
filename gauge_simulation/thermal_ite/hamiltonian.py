@@ -218,7 +218,7 @@ class GaugeModel:
 
     # ---------- Simulation API ----------
 
-    def get_approximate_thermal_quantities(self, beta_vals: np.ndarray, backend=AerSimulator(method='statevector')) -> dict:
+    def get_approximate_thermal_quantities(self, beta_vals: np.ndarray, backend=None) -> dict:
         """
         Runs the imaginary-time evolution (ITE) simulation using Qiskit's Estimator 
         for a range of inverse temperatures $\beta$.
@@ -227,7 +227,7 @@ class GaugeModel:
         ----------
         beta_vals : np.ndarray
             Array of inverse temperatures ($\beta$).
-        backend : AerSimulator | Qiskit backend to run the simulation on.
+        backend : Qiskit backend to run the simulation on; without one, a statevector AerSimulator.
             
         Returns
         -------
@@ -236,6 +236,9 @@ class GaugeModel:
             'fitted_thermal_avgs', 'free_energy_betas', 'entropy_betas'.
         """
         
+        if backend is None:
+            backend = AerSimulator(method='statevector')
+
         # 1. Transpile circuits for all beta values
         pm = generate_preset_pass_manager(backend=backend, optimization_level=3)
         transpile_result = []

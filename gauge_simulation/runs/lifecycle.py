@@ -220,7 +220,7 @@ def create_run(
         created_utc=_utc_now(),
         provider=provider,
         backend=backend,
-        shots=int(getattr(executor, "shots")),
+        shots=int(executor.shots),
         bases=unique_bases,
         optimization_level=getattr(executor, "optimization_level", None),
         seed=getattr(executor, "seed", None),
