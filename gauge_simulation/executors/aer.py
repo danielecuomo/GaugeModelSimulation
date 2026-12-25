@@ -19,6 +19,7 @@ from .base import (
     check_seed,
     raw_job_id,
     register_marginals,
+    transpiler_seed,
 )
 
 
@@ -109,6 +110,7 @@ class AerExecutor(BackendExecutor):
                 measured,
                 backend=backend,
                 optimization_level=self.optimization_level,
+                seed_transpiler=transpiler_seed(self.seed),
             )
             raw_job = backend.run(
                 compiled,

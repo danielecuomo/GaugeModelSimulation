@@ -74,7 +74,8 @@ def _check_target_capabilities(
     if "measure" not in names:
         problems.append(f"{name} does not support measurement.")
     else:
-        measurable = {qargs[0] for qargs in target["measure"] if qargs}
+        measure = target["measure"]  # the key None stands for every qubit
+        measurable = set(used) if None in measure else {qargs[0] for qargs in measure}
         missing = sorted(q for q in used if q not in measurable)
         if missing:
             problems.append(f"Qubits {missing} cannot be measured on {name}.")

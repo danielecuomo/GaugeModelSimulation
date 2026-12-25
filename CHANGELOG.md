@@ -62,3 +62,4 @@ Notable changes to `gauge_simulation`, newest first, in the format of
   Z and X on one IBM device. Before, each basis went to the device that was least busy then,
   so an energy could combine two devices.
 - Aer runs save their counts per classical register, as the other providers do.
+- A seeded run on an Aer simulator of a device repeats exactly; its compilation had no seed.

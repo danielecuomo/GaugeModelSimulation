@@ -25,6 +25,7 @@ from ..base import (
     is_dynamic_circuit,
     job_status_name,
     raw_job_id,
+    transpiler_seed,
     two_qubit_gate_count,
     two_qubit_gate_counts,
 )
@@ -219,7 +220,7 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "or a fake backend (e.g. 'fake_fez')."
             )
         kwargs = {"instance": self.instance} if self.instance else {}
-        return self.service.backend(selection, **kwargs)
+        return self.service.backend(selection.strip(), **kwargs)
 
     def _picks_device(self) -> bool:
         """``backend="auto"``: every selection asks for the device that is least busy then."""
@@ -383,7 +384,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             backend=backend,
             optimization_level=self.optimization_level,
             initial_layout=list(layout) if layout is not None else None,
-            seed_transpiler=self.seed_transpiler,
+            seed_transpiler=transpiler_seed(self.seed_transpiler),
         )
         swap_peak = {"count": 0}
 
@@ -470,7 +471,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             backend=backend,
             optimization_level=self.optimization_level,
             initial_layout=list(qubits),
-            seed_transpiler=self.seed_transpiler,
+            seed_transpiler=transpiler_seed(self.seed_transpiler),
         )
         circuits = tuple(
             pass_manager.run(circuit) for circuit in readout_calibration_circuits(len(qubits))
@@ -697,15 +698,11 @@ class IBMRuntimeExecutor(BackendExecutor):
         if "backend" in saved:
             self._check_run_backend(saved["backend"], local_backend=False)
             source = self._on_device(saved["backend"])
+        names = ("shots", "optimization_level", "sampler_options", *self.run_options())
+        checked = IBMRuntimeExecutor(**{name: saved[name] for name in names})
         restored = copy.copy(source)
-        restored.shots = int(saved["shots"])
-        restored.optimization_level = int(saved["optimization_level"])
-        options = saved["sampler_options"]
-        restored.sampler_options = _plain_mapping(options) if options else None
-        restored.initial_layout = _validated_layout(saved["initial_layout"])
-        restored.require_swap_free = saved["require_swap_free"]
-        restored.seed_transpiler = saved["seed_transpiler"]
-        restored.readout_calibration = bool(saved["readout_calibration"])
+        for name in names:
+            setattr(restored, name, getattr(checked, name))
         return restored
 
     def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:

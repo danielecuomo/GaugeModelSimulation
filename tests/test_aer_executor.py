@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from qiskit import QuantumCircuit
 from qiskit_aer import AerSimulator
+from qiskit_ibm_runtime.fake_provider import FakeLagosV2
 
 from gauge_simulation import ITEProtocol, PlantedExecutor, TFIMSpec
 from gauge_simulation.backends.aer import sampled_counts
@@ -90,6 +91,34 @@ def test_each_basis_runs_with_its_own_recorded_seed() -> None:
     assert len(set(seeds.values())) == len(BASES)
     again = AerExecutor(shots=64, seed=5).run(bundle, "z")
     assert again.counts == executor.run(bundle, "z").counts
+
+
+def test_a_simulator_of_a_device_repeats_a_seeded_run() -> None:
+    """Such a simulator has a coupling map, and the transpiler routes at random."""
+
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.8))
+    device = AerSimulator.from_backend(FakeLagosV2())
+    runs = [
+        AerExecutor(shots=64, seed=5, backend=device, optimization_level=level).run(bundle, "z")
+        for level in (0, 0, 0, 1, 1, 1)
+    ]
+    for same in (runs[:3], runs[3:]):
+        assert all(run.transpiled_circuit == same[0].transpiled_circuit for run in same)
+        assert all(run.counts == same[0].counts for run in same)
+    counts = [sampled_counts(bundle, "z", shots=64, seed=5, backend=device) for _ in range(4)]
+    assert all(other == counts[0] for other in counts)
+
+
+def test_a_seed_of_more_than_64_bits_works_on_a_simulator_of_a_device() -> None:
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.8))
+    device = AerSimulator.from_backend(FakeLagosV2())
+    seed = 2**127 + 12345
+    run = AerExecutor(shots=16, seed=seed, backend=device).run(bundle, "z")
+    assert run.seed == seed and sum(run.counts.values()) == 16
+    assert run.counts == sampled_counts(bundle, "z", shots=16, seed=seed, backend=device)
+    ibm = IBMRuntimeExecutor(backend=FakeLagosV2(), seed_transpiler=seed)
+    first, second = (ibm.compile(bundle, "z").transpiled_circuit for _ in range(2))
+    assert first == second
 
 
 class _SeedRecorder(AerSimulator):

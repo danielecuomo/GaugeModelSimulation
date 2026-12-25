@@ -709,14 +709,11 @@ class IonQExecutor(BackendExecutor):
 
         saved = {**self.run_settings(), **settings}
         self._check_run_backend(saved["backend"])
+        names = ("shots", "seed", "optimization_level", *self.run_options())
+        checked = IonQExecutor(self.backend_selection, **{name: saved[name] for name in names})
         restored = copy.copy(self)
-        restored.shots = int(saved["shots"])
-        restored.seed = saved["seed"]
-        restored.optimization_level = int(saved["optimization_level"])
-        restored.input_instances = int(saved["input_instances"])
-        restored.mixed_input = str(saved["mixed_input"])
-        restored.noise_model = self._validated_noise_model(saved["noise_model"])
-        restored.error_mitigation = self._validated_error_mitigation(saved["error_mitigation"])
+        for name in names:
+            setattr(restored, name, getattr(checked, name))
         return restored
 
     def _check_run_backend(self, run_backend: Any) -> None:

@@ -237,7 +237,7 @@ def _kept(warnings) -> list[str]:
 def test_every_option_of_an_executor_is_saved_and_restored(
     executor, backend, saved, other, unused
 ) -> None:
-    """A new executor option belongs in ``run_settings`` and in ``with_run_settings``."""
+    """A new executor option belongs in ``run_options``."""
 
     original, fresh = (executor(_JobLog(), backend, **values) for values in (saved, other))
     settings, different = original.run_settings(), fresh.run_settings()
@@ -246,6 +246,25 @@ def test_every_option_of_an_executor_is_saved_and_restored(
     assert options <= set(settings)
     assert {name for name in options if settings[name] == different[name]} == unused
     assert fresh.with_run_settings(settings).run_settings() == settings
+
+
+@pytest.mark.parametrize(
+    "executor, broken, reason",
+    [
+        (_ionq, {"seed": -1}, "seed must be"),
+        (_ionq, {"shots": -5}, "shots must be"),
+        (_ionq, {"mixed_input": "other"}, "mixed_input must be"),
+        (_ibm, {"seed_transpiler": 1.5}, "seed_transpiler must be"),
+        (_ibm, {"shots": -5}, "shots must be"),
+        (_ibm, {"optimization_level": 1.9}, "optimization_level must be"),
+        (_ibm, {"readout_calibration": "false"}, "readout_calibration must be"),
+        (_ibm, {"sampler_options": {"simulator": {"seed_simulator": "x"}}}, "seed_simulator must"),
+    ],
+)
+def test_saved_settings_are_checked_like_new_ones(executor, broken, reason) -> None:
+    fresh = executor(_JobLog())
+    with pytest.raises(ValueError, match=reason):
+        fresh.with_run_settings(broken)
 
 
 # ------------------------------------------------- automatic retries and resubmit

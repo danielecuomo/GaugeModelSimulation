@@ -519,6 +519,12 @@ def check_seed(seed: Any, name: str = "seed") -> int | None:
     return int(seed)
 
 
+def transpiler_seed(seed: int | None) -> int | None:
+    """``seed`` for Qiskit's transpiler, which takes at most 64 bits."""
+
+    return None if seed is None else int(seed) % 2**64
+
+
 def basis_seed(seed: int | None, basis: str) -> int | None:
     """Simulator seed of one measurement basis, derived from an executor seed.
 

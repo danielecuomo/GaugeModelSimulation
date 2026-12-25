@@ -6,13 +6,14 @@ from collections.abc import Sequence
 from dataclasses import replace
 import json
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from qiskit import transpile
 from qiskit.circuit.library import CZGate
 from qiskit.circuit import Measure
-from qiskit.transpiler import InstructionProperties, PassManager, Target
+from qiskit.transpiler import CouplingMap, InstructionProperties, PassManager, Target
 from qiskit.transpiler.passes import ALAPScheduleAnalysis, ASAPScheduleAnalysis, PadDelay
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import (
@@ -641,6 +642,23 @@ def test_layout_built_for_fez_is_rejected_on_torino() -> None:
     assert check_layout_on_backend(generic, _backend("fake_fez")) == [
         "The bundle has no physical_layout; nothing to check."
     ]
+
+
+def test_an_instruction_listed_for_the_whole_device_works_on_every_qubit() -> None:
+    """A Target may name ``measure`` once, without qubits; then every qubit can be measured."""
+
+    star = [(0, 1), (0, 2), (0, 3)]
+    target = Target(num_qubits=4)
+    target.add_instruction(CZGate(), {pair: None for pair in star})
+    simulator = SimpleNamespace(
+        name="simulator", num_qubits=4, target=target, coupling_map=CouplingMap(star)
+    )
+    embedding = embed_honeycomb(star, 1)
+    assert check_layout_on_backend(embedding, simulator) == [
+        "simulator does not support measurement."
+    ]
+    target.add_instruction(Measure())
+    assert check_layout_on_backend(embedding, simulator) == []
 
 
 def _class_agreement(bundle, counts, expected) -> float:
