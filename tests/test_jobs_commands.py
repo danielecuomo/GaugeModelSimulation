@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -21,7 +22,8 @@ from gauge_simulation.backends import DeviceLikeEmulator
 from gauge_simulation.circuits import build_tfim_circuit
 from gauge_simulation.cli import main
 from gauge_simulation.executors import AerExecutor, IBMRuntimeExecutor, IonQExecutor
-from gauge_simulation.executors.ibm import parse_emulator_name
+from gauge_simulation.executors.base import ExecutionJob
+from gauge_simulation.executors.ibm import parse_emulator_name, plan_qpu_seconds
 from gauge_simulation.planted import PlantedExecutor
 from gauge_simulation.runs import create_run, executor_for_run, load_run
 
@@ -112,7 +114,7 @@ def test_submit_sends_the_reviewed_run_once_and_only_with_the_flag(
     report = _submit(run, capsys)
     assert provider.sent == [] and not load_run(run.path).manifest.jobs
     assert report["to_submit"]["bases"] == ["z", "x"] and not report["submitted"]
-    assert report["to_submit"]["shots"] == 60 and "--submit" in report["next_step"]
+    assert report["to_submit"]["shots"] == {"z": 60, "x": 60} and "--submit" in report["next_step"]
 
     report = _submit(run, capsys, "--submit")
     assert report["submitted"] and set(report["jobs"]) == {"z", "x"}
@@ -213,12 +215,14 @@ def _local_backend(name: str) -> GenericBackendV2:
         lambda: AerExecutor(shots=60, seed=1),
         lambda: PlantedExecutor(shots=60, seed=1),
         lambda: IBMRuntimeExecutor(backend=_local_backend("ibm_alpha"), shots=60),
+        lambda: IBMRuntimeExecutor(backend=_local_backend("fake_mine"), shots=60),
+        lambda: IBMRuntimeExecutor(backend=_local_backend("emulator_fake_fez_no_idle"), shots=60),
         lambda: IBMRuntimeExecutor(
             backend=DeviceLikeEmulator(FakeFez(), idle_noise=False), shots=60
         ),
         lambda: IonQExecutor(AerSimulator(), shots=60),
     ],
-    ids=["aer", "planted", "object with the name of a device", "own noise options", "ionq"],
+    ids=["aer", "planted", "name of a device", "own name", "own emulator", "own noise", "ionq"],
 )
 def test_a_run_that_cannot_be_submitted_is_refused_in_the_preview(
     executor, tmp_path, capsys, provider
@@ -266,6 +270,76 @@ def test_the_text_report_of_a_submission_names_its_jobs(
     assert len(provider.sent) == 2
 
 
+def test_the_preview_shows_the_shots_and_the_time_of_the_jobs_it_would_send(
+    tmp_path, capsys, monkeypatch, provider
+) -> None:
+    device = type("IBMFez", (FakeFez,), {"__module__": _IBMDevice.__module__})()
+    device.name = "ibm_fez"
+    service = SimpleNamespace(backend=lambda name, **_: device)
+    monkeypatch.setattr(IBMRuntimeExecutor, "service", service)
+    command = ["heavy-hex", "--backend", "ibm_fez", "--spins", "6", "--bases", "z,x", "--save"]
+    assert main([*command, "--shots", "200", "--seed", "7", "--output-root", str(tmp_path)]) == 0
+    dry_run = json.loads(capsys.readouterr().out)
+    run = load_run(dry_run["run_dir"])
+    plan = _submit(run, capsys)["to_submit"]
+    assert plan["shots"] == {"z": 200, "x": 200}
+    assert plan["qpu_time_estimate_seconds"] == dry_run["qpu_time_estimate_seconds"]
+    _submit(run, capsys, "--submit")
+
+    # A repetition in Python with 100 times the shots fails: a retry keeps its settings.
+    settings = {"backend": "ibm_fez", "submit": True, "seed_transpiler": 7}
+    more_shots = IBMRuntimeExecutor(shots=20_000, optimization_level=1, **settings)
+    provider.outcomes = ["ERROR"]
+    load_run(run.path).submit(more_shots, rerun=["z"])
+    plan = _submit(run, capsys)["to_submit"]
+    seconds = plan_qpu_seconds(more_shots.compile(run.rebuild_bundle(), "z").metadata)
+    assert plan["bases"] == ["z"] and plan["shots"] == {"z": 20_000}
+    assert plan["qpu_time_estimate_seconds"] == pytest.approx(seconds, rel=0.02) and seconds > 1
+    assert main(["jobs", "submit", str(run.path), "--rerun", "x", "--format", "text"]) == 0
+    assert "2 job(s), 20000 shots for z and 200 shots for x, about 5." in capsys.readouterr().out
+    _submit(run, capsys, "--submit")
+    assert provider.sent[-1]["shots"] == 20_000
+
+    # Another optimization level gives other circuits, which the dry run did not measure.
+    provider.outcomes = ["ERROR"]
+    other = IBMRuntimeExecutor(shots=200, optimization_level=2, **settings)
+    load_run(run.path).submit(other, rerun=["z"])
+    plan = _submit(run, capsys)["to_submit"]
+    assert plan["shots"] == {"z": 200} and plan["jobs"] == 1
+    assert plan["qpu_time_estimate_seconds"] is None and plan["swap_count"] is None
+
+
+@pytest.mark.parametrize("name", ["ibm", "ionq"])
+def test_the_preview_of_a_retry_keeps_the_numbers_of_the_dry_run(
+    name, tmp_path, capsys, provider
+) -> None:
+    run = _saved_run(tmp_path, name)
+    before = _submit(run, capsys)["to_submit"]
+    provider.outcomes = ["ERROR"] * 20
+    _submit(run, capsys, "--submit")
+    assert _submit(run, capsys)["to_submit"] == before
+
+
+def test_a_failed_simulation_ends_with_exit_code_1(tmp_path, capsys, monkeypatch) -> None:
+    command = ["heavy-hex", "--spins", "6", "--bases", "z", "--output-root", str(tmp_path)]
+    assert main([*command, "--save", "--run-name", "local"]) == 0
+    capsys.readouterr()
+
+    def out_of_memory(_job):
+        raise RuntimeError("Insufficient memory")
+
+    job = ExecutionJob(
+        provider="ibm",
+        backend="fake_fez",
+        loader=out_of_memory,
+        job_ids=("local-1",),
+        metadata={"basis": "z", "shots": 4000},
+    )
+    monkeypatch.setattr(IBMRuntimeExecutor, "submit_plan", lambda *_: job)
+    assert main(["jobs", "submit", str(tmp_path / "local"), "--submit"]) == 1
+    assert "Insufficient memory" in json.loads(capsys.readouterr().out)["jobs"]["z"]["error"]
+
+
 def test_the_executor_of_a_saved_run_is_locked_unless_asked(tmp_path) -> None:
     run = _saved_run(tmp_path, "ionq")
     assert not executor_for_run(run.manifest).hardware_submission_enabled
@@ -297,14 +371,22 @@ def test_list_shows_every_run_of_a_folder(tmp_path, capsys, provider) -> None:
     (tmp_path / "broken").mkdir()
     (tmp_path / "broken" / "manifest.json").write_text("{")
     (tmp_path / "no-run").mkdir()
+    for name, text in (("cut", '{"counts": {'), ("empty", "[]")):
+        shutil.copytree(second.path, tmp_path / name)
+        (tmp_path / name / "counts").mkdir(exist_ok=True)
+        (tmp_path / name / "counts" / "z.json").write_text(text)
 
     assert main(["jobs", "list", str(tmp_path)]) == 0
     rows = json.loads(capsys.readouterr().out)["runs"]
-    assert [row["run_id"] for row in rows] == ["ionq", "ibm", "broken"]
+    assert [row["run_id"] for row in rows[:2]] == ["ionq", "ibm"]
+    unreadable = {row["run_id"]: row["error"] for row in rows[2:]}
+    assert set(unreadable) == {"broken", "cut", "empty"}
+    assert unreadable["broken"].startswith("manifest.json: JSONDecodeError")
+    assert unreadable["cut"].startswith("counts/z.json: JSONDecodeError")
+    assert unreadable["empty"].startswith("counts/z.json: AttributeError")
     assert rows[0]["jobs"] == {"z": "NOT_SUBMITTED", "x": "NOT_SUBMITTED"}
     assert rows[1]["jobs"] == {"z": "QUEUED", "x": "QUEUED"} and rows[1]["counts"] == []
     assert (rows[1]["backend"], rows[1]["beta"], rows[1]["shots"]) == ("ibm_alpha", 0.75, 60)
-    assert "JSONDecodeError" in rows[2]["error"]
 
     assert main(["jobs", "list", str(tmp_path), "--format", "text"]) == 0
     text = capsys.readouterr().out

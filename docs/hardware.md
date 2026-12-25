@@ -517,7 +517,9 @@ and `--submit` sends it. `--resubmit z` and `--rerun z` name bases as above.
 It works for runs of IBM and IonQ, and for those on fake backends and emulators, where it
 simulates only the bases without counts and those named in `--rerun`. A run on another
 simulator object, or on an emulator with its own name or noise options, continues in
-Python with `run.submit(executor)`.
+Python with `run.submit(executor)`. The folder knows an emulator only by its name: if you
+gave yours the name of the default one (`emulator_fake_fez`), or if an earlier version
+saved the run, the command simulates it with the default noise.
 `gauge-ite jobs list <folder>` shows which runs still have bases without a job.
 
 **Settings of a retry.** The run directory decides what a job runs: backend, shots,

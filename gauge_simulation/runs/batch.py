@@ -131,7 +131,7 @@ def run_preflight(compile_stats: Mapping[str, Mapping[str, Any]]) -> dict[str, A
 
     ``jobs``: provider jobs (one per basis; IonQ plans may group instances
     into several). ``swap_count``: SWAPs inserted over all bases (``None``
-    when no basis was transpiled). ``problems``: ``{basis: [...]}`` for the
+    unless every basis was transpiled). ``problems``: ``{basis: [...]}`` for the
     bases that have any. ``qpu_time_estimate_seconds``: the rough IBM
     estimate summed over bases, same-job readout calibration included
     (:func:`executors.ibm.plan_qpu_seconds`); ``None`` when a basis has none
@@ -141,21 +141,22 @@ def run_preflight(compile_stats: Mapping[str, Mapping[str, Any]]) -> dict[str, A
     from ..executors.ibm import plan_qpu_seconds
 
     jobs = 0
-    swaps: list[int] = []
+    swaps: list[int | None] = []
     problems: dict[str, list[str]] = {}
     seconds: float | None = 0.0
     for basis, stats in compile_stats.items():
         jobs += int(stats.get("num_jobs", 1))
-        if stats.get("swap_count") is not None:
-            swaps.append(int(stats["swap_count"]))
+        swaps.append(None if stats.get("swap_count") is None else int(stats["swap_count"]))
         if stats.get("problems"):
             problems[str(basis)] = [str(problem) for problem in stats["problems"]]
         metadata = stats.get("metadata")
-        estimate = plan_qpu_seconds(metadata) if isinstance(metadata, Mapping) else None
+        estimate = None
+        if isinstance(metadata, Mapping):
+            estimate = plan_qpu_seconds(metadata, stats.get("shots"))
         seconds = None if seconds is None or estimate is None else seconds + estimate
     return {
         "jobs": jobs,
-        "swap_count": sum(swaps) if swaps else None,
+        "swap_count": sum(swaps) if swaps and None not in swaps else None,
         "problems": problems,
         "qpu_time_estimate_seconds": (
             None if seconds is None or not compile_stats else round(seconds, 3)

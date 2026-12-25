@@ -524,7 +524,7 @@ def _print_jobs_output(report: dict[str, object], args) -> None:
 def _command_submit(args) -> int:
     """Submit the bases of a saved run that still need a job, or list them."""
 
-    from .runs import Run, bases_to_submit, executor_for_run, run_preflight
+    from .runs import Run, bases_to_submit, executor_for_run, run_preflight, stats_to_submit
 
     run = Run.load(args.run_dir)
     manifest = run.manifest
@@ -536,16 +536,17 @@ def _command_submit(args) -> int:
     finished = manifest.local_backend and not options["rerun"]
     checked = None if args.submit else executor  # submit_run checks the settings itself
     needed = {} if finished else bases_to_submit(run, **options, executor=checked)
-    stats = {basis: dict(manifest.compile_stats.get(basis, {})) for basis in needed}
-    for basis, groups in needed.items():
-        if groups is not None:  # only some jobs of the basis are repeated
-            stats[basis]["num_jobs"] = len(groups)
+    stats = stats_to_submit(run, needed, rerun=options["rerun"])
     report: dict[str, object] = {
         "run_id": run.run_id,
         "provider": manifest.provider,
         "backend": manifest.backend,
         "local_backend": manifest.local_backend,
-        "to_submit": {"bases": list(needed), "shots": manifest.shots, **run_preflight(stats)},
+        "to_submit": {
+            "bases": list(needed),
+            "shots": {basis: row["shots"] for basis, row in stats.items()},
+            **run_preflight(stats),
+        },
         "submitted": False,
     }
     if needed and args.submit:
@@ -554,7 +555,9 @@ def _command_submit(args) -> int:
         report["next_step"] = "Nothing was sent. Add --submit to send these jobs."
     report["jobs"] = _job_rows(run)
     _print_jobs_output(report, args)
-    return 0
+    # Remote jobs have no counts yet; a simulation without them has failed.
+    failed = args.submit and manifest.local_backend and not all(map(run.has_counts, needed))
+    return 1 if failed else 0
 
 
 def _command_list(args) -> int:
@@ -566,10 +569,16 @@ def _command_list(args) -> int:
         raise FileNotFoundError(f"{args.root} is not a folder.")
     rows = []
     for path in args.root.glob(f"*/{MANIFEST_NAME}"):
+        file, counts = path, []
         try:
             run = Run.load(path)
-        except (OSError, TypeError, ValueError) as exc:
-            rows.append({"run_id": path.parent.name, "error": f"{type(exc).__name__}: {exc}"})
+            for basis in run.manifest.bases:
+                file = run.counts_path(basis)
+                if run.has_counts(basis):
+                    counts.append(basis)
+        except (AttributeError, OSError, TypeError, ValueError) as exc:
+            reason = f"{file.relative_to(path.parent)}: {type(exc).__name__}: {exc}"
+            rows.append({"run_id": path.parent.name, "error": reason})
             continue
         manifest = run.manifest
         records = {record.basis: record.status for record in manifest.jobs}
@@ -581,7 +590,7 @@ def _command_list(args) -> int:
                 "beta": manifest.protocol.get("beta"),
                 "shots": manifest.shots,
                 "jobs": {basis: records.get(basis, "NOT_SUBMITTED") for basis in manifest.bases},
-                "counts": [basis for basis in manifest.bases if run.has_counts(basis)],
+                "counts": counts,
             }
         )
     rows.sort(key=lambda row: str(row.get("created_utc", "")), reverse=True)

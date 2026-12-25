@@ -58,3 +58,8 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 ### Changed
 
 - `CITATION.cff` is valid CFF 1.2.0 and lists Adisa & Cuomo (2026) as a reference.
+- With `rerun`, a run on a local backend simulates only the bases it names and those without
+  counts. It simulated all bases again.
+- A `DeviceLikeEmulator` with other noise options than the default is called
+  `emulator_<device>_custom`. To continue a run that an earlier version saved with such an
+  emulator, give it the old name: `name="emulator_<device>"`.

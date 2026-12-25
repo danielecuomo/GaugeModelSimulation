@@ -33,6 +33,7 @@ from .lifecycle import (
     load_run,
     record_jobs,
     refresh_status,
+    stats_to_submit,
     submit_run,
     write_counts,
 )
@@ -88,6 +89,7 @@ __all__ = [
     "run_experiment_file",
     "run_preflight",
     "spec_from_model",
+    "stats_to_submit",
     "submit_run",
     "write_counts",
 ]

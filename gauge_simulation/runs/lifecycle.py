@@ -812,6 +812,32 @@ def bases_to_submit(
     return chosen
 
 
+def stats_to_submit(
+    run: Run, needed: Mapping[str, list[int] | None], *, rerun: Sequence[str] = ()
+) -> dict[str, dict[str, Any]]:
+    """The ``compile_stats`` of what :func:`bases_to_submit` returned as ``needed``.
+
+    ``shots`` and ``num_jobs`` are those of the jobs that would be sent. A retry keeps the
+    settings of the job it replaces, which had circuits of its own if anything but the shots
+    differs from the dry run: their other numbers are left out, because they are not known.
+    """
+
+    created = _created_settings(run.manifest)
+    whole = {check_basis(basis) for basis in rerun}
+    result = {}
+    for basis, groups in needed.items():
+        repeated = basis in whole or run.manifest.local_backend
+        settings = created if repeated else _saved_settings(run, basis)
+        changed = {
+            name for name, value in created.items() if _clean(settings.get(name)) != _clean(value)
+        }
+        stats = {} if changed - {"shots"} else dict(run.manifest.compile_stats.get(basis, {}))
+        if groups is not None:  # only some jobs of the basis are repeated
+            stats["num_jobs"] = len(groups)
+        result[basis] = {**stats, "shots": settings["shots"]}
+    return result
+
+
 def write_counts(run: Run, execution: CircuitExecution) -> Path:
     """Store an execution's canonical counts in ``counts/<basis>.json``."""
 
@@ -838,10 +864,9 @@ def _backend_can_be_rebuilt(manifest: RunManifest) -> bool:
     A local one can be any object, even with the name of a device.
     """
 
-    name = manifest.backend.lower()
-    return not manifest.local_backend or (
-        name.startswith(("fake_", "emulator_")) and not name.endswith("_custom")
-    )
+    from ..executors.ibm.backends import local_backend_selection
+
+    return not manifest.local_backend or local_backend_selection(manifest.backend) is not None
 
 
 def executor_for_run(

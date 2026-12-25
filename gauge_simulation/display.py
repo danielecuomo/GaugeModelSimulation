@@ -466,11 +466,15 @@ def _format_run_list(report: Mapping[str, Any]) -> str:
 def _submit_lines(report: Mapping[str, Any]) -> list[str]:
     plan = report["to_submit"]
     if not plan["bases"]:
-        return ["Nothing to submit: every basis has a live or finished job."]
-    seconds = plan["qpu_time_estimate_seconds"]
+        return ["Nothing to submit: every basis has a job already."]
+    shots, seconds = plan["shots"], plan["qpu_time_estimate_seconds"]
+    if len(set(shots.values())) == 1:
+        amount = f"{shots[plan['bases'][0]]} shots per basis"
+    else:
+        amount = " and ".join(f"{number} shots for {basis}" for basis, number in shots.items())
     lines = [
         f"{'Submitted' if report['submitted'] else 'To submit'}: {', '.join(plan['bases'])} "
-        f"({plan['jobs']} job(s), {plan['shots']} shots per basis"
+        f"({plan['jobs']} job(s), {amount}"
         + (f", about {seconds:.1f} s of QPU time)" if seconds is not None else ")")
     ]
     for basis, problems in plan["problems"].items():
