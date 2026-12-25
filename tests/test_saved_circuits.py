@@ -80,6 +80,23 @@ def test_draw_saves_the_circuits_of_every_architecture(tmp_path, capsys) -> None
         assert len(list(folder.glob("*.txt"))) == 3 and not list(folder.glob("*.png"))
 
 
+def test_draw_compares_architectures_that_differ(tmp_path) -> None:
+    """One step gives the same compiled circuit for all of them."""
+
+    options = ["--rows", "1", "--cols", "2", "--no-png", "--output", str(tmp_path)]
+    assert main(["draw", *options]) == 0
+    table = pd.read_csv(tmp_path / "architecture_resources.csv")
+    assert set(table["steps"]) == {2}
+    assert table["transpiled_depth"].is_unique
+
+
+def test_draw_has_no_limit_of_63_qubits(tmp_path) -> None:
+    options = ["--rows", "1", "--cols", "12", "--no-png", "--output", str(tmp_path)]
+    assert main(["draw", *options]) == 0
+    compiled = _load(tmp_path / "fresh_trajectory" / "transpiled_for_aer.qpy")
+    assert compiled.num_qubits == 2 * 12 + 2 * (11 + 12)
+
+
 @pytest.mark.parametrize("signs, message", [("1,0", "only +1 and -1"), ("1,x", "invalid literal")])
 def test_wrong_signs_are_refused(signs, message, tmp_path, capsys) -> None:
     options = [f"--compiled-bond-signs={signs}", "--output", str(tmp_path / "circuits")]
