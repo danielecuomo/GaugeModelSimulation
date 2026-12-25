@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from gauge_simulation import TFIMSpec, clean_spectrum
+from gauge_simulation.quenched_classes import operational_class_energy_sweep
 from gauge_simulation.thermodynamics import (
     branch_spectrum,
     class_prior_from_random_bonds,
@@ -122,7 +123,11 @@ def test_the_number_of_sign_patterns_is_exact_for_long_chains() -> None:
 
 def test_dense_spectra_have_a_limit_on_the_spins() -> None:
     spec = TFIMSpec.rectangular(1, 13)
-    for table, beta in ((within_class_invariance_report, 1.0), (exact_class_thermodynamics, [1.0])):
+    for table, beta in (
+        (within_class_invariance_report, 1.0),
+        (exact_class_thermodynamics, [1.0]),
+        (operational_class_energy_sweep, [1.0]),
+    ):
         with pytest.raises(ValueError, match="limited to 12 system qubits; received 13"):
             table(spec, beta)
 

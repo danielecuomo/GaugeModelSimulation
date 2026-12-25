@@ -18,7 +18,7 @@ from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec, local_pauli_unitary, pauli_term_matrix
 from ..protocols import ITEProtocol
 from ..circuits.primitive import ite_angle
-from ..thermodynamics import class_representatives
+from ..thermodynamics import _check_dense_size, class_representatives
 
 
 def elementary_kraus(
@@ -75,6 +75,7 @@ def operational_class_energy_sweep(
     *,
     angle_mapping: str = "exact_kraus",
     shots_per_basis: int | None = None,
+    max_system_qubits: int = 12,
 ) -> pd.DataFrame:
     """Evaluate one noiseless one-step operational branch per gauge class.
 
@@ -89,6 +90,9 @@ def operational_class_energy_sweep(
     the expected number of class records in independent Z- and X-basis runs.
     The beta-zero value is used as the known thermodynamic-integration anchor
     and is assigned zero sampling error.
+
+    The maps are dense matrices, for at most ``max_system_qubits`` spins: 12 spins
+    already need about 8 GB.
     """
 
     beta_values = np.asarray(beta_values, dtype=float)
@@ -100,6 +104,7 @@ def operational_class_energy_sweep(
         raise ValueError("beta_values must not contain duplicates.")
     if shots_per_basis is not None and shots_per_basis <= 0:
         raise ValueError("shots_per_basis must be positive when supplied.")
+    _check_dense_size(spec, max_system_qubits)
 
     representatives = class_representatives(spec)
     dimension = 2**spec.num_system_qubits
