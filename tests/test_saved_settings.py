@@ -760,6 +760,45 @@ def test_a_failed_download_saved_by_an_earlier_version_is_not_paid_again(tmp_pat
     assert [record.status for record in load_run(path).manifest.jobs] == ["DONE", "DONE"]
 
 
+@pytest.mark.parametrize("job_statuses", [None, ["UNKNOWN"] * 3])
+@pytest.mark.parametrize("status", ["SUBMITTED", "RUNNING", RETRIEVE_FAILED])
+def test_several_jobs_saved_by_an_earlier_version_are_not_paid_again(
+    tmp_path, status, job_statuses
+) -> None:
+    """Earlier versions saved the least advanced status of a basis, or UNKNOWN for each job."""
+
+    log = _JobLog("DONE", "RUNNING", "QUEUED")
+    run, executor = _ionq_run_of_three_jobs(tmp_path, log)
+    submit_run(run, executor, IONQ_BUNDLE)
+    old = load_run(run.path)
+    record = old.manifest.job("z")
+    metadata = {**record.metadata, "job_statuses": job_statuses}
+    old.manifest = replace(
+        old.manifest, jobs=(replace(record, status=status, metadata=metadata),)
+    )
+    old.save()
+
+    offline = SimpleNamespace(retrieve_job=mock.Mock(side_effect=ConnectionError("offline")))
+    refresh_status(load_run(run.path), executor=offline)
+    record = load_run(run.path).manifest.job("z")
+    assert (record.status, record.metadata["job_statuses"]) == (status, [status] * 3)
+    for options in ({}, {"resubmit": ["z"]}):
+        assert submit_run(load_run(run.path), executor, IONQ_BUNDLE, **options) == {}
+    assert len(log.sent) == 3
+    assert set(fetch_results(load_run(run.path), executor=log)) == {"z"}
+    assert load_run(run.path).manifest.job("z").status == "DONE"
+
+
+def test_a_failure_saved_for_several_jobs_does_not_say_which_one_failed(tmp_path) -> None:
+    log = _JobLog("DONE", "ERROR", "DONE")
+    run, executor = _ionq_run_of_three_jobs(tmp_path, log)
+    submit_run(run, executor, IONQ_BUNDLE)
+    record = load_run(run.path).manifest.job("z")
+    metadata = {name: value for name, value in record.metadata.items() if name != "job_statuses"}
+    old = replace(record, status="ERROR", metadata=metadata)
+    assert old.slots() == [(job_id, "UNKNOWN") for job_id in ("job-1", "job-2", "job-3")]
+
+
 @both_providers
 def test_a_rerun_without_an_answer_keeps_the_finished_result(
     tmp_path, executor, bundle, saved, other

@@ -497,10 +497,11 @@ Calling `submit_run` again preserves live and completed jobs. A single-job basis
 in `ERROR`, `CANCELLED`, or `FAILED` is submitted again. A multi-job IonQ basis
 resumes only confirmed missing (`NOT_SUBMITTED`) or failed groups while keeping
 completed and running jobs and the original `job_groups` and
-`instance_basis_bits`. Any group with uncertain status (`SUBMITTING`, `UNKNOWN`,
-or missing `job_statuses`) blocks automatic retry until you run `refresh_status` /
-check the provider and pass `resubmit=[basis]`, which resubmits only the missing,
-failed, or uncertain jobs, never one last seen queued, running or done. Once those are
+`instance_basis_bits`. Any group with uncertain status (`SUBMITTING` or `UNKNOWN`)
+blocks automatic retry until you run `refresh_status` / check the provider and pass
+`resubmit=[basis]`, which resubmits only the missing, failed, or uncertain jobs, never
+one last seen queued, running or done. (In a folder of an earlier version, a job without
+a status of its own has that of its basis, unless this is a failure.) Once the jobs are
 live or done, repeating the same request submits nothing; `rerun=[basis]` submits the
 whole basis again on purpose. The earlier jobs and their results stay in use until the
 provider accepts a job of the rerun; an attempt that got no answer is saved in

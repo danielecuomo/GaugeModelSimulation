@@ -13,7 +13,7 @@ from qiskit import QuantumCircuit, qpy
 
 from ..circuits import CircuitBundle, add_final_measurements, build_tfim_circuit
 from ..execution import CircuitExecution
-from ..executors.base import ExecutionJob, check_basis
+from ..executors.base import _PROGRESS_ORDER, ExecutionJob, check_basis
 from ..models import TFIMSpec
 from ..protocols import ITEProtocol
 from ..workflows import lattice_description, lattice_label
@@ -27,6 +27,8 @@ DONE = "DONE"
 #: Only in manifests of earlier versions, which replaced the status of a job by it when a
 #: download failed. Now the job keeps its last known status and the error is saved next to it.
 RETRIEVE_FAILED = "RETRIEVE_FAILED"
+#: Statuses of a job that the provider accepted and that has not failed, as far as known.
+ACCEPTED = (*_PROGRESS_ORDER, RETRIEVE_FAILED)
 #: Status of a basis whose submission stopped part-way: some of its provider jobs
 #: (IonQ groups) were accepted and recorded, the rest were never submitted or had
 #: uncertain outcomes.
@@ -86,11 +88,16 @@ class JobRecord:
         ids = [self.job_ids[i] if i < len(self.job_ids) else "" for i in range(size)]
         saved = self.metadata.get("job_statuses")
         if size == 1:
-            statuses = [self.status]
-        elif isinstance(saved, list) and len(saved) == size:
-            statuses = [str(value).upper() for value in saved]
-        else:
-            statuses = [DONE if self.status == DONE and all(ids) else "UNKNOWN"] * size
+            return [(ids[0], self.status)]
+        listed = isinstance(saved, list) and len(saved) == size
+        statuses = [str(value).upper() for value in saved] if listed else ["UNKNOWN"] * size
+        if self.status in ACCEPTED:
+            # Earlier versions saved "UNKNOWN", or nothing, for a job they did not reach. The
+            # status of the basis is that of its least advanced job.
+            statuses = [
+                self.status if job_id and status == "UNKNOWN" else status
+                for job_id, status in zip(ids, statuses)
+            ]
         return list(zip(ids, statuses))
 
     @property

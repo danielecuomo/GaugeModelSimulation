@@ -18,7 +18,6 @@ from ..circuits import CircuitBundle, add_final_measurements
 from ..execution import CircuitExecution
 from ..executors.base import (
     _FINAL_FAILURE_STATES,
-    _PROGRESS_ORDER,
     ExecutionJob,
     check_basis,
     combine_job_statuses,
@@ -27,10 +26,10 @@ from ..executors.base import (
 from ..workflows import bundle_description, circuit_resources, environment_report, lattice_label
 from ._json import _clean, _safe_name, _utc_now, _write_json, lock_run_dir
 from .manifest import (
+    ACCEPTED,
     DONE,
     INCOMPLETE,
     MANIFEST_NAME,
-    RETRIEVE_FAILED,
     SUBMITTING,
     JobRecord,
     Run,
@@ -378,7 +377,7 @@ def _submission_plan(
     if len(slots) == 1:
         if basis in resubmit:
             ((job_id, status),) = slots
-            return not (job_id and status in (*_PROGRESS_ORDER, RETRIEVE_FAILED)), [0]
+            return not (job_id and status in ACCEPTED), [0]
         if record.status in (SUBMITTING, INCOMPLETE):
             raise ValueError(
                 f"Basis {basis!r} of run {run.run_id!r} has an uncertain submission status "
@@ -391,7 +390,7 @@ def _submission_plan(
     uncertain: list[int] = []
     kept_ids: list[str] = []
     for index, (job_id, state) in enumerate(slots):
-        if job_id and state in _PROGRESS_ORDER:
+        if job_id and state in ACCEPTED:
             kept_ids.append(job_id)
         elif (not job_id and state == "NOT_SUBMITTED") or (
             job_id and state in _FINAL_FAILURE_STATES
