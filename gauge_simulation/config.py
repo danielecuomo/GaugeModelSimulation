@@ -234,7 +234,8 @@ class ExperimentConfig:
     """Complete scientific and execution configuration for one experiment.
 
     ``execution`` is ``None`` for an experiment that was given an executor: its settings are
-    those of the executor, and every ``CircuitExecution`` of the result records them.
+    those of the executor, and each ``CircuitExecution`` of the result records the shots, the
+    seed and the device.
     """
 
     spec: TFIMSpec
@@ -421,6 +422,11 @@ def _protocol_fields(protocol: Any, beta: float) -> dict[str, Any]:
     if not isinstance(protocol, Mapping) or set(protocol) - _PROTOCOL_FIELDS:
         raise ValueError(f"protocol may only set {sorted(_PROTOCOL_FIELDS)}.")
     fields = dict(protocol)
+    if "steps" in fields:
+        fields["steps"] = _positive_int(fields["steps"], "protocol.steps")
+    for key in ("angle_mapping", "architecture", "input_mode"):
+        if key in fields and not isinstance(fields[key], str):
+            raise ValueError(f"protocol.{key} must be a string, got {fields[key]!r}.")
     if fields.get("basis_bits") is not None:
         fields["basis_bits"] = _bit_list(fields["basis_bits"], "protocol.basis_bits")
     ITEProtocol(beta, **fields)  # raises for values that no circuit can have
@@ -491,7 +497,7 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
         "description": data.get("description"),
         "provider": provider,
         "backend": backend,
-        "shots": _positive_int(data.get("shots"), "shots"),
+        "shots": check_shots(data.get("shots")),
         "seed": check_seed(data.get("seed", 2026)),
         "betas": betas,
         "bases": bases,

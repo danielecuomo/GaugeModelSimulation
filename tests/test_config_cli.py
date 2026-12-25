@@ -16,12 +16,14 @@ import numpy as np
 import pandas as pd
 import pytest
 from qiskit_aer import AerSimulator
+from qiskit_ibm_runtime.fake_provider import FakeFez
 
 from gauge_simulation import ITEProtocol, TFIMSpec
 from gauge_simulation.circuits import CircuitBundle, build_tfim_circuit
 from gauge_simulation.circuit_io import save_circuit
 from gauge_simulation.cli import _provider_option, main
 from gauge_simulation.config import ExecutionConfig, thaw
+from gauge_simulation.execution import decode_counts
 from gauge_simulation.executors import (
     AerExecutor,
     IBMRuntimeExecutor,
@@ -29,6 +31,7 @@ from gauge_simulation.executors import (
     create_executor,
 )
 from gauge_simulation.executors.quantinuum import QuantinuumExecutor
+from gauge_simulation.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
 from gauge_simulation.planted import PlantedExecutor
 from gauge_simulation.runs import create_run, fetch_results, submit_run
 from gauge_simulation.workflows import (
@@ -331,6 +334,28 @@ def test_cli_classify_reads_the_counts_of_a_run(tmp_path, capsys) -> None:
     assert "must contain a JSON object of counts" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("patch", ["2x3", "heavy-hex"])
+@pytest.mark.parametrize("options", [[], ["--rows", "2", "--cols", "2", "--beta", "0.3"]])
+def test_cli_classify_uses_the_model_of_the_run(tmp_path, capsys, patch, options) -> None:
+    if patch == "2x3":
+        bundle = build_tfim_circuit(TFIMSpec.rectangular(2, 3), ITEProtocol(beta=1.0))
+    else:
+        embedding = embed_honeycomb(FakeFez(), 6)
+        bundle = build_heavy_hex_bundle(embedding, embedding.spec(), 1.0)
+    executor = PlantedExecutor(shots=200, seed=3)
+    run = create_run(bundle, executor, bases=("z",), root=tmp_path, run_id="saved")
+    fetch_results(run, jobs=submit_run(run, executor, bundle))
+
+    output = tmp_path / "classes"
+    counts = str(run.counts_path("z"))
+    assert main(["classify", counts, *options, "--output", str(output)]) == 0
+    assert "Model of run 'saved'" in capsys.readouterr().out
+    expected = decode_counts(bundle, run.load_counts("z"))["classes"]
+    saved = pd.read_csv(output / "classes.csv")
+    for column in ("beta", "class_id", "count", "flux_label"):
+        assert saved[column].tolist() == expected[column].tolist()
+
+
 # ---------------------------------------------------------------- workflows
 @pytest.mark.parametrize("ending", ["", ".qpy", ".txt", ".png"])
 def test_circuits_saved_under_names_with_dots_keep_their_own_files(tmp_path, ending) -> None:
@@ -407,7 +432,8 @@ def test_ibm_account_setup_names_the_package_to_install() -> None:
             _runtime_service_class()
 
 
-def test_ibm_account_status_shows_no_credentials() -> None:
+@pytest.mark.parametrize("login", ["http://user:", "HTTP://user:", "//user:", "user:", "user: "])
+def test_ibm_account_status_shows_no_credentials(login) -> None:
     from gauge_simulation.accounts import ibm_account_status
 
     saved = {
@@ -415,7 +441,7 @@ def test_ibm_account_status_shows_no_credentials() -> None:
             "token": "hidden-1",
             "instance": "crn:v1:bluemix:public:quantum-computing:us-east::",
             "proxies": {
-                "urls": {"https": "http://user:hidden-2@hidden-3@proxy.example.com:8080"},
+                "urls": {"https": f"{login}hidden-2@hidden-3@proxy.example.com:8080"},
                 "username_ntlm": "user",
                 "password_ntlm": "hidden-4",
             },

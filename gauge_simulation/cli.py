@@ -308,12 +308,25 @@ def _command_draw(args) -> int:
 
 
 def _command_classify(args) -> int:
-    counts = json.loads(Path(args.counts).read_text(encoding="utf-8"))
+    path = Path(args.counts)
+    counts = json.loads(path.read_text(encoding="utf-8"))
+    bundle = None
     if isinstance(counts, dict) and isinstance(counts.get("counts"), dict):
         counts = counts["counts"]  # counts/<basis>.json of a run folder
+        run_dir = path.resolve().parent.parent
+        if (run_dir / "manifest.json").exists():
+            from .runs import Run
+
+            run = Run.load(run_dir)
+            bundle = run.rebuild_bundle()
+            print(
+                f"Model of run {run.run_id!r}: {lattice_label(bundle.spec.lattice)}, "
+                f"beta = {bundle.protocol.beta}, steps = {bundle.protocol.steps}.\n"
+            )
     if not isinstance(counts, dict):
         raise ValueError(f"{args.counts} must contain a JSON object of counts.")
-    bundle = build_tfim_circuit(_spec_from_args(args), _protocol_from_args(args))
+    if bundle is None:
+        bundle = build_tfim_circuit(_spec_from_args(args), _protocol_from_args(args))
     result = decode_counts(bundle, counts)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
@@ -593,11 +606,18 @@ def _beta_list(values: Any) -> tuple[float, ...]:
     return tuple(float(value) for value in values)
 
 
+def _paper_seed(value: Any) -> int:
+    seed = check_seed(value)
+    if seed is None:
+        raise ValueError("without a seed, the tables would differ in every run")
+    return seed
+
+
 _PAPER_CONVERTERS: dict[str, Any] = {
     "beta_values": _beta_list,
     "selected_beta": float,
     "shots": check_shots,
-    "seed": check_seed,
+    "seed": _paper_seed,
 }
 
 
@@ -757,7 +777,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_model_arguments(classify)
     _add_protocol_arguments(classify)
-    classify.add_argument("counts")
+    classify.add_argument(
+        "counts",
+        help="JSON file of counts. For counts/<basis>.json of a run folder the model is the one "
+        "of the run; for any other file the options describe it.",
+    )
     classify.add_argument("--output", default="decoded_counts")
     classify.set_defaults(func=_command_classify)
 

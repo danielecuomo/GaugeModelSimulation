@@ -23,7 +23,10 @@ def _runtime_service_class():
 
 
 def _redact(value: Any) -> Any:
-    """Copy of ``value`` without credentials: secret keys, and logins in proxy addresses."""
+    """Copy of ``value`` without credentials: secret keys, and logins in proxy addresses.
+
+    A login is everything before the last ``@``, with or without ``http://`` in front of it.
+    """
 
     if isinstance(value, dict):
         return {
@@ -37,7 +40,7 @@ def _redact(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_redact(item) for item in value]
     if isinstance(value, str):  # http://user:password@host:port
-        return re.sub(r"(?<=://)\S*@", f"{_HIDDEN}@", value)
+        return re.sub(r"^([a-z][a-z0-9+.-]*://)?.*@", rf"\1{_HIDDEN}@", value, flags=re.I | re.S)
     return value
 
 

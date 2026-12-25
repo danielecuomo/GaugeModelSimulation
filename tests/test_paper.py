@@ -357,6 +357,7 @@ def test_cli_paper_config_keeps_defaults_and_rejects_unsupported_keys(
         ({"shots": -5}, "invalid shots -5"),
         ({"shots": 10.5}, "invalid shots 10.5"),
         ({"seed": -1}, "invalid seed -1"),
+        ({"seed": None}, "invalid seed None"),
         ([0.5, 1.0], "must be a JSON object"),
     ):
         partial.write_text(json.dumps(config), encoding="utf-8")

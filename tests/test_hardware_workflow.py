@@ -338,11 +338,19 @@ def test_experiment_files_are_validated_strictly() -> None:
         "steps": 2
     }
     bits = {"input_mode": "basis", "basis_bits": "01"}
-    checked = validate_experiment_file({**rectangular, "protocol": bits})
+    checked = validate_experiment_file({**rectangular, "protocol": bits, "shots": 1e4})
     assert checked["protocol"] == {"input_mode": "basis", "basis_bits": [0, 1]}
+    assert checked["shots"] == 10000 and isinstance(checked["shots"], int)
     for change, message in [
-        ({"protocol": {"steps": -2}}, "steps"),
+        *(
+            ({"protocol": {"steps": steps}}, "protocol.steps must be a positive integer")
+            for steps in (-2, 2.5, True, "2", None)
+        ),
         ({"protocol": {"angle_mapping": "cubic"}}, "angle_mapping"),
+        ({"protocol": {"angle_mapping": None}}, "protocol.angle_mapping must be a string"),
+        ({"protocol": {"input_mode": 5}}, "protocol.input_mode must be a string"),
+        ({"protocol": {"architecture": ["coherent_reuse"]}}, "protocol.architecture must be"),
+        ({"shots": 10.5}, "shots must be a positive integer"),
         ({"protocol": {**bits, "basis_bits": [0, 10]}}, "list of 0/1 values"),
         ({"input": "zero"}, "input is only used by heavy_hex patches"),
         ({"input": "measure_plus"}, "input is only used by heavy_hex patches"),
