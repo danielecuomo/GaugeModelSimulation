@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import sqrt
+from math import nan, sqrt
 from typing import Mapping
 
 import numpy as np
@@ -210,10 +210,18 @@ def _decoded_signs(
 
 
 def _weighted_mean_and_stderr(values: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
-    total = weights.sum()
+    """Mean over the shots, and its standard error.
+
+    The error is NaN for a single shot, and for probabilities in place of counts: they do
+    not tell the number of shots.
+    """
+
+    total = float(weights.sum())
     mean = float(np.sum(weights * values) / total)
-    variance = float(np.sum(weights * (values - mean) ** 2) / max(total - 1, 1))
-    return mean, sqrt(max(variance, 0.0) / total)
+    if total < 2:
+        return mean, nan
+    variance = float(np.sum(weights * (values - mean) ** 2)) / (total - 1)
+    return mean, sqrt(variance / total)
 
 
 def term_correlators_from_counts(

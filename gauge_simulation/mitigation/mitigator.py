@@ -11,7 +11,7 @@ import pandas as pd
 from qiskit import QuantumCircuit
 
 from ..circuits import CircuitBundle, add_final_measurements
-from ..measurements import final_record_start
+from ..measurements import _weighted_mean_and_stderr, final_record_start
 from ..models import Term
 from .models import ReadoutCalibration, ReadoutErrors, _little_endian_bit_matrix
 
@@ -44,13 +44,6 @@ def measured_qubits(
             raise ValueError("physical_layout is shorter than the circuit.")
         qubits = [layout[q] for q in qubits]
     return tuple(qubits)
-
-
-def _weighted_mean_and_stderr(values: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
-    total = float(weights.sum())
-    mean = float(np.sum(weights * values) / total)
-    variance = float(np.sum(weights * (values - mean) ** 2) / max(total - 1.0, 1.0))
-    return mean, sqrt(max(variance, 0.0) / total)
 
 
 ReadoutSource = ReadoutErrors | ReadoutCalibration

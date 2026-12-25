@@ -602,7 +602,7 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
     the snapshot's values and drift z-scores;
   - `readout_flip_correlations.csv`: per job, preparation and qubit pair,
     joint readout flips against independence (`p_value`, Holm-adjusted
-    `p_value_holm` over the run);
+    `p_value_holm` over the run; empty if one of the qubits never flipped);
   - `summary.json["readout_mitigation"]`: `source`, `direct_energy`,
     `direct_energy_stderr`, `direct_energy_calibration_stderr`,
     `raw_direct_energy`, `max_abs_z_score` and, with a same-job calibration,

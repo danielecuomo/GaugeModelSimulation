@@ -68,12 +68,13 @@ def parse_emulator_name(selection: str) -> tuple[str, str] | None:
 def local_backend_selection(name: str) -> str | None:
     """``backend=`` string that selects the fake device or emulator called ``name``.
 
-    Returns ``None`` for any other backend, such as an emulator with a name of its own.
+    Returns ``None`` for any other backend, such as an emulator with its own name or noise.
     """
 
+    name = name.lower()
     if name.startswith("fake_"):
         return name
-    if not name.startswith("emulator_"):
+    if not name.startswith("emulator_") or name.endswith("_custom"):
         return None
     device_name = name.removeprefix("emulator_")
     if device_name.endswith("_asap"):

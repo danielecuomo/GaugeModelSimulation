@@ -306,6 +306,7 @@ def _calibration_qubit_row(
         ]
     else:  # what is simulated, not what the device publishes
         pair = [errors.get(qubit) for errors in (emulated.p1_given_0, emulated.p0_given_1)]
+        row["readout_error"] = None if None in pair else sum(pair) / 2
     for name, value in zip(("prob_meas1_prep0", "prob_meas0_prep1"), pair):
         if value is not None:
             row[name] = float(value)

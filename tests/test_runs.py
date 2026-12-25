@@ -572,11 +572,14 @@ def test_one_shot_runs_can_be_reported(tmp_path, capsys) -> None:
     )
     fetch_results(run, jobs=submit_run(run, executor, bundle), bundle=bundle)
     readout = ReadoutErrors.symmetric({q: 0.0 for q in range(bundle.circuit.num_qubits)})
-    summary = analyse_run(run, readout=readout)["summary"]
+    result = analyse_run(run, readout=readout)
+    summary, mitigated = result["summary"], result["summary"]["readout_mitigation"]
     assert summary["planted_max_abs_z_score"] is None
-    assert summary["readout_mitigation"]["max_abs_z_score"] is None
+    assert (mitigated["max_abs_z_score"], mitigated["direct_energy_stderr"]) == (None, None)
+    for table in ("planted_comparison", "readout_mitigated_comparison"):
+        assert result["tables"][table][["stderr", "z_score"]].isna().all(axis=None)
     text = format_jobs_report(summary, "analyse")
-    assert "Raw energy" in text and "Mitigated energy" in text and "|z|" not in text
+    assert "Raw energy" in text and "+/- unknown" in text and "|z|" not in text
 
 
 # ------------------------------------------- executors of another provider, or without hooks

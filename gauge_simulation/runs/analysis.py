@@ -405,7 +405,7 @@ def _flip_correlation_summary(
 ) -> dict[str, Any]:
     flagged = table[table["p_value_holm"] <= alpha].sort_values("p_value_holm", kind="stable")
     return {
-        "tests": len(table),
+        "tests": int(table["p_value"].notna().sum()),
         "alpha": float(alpha),
         "min_p_value_holm": None if table.empty else float(table["p_value_holm"].min()),
         "flagged_count": len(flagged),

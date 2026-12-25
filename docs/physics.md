@@ -404,7 +404,9 @@ so $p_{ab}=P(J_{ab}\ge j_{\text{obs}}\mid k_a,k_b)$ (the one-sided Fisher exact 
 no large-$N$ approximation; at these error rates $k_ak_b/N$ is often below 1. Holm's
 adjustment over all pairs, both preparations and all jobs of a run bounds the family-wise
 error rate, and `analyse_run` flags pairs with adjusted $p\le0.01$
-(`readout_flip_correlations.csv`; `correlated_flips` in the summary). A positive result
+(`readout_flip_correlations.csv`; `correlated_flips` in the summary). A pair with a qubit
+that never flips is no test ($p=1$ for every outcome) and is left out of the adjustment.
+The bound still holds, because the test is conditioned on $k_a$ and $k_b$. A positive result
 means correlated readout errors (crosstalk, leakage, bursts) or rates that change between
 shots. Errors that depend on a neighbour's state are not tested, because both circuits
 prepare every qubit alike; that would need mixed preparations.

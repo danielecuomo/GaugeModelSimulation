@@ -6,11 +6,13 @@ import copy
 from itertools import combinations
 import json
 import pickle
+from types import SimpleNamespace
 import warnings
 
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
+from qiskit.transpiler import InstructionProperties
 
 from gauge_simulation import ITEProtocol, TFIMSpec, planted
 from gauge_simulation.backends import exact_probability_dict
@@ -19,6 +21,7 @@ from gauge_simulation.execution import decode_counts
 from gauge_simulation.executors.ibm import calibration_snapshot, fake_backend
 from gauge_simulation.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
 from gauge_simulation.measurements import (
+    _weighted_mean_and_stderr,
     cycle_fluxes_from_counts,
     direct_energy_from_counts,
     term_correlators_from_counts,
@@ -116,6 +119,33 @@ def test_errors_from_fake_backend_noise_model_and_snapshot() -> None:
     assert (device.p1_given_0[21], device.p0_given_1[21]) == pytest.approx(Q21)
     assert is_simulated_backend_name("aer_simulator_from(fake_fez)")
     assert not is_simulated_backend_name("ibm_fez")
+
+
+def test_a_published_nan_is_not_a_readout_error() -> None:
+    backend = fake_backend("fake_manila")
+    published = {"prob_meas1_prep0": (float("nan"), None), "prob_meas0_prep1": (0.03, None)}
+    backend.properties = lambda: SimpleNamespace(qubit_property=lambda qubit, name: published[name])
+    symmetric = ReadoutErrors.from_backend(backend, asymmetric=False)
+    assert ReadoutErrors.from_backend(backend).p0_given_1 == symmetric.p0_given_1
+    backend.target.update_instruction_properties(
+        "measure", (2,), InstructionProperties(error=float("nan"))
+    )
+    assert ReadoutErrors.from_backend(backend).qubits == (0, 1, 3, 4)
+    with pytest.raises(ValueError, match=r"publishes no readout error for qubits \[2\]"):
+        ReadoutErrors.from_backend(backend, [1, 2])
+
+
+def test_the_standard_error_needs_two_shots() -> None:
+    """Weights that are probabilities do not tell the number of shots either."""
+
+    values = np.array([1.0, -1.0, 1.0])
+    counts = np.array([5, 3, 2])
+    mean, stderr = _weighted_mean_and_stderr(values, counts)
+    assert mean == pytest.approx(0.4)
+    assert stderr == pytest.approx(np.std(np.repeat(values, counts), ddof=1) / np.sqrt(10))
+    for weights in (np.array([0, 1, 0]), counts / 10, counts / 10 * (1 + 1e-15)):
+        mean, stderr = _weighted_mean_and_stderr(values, weights)
+        assert mean == pytest.approx(np.average(values, weights=weights)) and np.isnan(stderr)
 
 
 def test_measured_qubits_follow_the_last_write() -> None:

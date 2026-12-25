@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from math import sqrt
+from math import isfinite, sqrt
 from types import MappingProxyType
 from typing import Any
 
@@ -307,9 +307,10 @@ def _property_pair(properties: Any, qubit: int) -> tuple[float, float] | None:
     except Exception:  # noqa: BLE001 - BackendPropertyError and friends
         return None
     try:
-        return float(p10[0]), float(p01[0])
+        pair = float(p10[0]), float(p01[0])
     except (TypeError, IndexError, ValueError):
         return None
+    return pair if all(map(isfinite, pair)) else None
 
 
 def _target_measure_error(target: Any, qubit: int) -> float | None:
@@ -317,7 +318,7 @@ def _target_measure_error(target: Any, qubit: int) -> float | None:
         return None
     instruction = target["measure"].get((qubit,))
     error = getattr(instruction, "error", None)
-    return None if error is None else float(error)
+    return None if error is None or not isfinite(error) else float(error)
 
 
 def is_simulated_backend_name(name: str) -> bool:

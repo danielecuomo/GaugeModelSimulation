@@ -148,6 +148,8 @@ def test_calibration_uncertainty_is_the_delta_method() -> None:
         basis: _noisy_counts(exact_probability_dict(bundle, basis), probe.bit_qubits(basis), truth)
         for basis in ("z", "x")
     }
+    assert np.isnan(probe.direct_energy(noisy["z"], noisy["x"])[1])  # probabilities: no shots
+    noisy = {basis: {key: 4000 * p for key, p in table.items()} for basis, table in noisy.items()}
     calibrations = {
         "z": _expected_calibration(truth, 3000),
         "x": _expected_calibration(_errors(truth.qubits, 0.006, 0.025), 5000),
@@ -313,10 +315,15 @@ def test_flip_correlations_are_exact_and_find_correlated_pairs() -> None:
     ]
     assert flagged["phi"].iloc[0] > 0.1
 
-    # Edge cases: one qubit has no pairs; a qubit that never flips is never flagged.
+    # Edge cases: one qubit has no pairs; a qubit that never flips gives nothing to test.
     assert calibration_flip_correlations({"0": 5}, {"1": 5}, [3]).empty
-    quiet = calibration_flip_correlations({"00": 90, "01": 10}, {"11": 100}, [0, 1])
-    assert (quiet["p_value"] == 1.0).all() and quiet["phi"].isna().all()
+    counts = {"000": 90, "001": 4, "010": 3, "011": 3}
+    quiet = calibration_flip_correlations(counts, {"111": 100}, [0, 1, 2]).set_index(
+        ["preparation", "qubit_a", "qubit_b"]
+    )[["phi", "p_value", "p_value_holm"]]
+    tested = quiet.loc[("0", 0, 1)]
+    assert tested["phi"] > 0 and tested["p_value"] == tested["p_value_holm"] < 0.05
+    assert quiet.drop(index=("0", 0, 1)).isna().all(axis=None)
     with pytest.raises(ValueError, match="distinct"):
         calibration_flip_correlations({"00": 1}, {"11": 1}, [4, 4])
     with pytest.raises(ValueError, match="no counts"):

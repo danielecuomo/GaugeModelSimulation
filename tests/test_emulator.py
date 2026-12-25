@@ -25,6 +25,7 @@ from gauge_simulation.executors.ibm import (
     calibration_snapshot,
     parse_emulator_name,
 )
+from gauge_simulation.executors.ibm.backends import local_backend_selection
 from gauge_simulation.mitigation import ReadoutErrors
 from gauge_simulation.runs import (
     analyse_run,
@@ -239,7 +240,9 @@ def test_snapshot_stores_the_simulated_errors(device) -> None:
 
     given = ReadoutErrors({0: 0.02}, {0: 0.05})
     emulator = DeviceLikeEmulator(device, readout=given, gate_noise=False, idle_noise=False)
-    stored = ReadoutErrors.from_calibration_snapshot(calibration_snapshot(emulator, [0, 1]))
+    snapshot = calibration_snapshot(emulator, [0, 1])
+    assert [row["readout_error"] for row in snapshot["qubits"]] == pytest.approx([0.035, 0.0])
+    stored = ReadoutErrors.from_calibration_snapshot(snapshot)
     assert dict(stored.p1_given_0) == {0: 0.02, 1: 0.0}
     assert dict(stored.p0_given_1) == {0: 0.05, 1: 0.0}
     published = ReadoutErrors.from_backend(device, [1])
@@ -252,15 +255,16 @@ def test_snapshot_stores_the_simulated_errors(device) -> None:
 
 @pytest.mark.parametrize(
     "selection",
-    ["fake_manila", "emulator:fake_manila", "emulator:fake_manila:asap", "an object with a name"],
+    ["fake_manila", "emulator:fake_manila", "emulator:fake_manila:asap", "own name", "own noise"],
 )
 def test_a_local_run_says_how_to_continue_it(tmp_path, device, selection) -> None:
     bundle = build_tfim_circuit(
         TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.8, input_mode="zero")
     )
     backend, advice = selection, repr(selection)
-    if selection == "an object with a name":
-        backend, advice = DeviceLikeEmulator(device, name="mine"), "<the same backend object>"
+    if selection.startswith("own"):
+        options = {"name": "mine"} if selection == "own name" else {"idle_noise": False}
+        backend, advice = DeviceLikeEmulator(device, **options), "<the same backend object>"
 
     def executor(backend) -> IBMRuntimeExecutor:
         return IBMRuntimeExecutor(backend=backend, shots=20, optimization_level=1, submit=True)
@@ -354,6 +358,9 @@ def test_emulator_names_choose_the_idle_time_schedule(
     backend = IBMRuntimeExecutor(backend=selection).resolve_backend()
     assert isinstance(backend, DeviceLikeEmulator)
     assert (backend.scheduling, backend.name, backend.idle_noise) == (scheduling, backend_name, True)
+    # The backend name that a run saves leads back to the emulator, in any case.
+    for name in (backend_name, backend_name.upper()):
+        assert parse_emulator_name(local_backend_selection(name)) == ("fake_manila", scheduling)
 
 
 def test_emulator_names_reject_unknown_schedules() -> None:

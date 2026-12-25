@@ -405,9 +405,10 @@ def _format_mitigation_lines(mit: Any) -> list[str]:
     if "direct_energy" not in mit:
         return []
     score = mit.get("max_abs_z_score")  # None without exact values or standard errors
+    stderr = mit["direct_energy_stderr"]  # None for a single shot
     lines = [
         f"Mitigated energy ({mit.get('source', 'readout')}): "
-        f"{mit['direct_energy']:.6f} +/- {mit['direct_energy_stderr']:.6f} "
+        f"{mit['direct_energy']:.6f} +/- {'unknown' if stderr is None else f'{stderr:.6f}'} "
         f"(cal +/- {mit.get('direct_energy_calibration_stderr', 0.0):.6f}"
         f"{'' if score is None else f', max |z| = {score:.2f}'})"
     ]
