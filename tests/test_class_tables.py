@@ -48,6 +48,10 @@ def test_record_columns_count_records_and_not_system_outcomes(bundle: CircuitBun
     [
         ({PLUS: -1, MINUS: 3}, "non-negative integers"),
         ({PLUS: 1.5}, "non-negative integers"),
+        ({PLUS: 3, MINUS: True}, "non-negative integers"),
+        ({PLUS: 3, MINUS: None}, "non-negative integers"),
+        ({PLUS: math.inf}, "non-negative integers"),
+        ({PLUS: math.nan}, "non-negative integers"),
         ({PLUS[1:]: 4}, "has 7 bits"),
         ({"0" + PLUS: 4}, "has 9 bits"),
         ({"00000" + PLUS: 4}, "has 13 bits"),

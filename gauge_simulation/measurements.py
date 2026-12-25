@@ -16,14 +16,17 @@ from .circuits import CircuitBundle
 def positive_counts(counts: Mapping[str, int]) -> dict[str, int]:
     """The outcomes with at least one shot.
 
-    Raises ``ValueError`` if there are none, or if a count is negative or fractional, as in
-    a quasi-probability distribution.
+    Raises ``ValueError`` if there are none, or if a count is no number of shots: negative,
+    fractional (as in a quasi-probability distribution), infinite, ``None`` or a ``bool``.
     """
 
     positive: dict[str, int] = {}
     for key, value in counts.items():
-        count = int(value)
-        if count < 0 or count != value:
+        try:
+            count = int(value)
+        except (TypeError, ValueError, OverflowError):
+            count = -1
+        if isinstance(value, (bool, np.bool_)) or count < 0 or count != value:
             raise ValueError(f"counts must be non-negative integers; {key!r} has {value!r}.")
         if count:
             positive[str(key)] = count
@@ -148,10 +151,11 @@ def conditioned_energy_from_counts(
     operational energy conditioned on the final record; it is not assigned to
     a static Hamiltonian repeated at every step.
 
-    A class without shots in one basis has probability 0 there and no
-    ``energy_estimate``. ``class_reconstructed_energy`` then contains only the
-    part that was measured: ``classes_in_one_basis`` lists such classes, and a
-    ``RuntimeWarning`` names them.
+    ``probability`` of a class is the mean of both bases. A class without shots
+    in one basis has probability 0 there and no ``energy_estimate``.
+    ``class_reconstructed_energy`` then contains only the part that was
+    measured, with that mean as its weight: ``classes_in_one_basis`` lists such
+    classes, and a ``RuntimeWarning`` names them.
     """
 
     z_rows = joint_count_table(bundle, z_counts, "z")

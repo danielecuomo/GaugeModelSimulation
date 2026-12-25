@@ -144,9 +144,8 @@ def decode_counts(
         .sort_values("class_id")
         .reset_index(drop=True)
     )
-    classes["probability_stderr"] = np.sqrt(
-        classes["probability"] * (1.0 - classes["probability"]) / total_shots
-    )
+    share = classes["count"] / total_shots  # exactly 1 for a single class
+    classes["probability_stderr"] = np.sqrt(share * (1.0 - share) / total_shots)
 
     if bundle.protocol.architecture == "coherent_reuse":
         persistent_probability = None

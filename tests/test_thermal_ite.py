@@ -97,6 +97,21 @@ def test_short_beta_lists_give_curves_and_plots(count: int, screen: list[plt.Fig
     assert len(screen[0].axes[0].lines) == (2 if fitted else 0)
 
 
+@pytest.mark.parametrize("wrong", [-0.5, math.inf, math.nan, True, None, "hot"])
+def test_wrong_betas_are_refused(wrong: object) -> None:
+    model = GaugeModel("tfim", [1, 2], 1)
+    calls = [(model.circuit, wrong)]
+    if wrong != math.inf:  # the approximate average stops at beta = 1.4
+        calls.append((model.approximate_thermal_average, wrong))
+    for curve in (model.get_exact_thermal_quantities, model.get_approximate_thermal_quantities):
+        calls.append((curve, [0.0, wrong]))
+        with pytest.raises(ValueError, match="beta_values must be a non-empty"):
+            curve([])
+    for function, value in calls:
+        with pytest.raises(ValueError, match=r"beta(_values)? must be finite and non-negative"):
+            function(value)
+
+
 def test_fits_have_the_colour_of_their_data_and_the_figure_is_saved(
     tmp_path, screen: list[plt.Figure]
 ) -> None:
@@ -130,8 +145,19 @@ def test_circuit_drawing_is_shown_and_saved(
     path = str(tmp_path / "circuit.png")
     assert model.plot_circuit(path, scale=0.4) == path
     assert (tmp_path / "circuit.png").stat().st_size > 0
-    assert model.plot_circuit() is None
+    assert model.plot_circuit(output="mpl") is None
     assert len(screen) == 2 and all(figure.axes for figure in screen)
+
+
+def test_circuit_can_be_drawn_in_given_axes() -> None:
+    axes = plt.figure().add_subplot()
+    assert GaugeModel("tfim", [1, 2], 1).plot_circuit(ax=axes) is None
+    assert axes.patches
+
+
+def test_circuit_drawing_as_text_is_printed(capsys, screen: list[plt.Figure]) -> None:
+    assert GaugeModel("tfim", [1, 2], 1).plot_circuit(output="text") is None
+    assert "q_0:" in capsys.readouterr().out and not screen
 
 
 def test_a_single_average_is_simulated_at_beta_1_4_at_most(monkeypatch) -> None:

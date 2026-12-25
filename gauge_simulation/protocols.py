@@ -25,12 +25,15 @@ NATIVE_INPUT_MODES = {"measure_plus"}
 MAXIMALLY_MIXED_INPUT_MODES = {"purification", "measure_plus"}
 
 
-def check_beta(beta: Any) -> float:
+def check_beta(beta: Any, name: str = "beta") -> float:
     """Return ``beta`` as a finite, non-negative ``float``, else raise ``ValueError``."""
 
-    value = float(beta)
-    if not (math.isfinite(value) and value >= 0):
-        raise ValueError(f"beta must be finite and non-negative; received {beta!r}.")
+    try:
+        value = float(beta)
+    except (TypeError, ValueError):  # None, or text that is no number
+        value = math.nan
+    if isinstance(beta, (bool, np.bool_)) or not (math.isfinite(value) and value >= 0):
+        raise ValueError(f"{name} must be finite and non-negative; received {beta!r}.")
     return value
 
 

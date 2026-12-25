@@ -20,6 +20,7 @@ from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec
 from ..protocols import ITEProtocol, check_beta, check_steps
 from ..simulation import clean_spectrum
+from ..thermodynamics import check_beta_values
 from ..topology import RectangularLattice
 from .xy import xy_circuit, xy_observable_terms, xy_system_hamiltonian
 
@@ -194,7 +195,7 @@ class GaugeModel:
             'fitted_exact_avgs' (empty for fewer than three $\beta$), 'free_energy_betas',
             'entropy_betas'.
         """
-        beta_vals = np.asarray(beta_vals, dtype=float)
+        beta_vals = check_beta_values(beta_vals)
         self._compute_spectrum()
         
         # Calculate $\langle H \rangle$ and $\langle H^2 \rangle$ for all beta values
@@ -246,7 +247,8 @@ class GaugeModel:
             'fitted_estimated_avgs' (empty for fewer than three beta), 'free_energy_betas',
             'entropy_betas' and 'quantum_circuit' (the circuit at the last beta).
         """
-        
+        beta_vals = check_beta_values(beta_vals)
+
         # 1. Transpile circuits for all beta values
         pm = generate_preset_pass_manager(backend=backend, optimization_level=3)
         transpile_result = []
@@ -315,7 +317,7 @@ class GaugeModel:
         approximate the ground state: beyond it the circuit energy rises again.
         """
 
-        beta_array = np.array([min(beta, 1.4)])
+        beta_array = np.array([1.4 if beta == math.inf else min(check_beta(beta), 1.4)])
         results = self.get_approximate_thermal_quantities(beta_array)
         
         return float(results['thermal_avgs'][0])
@@ -345,7 +347,8 @@ class GaugeModel:
             Inverse temperature of the drawn circuit. Defaults to 1.0.
         **draw_kwargs :
             Keyword arguments passed directly to QuantumCircuit.draw('mpl', ...).
-            Common arguments include: scale, fold, cregbundle.
+            Common arguments include: scale, fold, cregbundle. With another output, such as
+            output='text', the drawing is printed.
 
         Returns
         -------
@@ -353,15 +356,17 @@ class GaugeModel:
             ``filename``.
         """
         # Merge the default drawing arguments with user-provided ones
-        merged_kwargs = {'scale': 0.5, 'fold': 1000, **draw_kwargs}
+        merged_kwargs = {'output': 'mpl', 'scale': 0.5, 'fold': 1000, **draw_kwargs}
         
         # Draw the circuit and, with a file name, save it
-        figure = self.circuit(beta).draw('mpl', filename=filename, **merged_kwargs)
-        if plt.fignum_exists(figure.number):
+        drawing = self.circuit(beta).draw(filename=filename, **merged_kwargs)
+        if merged_kwargs['output'] != 'mpl':
+            print(drawing)
+        elif drawing is None or plt.fignum_exists(drawing.number):  # None: drawn in given axes
             plt.show()
         else:  # in Jupyter Qiskit has closed the figure, so plt.show() would show nothing
             from IPython.display import display
 
-            display(figure)
+            display(drawing)
 
         return filename

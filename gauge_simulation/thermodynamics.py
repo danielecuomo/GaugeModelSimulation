@@ -12,6 +12,7 @@ from scipy.special import logsumexp
 
 from .labels import publication_label
 from .models import TFIMSpec
+from .protocols import check_beta
 
 
 def check_beta_values(beta_values: Sequence[float], *, unique: bool = False) -> np.ndarray:
@@ -20,11 +21,10 @@ def check_beta_values(beta_values: Sequence[float], *, unique: bool = False) -> 
     ``unique=True`` also refuses repeated values, for tables that are normalised per beta.
     """
 
-    betas = np.asarray(beta_values, dtype=float)
-    if betas.ndim != 1 or len(betas) == 0:
+    values = np.asarray(beta_values, dtype=object)
+    if values.ndim != 1 or len(values) == 0:
         raise ValueError("beta_values must be a non-empty one-dimensional sequence.")
-    if not np.all(np.isfinite(betas) & (betas >= 0)):
-        raise ValueError(f"beta_values must be finite and non-negative; received {betas.tolist()}.")
+    betas = np.array([check_beta(value, "beta_values") for value in values])
     if unique and len(np.unique(betas)) != len(betas):
         raise ValueError(f"beta_values must not contain duplicates; received {betas.tolist()}.")
     return betas
