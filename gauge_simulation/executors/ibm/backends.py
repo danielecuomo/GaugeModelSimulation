@@ -48,10 +48,10 @@ def parse_emulator_name(selection: str) -> tuple[str, str] | None:
 
     text = selection.strip()
     if text.lower().startswith("emulator_"):
-        device_name = text[len("emulator_") :]
-        if device_name.lower().endswith("_asap"):
-            return device_name[: -len("_asap")], "asap"
-        return device_name, "alap"
+        name = text[len("emulator_") :]
+        if name.lower().endswith("_asap"):
+            name = f"{name[: -len('_asap')]}:asap"
+        text = f"{EMULATOR_PREFIX}{name}"
     if not text.lower().startswith(EMULATOR_PREFIX):
         return None
     device_name, separator, qualifier = text[len(EMULATOR_PREFIX) :].partition(":")

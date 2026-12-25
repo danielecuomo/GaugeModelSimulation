@@ -528,10 +528,14 @@ def _command_submit(args) -> int:
 
     run = Run.load(args.run_dir)
     manifest = run.manifest
+    # The preview needs it too: it refuses what --submit would refuse.
+    executor = executor_for_run(manifest, profile=args.profile, instance=args.instance, submit=True)
     options = {"resubmit": args.resubmit, "rerun": args.rerun}
-    needed = bases_to_submit(run, **options)
-    if manifest.local_backend and not args.rerun and all(map(run.has_counts, manifest.bases)):
-        needed = {}  # a finished local run; run.submit would simulate it again
+    if manifest.local_backend and not args.rerun:  # do not simulate the stored counts again
+        options["rerun"] = [basis for basis in manifest.bases if not run.has_counts(basis)]
+    finished = manifest.local_backend and not options["rerun"]
+    checked = None if args.submit else executor  # submit_run checks the settings itself
+    needed = {} if finished else bases_to_submit(run, **options, executor=checked)
     stats = {basis: dict(manifest.compile_stats.get(basis, {})) for basis in needed}
     for basis, groups in needed.items():
         if groups is not None:  # only some jobs of the basis are repeated
@@ -545,9 +549,6 @@ def _command_submit(args) -> int:
         "submitted": False,
     }
     if needed and args.submit:
-        executor = executor_for_run(
-            manifest, profile=args.profile, instance=args.instance, submit=True
-        )
         _submit_and_report(run, executor, run.rebuild_bundle(), report, **options)
     elif needed:
         report["next_step"] = "Nothing was sent. Add --submit to send these jobs."

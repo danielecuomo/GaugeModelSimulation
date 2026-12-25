@@ -393,6 +393,8 @@ def format_heavy_hex_report(report: Mapping[str, Any]) -> str:
     if "analysis" in report:
         lines.extend(["", format_jobs_report(report["analysis"], "analyse")])
     elif "next_step" in report:
+        for basis, job_ids in report.get("jobs", {}).items():
+            lines.append(f"Submitted {basis}: {', '.join(job_ids)}")
         lines.append(f"Next step: {report['next_step']}")
     return "\n".join(lines)
 

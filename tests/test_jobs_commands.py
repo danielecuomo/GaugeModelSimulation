@@ -14,11 +14,13 @@ import pytest
 from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
 from qiskit_aer import AerSimulator
+from qiskit_ibm_runtime.fake_provider import FakeFez
 
 from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation.backends import DeviceLikeEmulator
 from gauge_simulation.circuits import build_tfim_circuit
 from gauge_simulation.cli import main
-from gauge_simulation.executors import IBMRuntimeExecutor, IonQExecutor
+from gauge_simulation.executors import AerExecutor, IBMRuntimeExecutor, IonQExecutor
 from gauge_simulation.executors.ibm import parse_emulator_name
 from gauge_simulation.planted import PlantedExecutor
 from gauge_simulation.runs import create_run, executor_for_run, load_run
@@ -187,6 +189,82 @@ def test_a_local_run_is_analysed_at_once_and_not_repeated(tmp_path, capsys, monk
     assert "Nothing to submit" in capsys.readouterr().out
     assert load_run(run_dir).load_counts("z") == counts
 
+    # Only the named basis is repeated, and only a basis without counts is needed.
+    job_x = load_run(run_dir).manifest.job("x")
+    assert main(["jobs", "submit", run_dir, "--rerun", "z", "--submit"]) == 0
+    assert json.loads(capsys.readouterr().out)["to_submit"]["bases"] == ["z"]
+    repeated = load_run(run_dir)
+    assert repeated.manifest.job("x") == job_x and repeated.has_counts("x")
+    repeated.counts_path("x").unlink()
+    assert main(["jobs", "submit", run_dir, "--submit"]) == 0
+    assert json.loads(capsys.readouterr().out)["to_submit"]["bases"] == ["x"]
+    assert load_run(run_dir).has_counts("x")
+
+
+def _local_backend(name: str) -> GenericBackendV2:
+    backend = GenericBackendV2(8, coupling_map=CouplingMap.from_line(8), seed=5)
+    backend.name = name
+    return backend
+
+
+@pytest.mark.parametrize(
+    "executor",
+    [
+        lambda: AerExecutor(shots=60, seed=1),
+        lambda: PlantedExecutor(shots=60, seed=1),
+        lambda: IBMRuntimeExecutor(backend=_local_backend("ibm_alpha"), shots=60),
+        lambda: IBMRuntimeExecutor(
+            backend=DeviceLikeEmulator(FakeFez(), idle_noise=False), shots=60
+        ),
+        lambda: IonQExecutor(AerSimulator(), shots=60),
+    ],
+    ids=["aer", "planted", "object with the name of a device", "own noise options", "ionq"],
+)
+def test_a_run_that_cannot_be_submitted_is_refused_in_the_preview(
+    executor, tmp_path, capsys, provider
+) -> None:
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
+    run = create_run(
+        bundle, executor(), root=tmp_path, run_id="simulated", include_calibration=False
+    )
+    for options in ([], ["--submit"]):
+        with pytest.raises(SystemExit):
+            main(["jobs", "submit", str(run.path), *options])
+        assert "cannot be submitted from its folder alone" in capsys.readouterr().err
+    assert provider.sent == []
+
+
+def test_the_preview_refuses_a_failed_job_without_its_settings(tmp_path, capsys, provider) -> None:
+    run = _saved_run(tmp_path, "ibm")
+    provider.outcomes = ["ERROR"]
+    _submit(run, capsys, "--submit")
+    old = load_run(run.path)  # as an earlier version saved it
+    jobs = [
+        replace(job, metadata={**job.metadata, "run_settings": None}) for job in old.manifest.jobs
+    ]
+    old.manifest = replace(old.manifest, jobs=tuple(jobs))
+    old.save()
+    for options in ([], ["--submit"]):
+        with pytest.raises(SystemExit):
+            main(["jobs", "submit", str(run.path), *options])
+        assert "does not store the settings" in capsys.readouterr().err
+    assert _submit(run, capsys, "--rerun", "z")["to_submit"]["bases"] == ["z"]
+    assert len(provider.sent) == 2
+
+
+def test_the_text_report_of_a_submission_names_its_jobs(
+    tmp_path, capsys, monkeypatch, provider
+) -> None:
+    device = type("IBMFez", (FakeFez,), {"__module__": _IBMDevice.__module__})()
+    device.name = "ibm_fez"
+    service = SimpleNamespace(backend=lambda name, **_: device)
+    monkeypatch.setattr(IBMRuntimeExecutor, "service", service)
+    command = ["heavy-hex", "--backend", "ibm_fez", "--spins", "6", "--bases", "z,x", "--submit"]
+    assert main([*command, "--format", "text", "--output-root", str(tmp_path)]) == 0
+    text = capsys.readouterr().out
+    assert "Submitted z: job-1" in text and "Submitted x: job-2" in text
+    assert len(provider.sent) == 2
+
 
 def test_the_executor_of_a_saved_run_is_locked_unless_asked(tmp_path) -> None:
     run = _saved_run(tmp_path, "ionq")
@@ -202,6 +280,12 @@ def test_the_executor_of_a_saved_run_is_locked_unless_asked(tmp_path) -> None:
 )
 def test_the_emulator_name_of_a_saved_run_is_understood(name, expected) -> None:
     assert parse_emulator_name(name) == expected
+
+
+@pytest.mark.parametrize("name", ["emulator_", "emulator__asap", "Emulator_auto"])
+def test_an_emulator_name_without_a_device_is_refused(name) -> None:
+    with pytest.raises(ValueError, match="Name the emulated device"):
+        parse_emulator_name(name)
 
 
 def test_list_shows_every_run_of_a_folder(tmp_path, capsys, provider) -> None:
