@@ -15,10 +15,11 @@ on:
 permissions:
   contents: read
 
-# A new commit in a pull request stops the run of the previous one.
+# A new commit in a pull request stops the run of the previous one. Every other run has its own
+# group: in a shared group, GitHub drops a waiting run when the next one is queued.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   test:
