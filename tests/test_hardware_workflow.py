@@ -325,6 +325,8 @@ def test_experiment_files_are_validated_strictly() -> None:
         ({"betas": [math.nan]}, r"betas\[\] must be a finite number"),
         ({"gamma": math.inf}, "gamma must be a finite number"),
         ({"seed": -1}, "seed must be a non-negative integer"),
+        ({"optimization_level": True}, "optimization_level must be 0, 1, 2, or 3"),
+        ({"provider_options": []}, "provider_options must be an object"),
         ({"protocol": {"steps": 2}}, "protocol is only used by rectangular patches"),
     ]
     for change, message in bad:
@@ -343,6 +345,7 @@ def test_experiment_files_are_validated_strictly() -> None:
         ({"protocol": {"angle_mapping": "cubic"}}, "angle_mapping"),
         ({"protocol": {**bits, "basis_bits": [0, 10]}}, "list of 0/1 values"),
         ({"input": "zero"}, "input is only used by heavy_hex patches"),
+        ({"input": "measure_plus"}, "input is only used by heavy_hex patches"),
     ]:
         with pytest.raises(ValueError, match=message):
             validate_experiment_file({**rectangular, **change})

@@ -34,7 +34,7 @@ def _json_number(value: Any) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    return number if number == number else None  # drop NaN
+    return number if math.isfinite(number) else None
 
 
 def parse_emulator_name(selection: str) -> tuple[str, str] | None:

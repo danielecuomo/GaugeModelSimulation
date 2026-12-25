@@ -82,18 +82,11 @@ def configure_ibm_account(
 def ibm_account_status(profile: str | None = None) -> dict[str, object]:
     """Report whether a saved IBM profile exists without revealing secrets."""
 
-    service_class = _runtime_service_class()
-    accounts = service_class.saved_accounts(name=profile) if profile else service_class.saved_accounts()
-    if profile:
-        found = bool(accounts)
-        selected = accounts
-    else:
-        found = bool(accounts)
-        selected = accounts
+    accounts = _runtime_service_class().saved_accounts(name=profile)
     return {
         "profile": profile,
-        "configured": found,
-        "saved_accounts": _redact(selected),
+        "configured": bool(accounts),
+        "saved_accounts": _redact(accounts),
     }
 
 

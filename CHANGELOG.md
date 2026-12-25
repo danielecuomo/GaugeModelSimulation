@@ -59,9 +59,9 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 ### Fixed
 
 - Wrong settings are refused where they come in, instead of being rounded, ignored or run:
-  `shots` and `seed` that are not whole numbers, couplings that are not finite, wrong values in
-  experiment files and in `gauge-ite paper --config`, and `input` or `protocol` in an experiment
-  file where no patch uses them.
+  `shots`, `seed` and `optimization_level` that are not whole numbers, couplings that are not
+  finite, wrong values in experiment files and in `gauge-ite paper --config`, and `input` or
+  `protocol` in an experiment file where no patch uses them.
 - An experiment that gets its own `executor` no longer records the default Aer settings:
   `execution_config` and `result.config.execution` are `None`.
 - `save_circuit` keeps names with dots apart (`beta_0.25` and `beta_0.75` were both saved as

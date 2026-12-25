@@ -21,7 +21,8 @@ from qiskit.circuit.library import CXGate, Measure, RZGate, SXGate, XGate
 from qiskit.circuit import Parameter
 from qiskit.primitives.containers import BitArray, DataBin, SamplerPubResult
 from qiskit.providers import BackendV2, Options
-from qiskit.transpiler import Target
+from qiskit.transpiler import InstructionProperties, Target
+from qiskit_ibm_runtime.fake_provider import FakeLagosV2
 
 from gauge_simulation import ITEProtocol, TFIMSpec
 from gauge_simulation.backends import exact_conditioned_energies
@@ -367,6 +368,15 @@ def test_retrieve_job_uses_the_lazy_service() -> None:
     executor = IBMRuntimeExecutor(backend="ibm_fez", service=service)
     assert executor.job_status("d1abc") == "QUEUED"
     service.job.assert_called_once_with("d1abc")
+
+
+def test_a_calibration_value_that_is_not_finite_is_missing() -> None:
+    backend = FakeLagosV2()  # a fresh device: its calibration is changed here
+    backend.target.update_instruction_properties(
+        "measure", (0,), InstructionProperties(error=float("nan"), duration=float("inf"))
+    )
+    (row,) = calibration_snapshot(backend, [0])["qubits"]
+    assert row["t1_s"] > 0 and (row["readout_error"], row["readout_duration_s"]) == (None, None)
 
 
 def test_calibration_snapshot_on_fake_fez() -> None:

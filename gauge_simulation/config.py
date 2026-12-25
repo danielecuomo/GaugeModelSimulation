@@ -57,6 +57,14 @@ def check_seed(seed: Any, name: str = "seed") -> int | None:
     return int(seed)
 
 
+def check_optimization_level(level: Any) -> int:
+    """Return the transpiler ``level`` as an ``int``, else raise ``ValueError``."""
+
+    if isinstance(level, bool) or not isinstance(level, (int, np.integer)) or not 0 <= level <= 3:
+        raise ValueError(f"optimization_level must be 0, 1, 2, or 3; received {level!r}.")
+    return int(level)
+
+
 class FrozenMapping(Mapping):
     """Read-only, hashable mapping used for frozen provider-option values."""
 
@@ -196,8 +204,9 @@ class ExecutionConfig:
             raise ValueError(f"provider must be one of {sorted(PROVIDERS)}.")
         object.__setattr__(self, "shots", check_shots(self.shots))
         object.__setattr__(self, "seed", check_seed(self.seed))
-        if self.optimization_level is not None and self.optimization_level not in range(4):
-            raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+        if self.optimization_level is not None:
+            level = check_optimization_level(self.optimization_level)
+            object.__setattr__(self, "optimization_level", level)
         options = normalize_provider_options(self.provider_options)
         validate_provider_options(provider, dict(options))
         object.__setattr__(self, "provider", provider)
@@ -449,7 +458,8 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
     name = _experiment_name(data.get("name"))
     provider = _one_of(data.get("provider"), EXPERIMENT_PROVIDERS, "provider")
     betas = _positive_numbers(data.get("betas"), "betas")
-    input_strategy = _one_of(data.get("input", "measure_plus"), HEAVY_HEX_INPUTS, "input")
+    given = data.get("input")
+    input_strategy = _one_of("measure_plus" if given is None else given, HEAVY_HEX_INPUTS, "input")
     gate_order = _one_of(data.get("gate_order", "pinned"), HEAVY_HEX_GATE_ORDERS, "gate_order")
     patches = _experiment_patches(data.get("patches"), input_strategy)
     heavy = any(patch["type"] == "heavy_hex" for patch in patches)
@@ -461,19 +471,20 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
             "protocol is only used by rectangular patches: a heavy_hex circuit is always one "
             "exact_kraus step, and 'input' chooses its input."
         )
-    if input_strategy != "measure_plus" and not heavy:
+    if given is not None and not heavy:
         raise ValueError(
             "input is only used by heavy_hex patches; rectangular ones take protocol.input_mode."
         )
     level = data.get("optimization_level")
-    if level is not None and level not in range(4):
-        raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+    if level is not None:
+        level = check_optimization_level(level)
     for key in ("description", "profile", "instance", "notes"):
         if data.get(key) is not None and not isinstance(data[key], str):
             raise ValueError(f"{key} must be a string.")
     if not isinstance(data.get("calibration", True), bool):
         raise ValueError("calibration must be true or false.")
-    options = _experiment_provider_options(provider, data.get("provider_options") or {})
+    options = data.get("provider_options")
+    options = _experiment_provider_options(provider, {} if options is None else options)
     return {
         "schema": EXPERIMENT_SCHEMA,
         "name": name,
@@ -487,7 +498,7 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
         "patches": patches,
         "gamma": _number(data.get("gamma", math.pi / 4), "gamma"),
         "eta": _number(data.get("eta", math.pi / 4), "eta"),
-        "input": input_strategy,
+        "input": input_strategy if heavy else None,
         "gate_order": gate_order,
         "calibration": data.get("calibration", True),
         "exclude": _qubit_list(data.get("exclude", []), "exclude"),
@@ -520,6 +531,7 @@ __all__ = [
     "PROVIDERS",
     "PROVIDER_OPTION_KEYS",
     "SECRET_MARKERS",
+    "check_optimization_level",
     "check_seed",
     "check_shots",
     "load_experiment_file",

@@ -7,7 +7,7 @@ credentials) and compares the random-basis estimate with
 * a sampled purification run (``AerExecutor``).
 
 For 2x3 open, gamma = eta = pi/4 and beta = 0.9 the exact one-step energy is
--4.9754. An earlier run gave -4.9812 with random basis inputs (19 qubits) and
+-4.9750. An earlier run gave -4.9812 with random basis inputs (19 qubits) and
 -4.9750 with the purification (25 qubits). The exact reference takes ~40 s for
 2x3.
 
@@ -75,6 +75,8 @@ def main(argv: list[str] | None = None) -> dict[str, object]:
     parser.add_argument("--skip-purification-sampling", action="store_true")
     parser.add_argument("--output", type=Path, default=None, help="Write the summary as JSON.")
     args = parser.parse_args(argv)
+    if args.shots < 2:
+        parser.error("--shots must be at least 2, for a standard error.")
 
     spec = TFIMSpec.rectangular(args.rows, args.cols)
     bundle = build_tfim_circuit(spec, ITEProtocol(beta=args.beta))

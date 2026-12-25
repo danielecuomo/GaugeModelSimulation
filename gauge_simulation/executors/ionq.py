@@ -41,7 +41,7 @@ from qiskit import QuantumCircuit, transpile
 from scipy.sparse import SparseEfficiencyWarning
 
 from ..circuits import CircuitBundle, add_final_measurements, build_tfim_circuit
-from ..config import check_shots
+from ..config import check_optimization_level, check_shots
 from ..execution import CircuitExecution
 from .base import (
     BASIS_SEED_STREAMS,
@@ -465,8 +465,7 @@ class IonQExecutor(BackendExecutor):
             raise ValueError(
                 f"mixed_input must be one of {list(MIXED_INPUTS)}; got {mixed_input!r}."
             )
-        if optimization_level not in range(4):
-            raise ValueError("optimization_level must be 0, 1, 2, or 3 (IonQ recommends 0 or 1).")
+        self.optimization_level = check_optimization_level(optimization_level)
 
         if isinstance(backend, str):
             self.backend_selection: str | Any = normalize_backend_name(backend)
@@ -487,7 +486,6 @@ class IonQExecutor(BackendExecutor):
         self.mixed_input = mixed
         self.hardware_submission_enabled = bool(submit)
         self.seed = seed
-        self.optimization_level = int(optimization_level)
         self._provider = provider
         self._backend_object: Any = None
 

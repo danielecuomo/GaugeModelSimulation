@@ -40,11 +40,19 @@ def test_quick_changes_only_the_defaults(tool, argv, expected, load_tool) -> Non
     assert {key: args[key] for key in expected} == expected
 
 
-@pytest.mark.parametrize("argv", [["--beta", "0"], ["--beta", "nan"], ["--shots", "0"]])
+@pytest.mark.parametrize(
+    "argv", [["--beta", "0"], ["--beta", "nan"], ["--beta", "inf"], ["--shots", "0"]]
+)
 def test_device_like_emulator_refuses_values_without_a_result(argv, load_tool, capsys) -> None:
     with pytest.raises(SystemExit) as raised:
         load_tool("device_like_emulator").parse_args(argv)
     assert raised.value.code == 2 and "must be positive" in capsys.readouterr().err
+
+
+def test_validate_ionq_random_basis_needs_shots_for_a_standard_error(load_tool, capsys) -> None:
+    with pytest.raises(SystemExit) as raised:
+        load_tool("validate_ionq_random_basis").main(["--shots", "1"])
+    assert raised.value.code == 2 and "must be at least 2" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("option", ["--shots", "--generic-shots"])

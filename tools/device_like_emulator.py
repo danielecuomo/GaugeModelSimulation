@@ -35,6 +35,7 @@ import sys
 import time
 import warnings
 from dataclasses import dataclass
+from math import inf
 
 import numpy as np
 import pandas as pd
@@ -97,8 +98,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.shots = 4000 if args.quick else 20000
     if args.random_inputs is None:
         args.random_inputs = 0 if args.quick else 2
-    if args.shots <= 0 or args.random_inputs < 0 or args.spins <= 0 or not args.beta > 0:
-        parser.error("--shots, --spins and --beta must be positive, --random-inputs non-negative.")
+    if args.shots <= 0 or args.random_inputs < 0 or args.spins <= 0 or not 0 < args.beta < inf:
+        parser.error(
+            "--shots, --spins and --beta must be positive and finite, --random-inputs non-negative."
+        )
     return args
 
 

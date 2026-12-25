@@ -12,6 +12,7 @@ import json
 import sys
 from unittest import mock
 
+import numpy as np
 import pandas as pd
 import pytest
 from qiskit_aer import AerSimulator
@@ -116,6 +117,14 @@ def test_shots_must_be_a_positive_integer(name, shots) -> None:
 def test_a_whole_number_of_shots_is_stored_as_an_integer(name) -> None:
     shots = SETTINGS[name](shots=1e4).shots
     assert (shots, type(shots)) == (10000, int)
+
+
+@pytest.mark.parametrize("level", [-1, 4, 1.0, True, "1", [1]])
+@pytest.mark.parametrize("name", ["config", "aer", "ibm", "ionq", "quantinuum"])
+def test_the_optimization_level_must_be_an_integer_up_to_3(name, level) -> None:
+    with pytest.raises(ValueError, match="optimization_level must be 0, 1, 2, or 3"):
+        SETTINGS[name](optimization_level=level)
+    assert type(SETTINGS[name](optimization_level=np.int64(1)).optimization_level) is int
 
 
 @pytest.mark.parametrize("seed", [-1, 1.5, True, "7"])

@@ -11,7 +11,7 @@ from qiskit import QuantumCircuit
 from scipy.sparse import SparseEfficiencyWarning
 
 from ...circuits import CircuitBundle, add_final_measurements
-from ...config import check_shots
+from ...config import check_optimization_level, check_shots
 from ...execution import CircuitExecution
 from ...mitigation import CALIBRATION_PREPARATIONS, measured_qubits
 from ..base import (
@@ -110,8 +110,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         readout_calibration: bool = False,
     ) -> None:
         self.shots = check_shots(shots)
-        if optimization_level not in range(4):
-            raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+        self.optimization_level = check_optimization_level(optimization_level)
         if require_swap_free not in (None, True, False):
             raise ValueError("require_swap_free must be True, False or None (auto).")
         if not isinstance(readout_calibration, bool):
@@ -124,7 +123,6 @@ class IBMRuntimeExecutor(BackendExecutor):
         self.backend_selection = backend
         self.profile = profile
         self.instance = instance
-        self.optimization_level = int(optimization_level)
         self.hardware_submission_enabled = bool(submit)
         self.initial_layout = _validated_layout(initial_layout)
         self.sampler_options = _plain_mapping(sampler_options) if sampler_options else None
