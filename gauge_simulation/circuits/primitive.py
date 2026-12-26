@@ -1,4 +1,4 @@
-"""The ancilla-Pauli circuit primitive (the same as in :mod:`gauge_simulation.thermal_ite.models`)."""
+"""The ancilla-Pauli circuit primitive: one term of the Hamiltonian and its ancilla."""
 
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ def ite_angle(
     signed_coefficient: float,
     mapping: str,
 ) -> float:
-    """Return the Pauli-evolution angle, as defined in :mod:`gauge_simulation.thermal_ite.models`.
+    """Return the angle ``theta`` of ``exp(-i theta P Z_ancilla)`` for one term ``c * P``.
 
-    The minus sign is the numeric form of binding the symbolic beta parameter
-    of :mod:`gauge_simulation.thermal_ite.models` to ``-beta``.
+    ``c`` is ``signed_coefficient``. ``"linear"`` gives ``-beta * c / (2 * steps)`` and
+    ``"exact_kraus"`` the arctan(tanh) of it. With ``"exact_kraus"`` the ancilla outcome
+    ``s`` (+1 for bit 0, -1 for bit 1) applies exactly ``exp(-beta * s * c * P / (2 * steps))``
+    to the system, up to a factor; with ``"linear"`` it does so to first order in ``beta``.
     """
 
     value = -float(beta) * float(signed_coefficient) / (2 * int(steps))
@@ -34,8 +36,8 @@ def evolution_gate_for_term(term: Term, beta: float, steps: int, mapping: str):
     if term.kind == "ZZ":
         operator = SparsePauliOp("ZZZ")
     elif term.kind == "X":
-        # This is the same Z ^ X ordering as in gauge_simulation.thermal_ite.models. When
-        # appended as [system, ancilla], it implements X_system Z_ancilla.
+        # Qiskit labels are little-endian: appended as [system, ancilla], this is
+        # X_system Z_ancilla.
         operator = SparsePauliOp("ZX")
     else:
         raise ValueError(f"Unsupported term kind: {term.kind!r}.")

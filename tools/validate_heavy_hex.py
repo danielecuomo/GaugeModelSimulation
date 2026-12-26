@@ -22,8 +22,8 @@ raised for the 24-spin patches of about 65 qubits). It compares
 
 and, on the 6-spin patch, the generic logical circuit with the heavy-hex
 circuit (direct energy and class-resolved energies). Nothing is submitted
-anywhere. Exit status 1 if any |z| exceeds ``--z-max`` or any chi-square
-p-value is below ``--p-min``.
+anywhere. Exit status 1 if any |z| exceeds ``--z-max``, any chi-square
+p-value is below ``--p-min``, or any of them is missing.
 """
 
 from __future__ import annotations
@@ -120,7 +120,7 @@ def validate_patch(backend, num_spins: int, beta: float, shots: int, seed: int) 
             "source": source,
             "shots": shots,
             "quantities": len(table),
-            "max_abs_z": float(table["z_score"].abs().max()),
+            "max_abs_z": float(np.max(np.abs(table["z_score"].to_numpy()))),  # keeps NaN
             "E_expected": float(energy["expected"]),
             "E_measured": float(energy["measured"]),
             "E_stderr": float(energy["stderr"]),
@@ -164,10 +164,13 @@ def compare_generic(backend, beta: float, shots: int, seed: int) -> dict:
         ]
         for label, bundle in bundles.items()
     }
-    merged = classes["heavy"].merge(classes["generic"], on="class_id", suffixes=("_h", "_g"))
+    merged = classes["heavy"].merge(
+        classes["generic"], on="class_id", how="outer", suffixes=("_h", "_g")
+    )
     z_scores = [(e_h - e_g) / np.hypot(s_h, s_g)]
     for row in merged.itertuples():
-        sigma_p = np.sqrt(row.probability_h * (1 - row.probability_h) / shots * 2)
+        # Each probability averages a Z and an X run, so it has 2 * shots samples.
+        sigma_p = np.sqrt(row.probability_h * (1 - row.probability_h) / shots)
         z_scores.append((row.probability_h - row.probability_g) / sigma_p)
         z_scores.append(
             (row.energy_estimate_h - row.energy_estimate_g)
@@ -200,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--p-min", type=float, default=1e-4)
     parser.add_argument("--output", default=None, help="optional CSV path for the patch table")
     args = parser.parse_args(argv)
+    if any(shots is not None and shots < 1 for shots in (args.shots, args.generic_shots)):
+        parser.error("--shots and --generic-shots must be positive.")
     args.spins = args.spins or ([6] if args.quick else [6, 14, 24])
     args.betas = args.betas or ([1.0] if args.quick else [0.5, 1.0, 1.5])
     args.generic_shots = args.generic_shots or (2000 if args.quick else 5000)
@@ -240,8 +245,9 @@ def main(argv: list[str] | None = None) -> int:
         patches.to_csv(args.output, index=False)
 
     p_columns = [f"p_{basis}" for basis in BASES]
-    worst_z = max(patches["max_abs_z"].max(), generic["max_abs_z"].max())
-    worst_p = float(patches[p_columns].min().min())
+    # A missing value (NaN) stays in np.max and np.min, and fails both comparisons.
+    worst_z = np.max([*patches["max_abs_z"], *generic["max_abs_z"]])
+    worst_p = np.min(patches[p_columns].to_numpy())
     ok = worst_z <= args.z_max and worst_p >= args.p_min
     print(
         f"\n{'PASS' if ok else 'FAIL'}: worst |z| = {worst_z:.2f} (limit {args.z_max}), "

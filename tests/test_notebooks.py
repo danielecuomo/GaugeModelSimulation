@@ -93,6 +93,16 @@ def test_notebook_holds_no_credentials(path: Path) -> None:
     assert match is None, f"credential-like literal: {match.group(0)[:40]!r}"
 
 
+@pytest.mark.parametrize("path", NOTEBOOKS, ids=_ids(NOTEBOOKS))
+def test_notebook_formulas_have_not_lost_a_backslash(path: Path) -> None:
+    r"""A tab in the text is the start of a \times written with one backslash in the JSON file."""
+
+    notebook = json.loads(path.read_text(encoding="utf-8"))
+    for cell in notebook["cells"]:
+        if cell["cell_type"] == "markdown":
+            assert re.search(r"[\a\b\t\v\f\r]", _source(cell)) is None, _source(cell)[:80]
+
+
 #: Notebooks quick enough for the slow suite (about 2.5 minutes together). Tutorials 5, 6
 #: and 8 (1, 6.5 and 2 minutes) are re-executed with ``tools/execute_notebooks.py``.
 QUICK = [

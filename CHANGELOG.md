@@ -55,3 +55,20 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 ### Changed
 
 - `CITATION.cff` is valid CFF 1.2.0 and lists Adisa & Cuomo (2026) as a reference.
+
+### Fixed
+
+- Wrong settings are refused where they come in, instead of being rounded, ignored or run:
+  `shots`, `seed` and `optimization_level` that are not whole numbers, couplings that are not
+  finite, wrong values in experiment files and in `gauge-ite paper --config`, and `input` or
+  `protocol` in an experiment file where no patch uses them. Numbers given as text (`"4096"`)
+  are refused too, and `1e4` or `10000.0` is accepted for shots only.
+- An experiment that gets its own `executor` no longer records the default Aer settings:
+  `execution_config` and `result.config.execution` are `None`.
+- `save_circuit` keeps names with dots apart (`beta_0.25` and `beta_0.75` were both saved as
+  `beta_0`), and saved JSON files have `null` where they had `Infinity` or `NaN`.
+- `gauge-ite classify` reads the `counts/<basis>.json` files of a run folder, with the lattice
+  and the protocol of that run. `with_protocol` drops `basis_bits` when it changes to another
+  input.
+- `gauge-ite account` hides the passwords of proxies too.
+- `requirements.txt` lists all dependencies (`pandas` and `pylatexenc` were missing).

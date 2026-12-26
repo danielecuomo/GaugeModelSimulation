@@ -115,6 +115,7 @@ import pandas as pd
 
 from .circuits import CircuitBundle, add_final_measurements
 from .circuits.primitive import ite_angle
+from .config import check_shots
 from .execution import CircuitExecution
 from .executors.base import BackendExecutor, ExecutionJob
 from .measurements import (
@@ -442,8 +443,7 @@ def sample_planted_bits(
     basis = basis.lower()
     if basis not in _BASIS_STREAM:
         raise ValueError("basis must be 'ancilla', 'z', or 'x'.")
-    if shots <= 0:
-        raise ValueError("shots must be positive.")
+    shots = check_shots(shots)
     theta = _term_angles(spec, beta, angle_mapping)
     sin2 = np.sin(2 * theta)
     n = spec.num_system_qubits
@@ -565,9 +565,7 @@ class PlantedExecutor(BackendExecutor):
         return True
 
     def __init__(self, *, shots: int = 4096, seed: int | None = 2026) -> None:
-        if shots <= 0:
-            raise ValueError("shots must be positive.")
-        self.shots = int(shots)
+        self.shots = check_shots(shots)
         self.seed = seed
 
     def _rng(self, basis: str) -> np.random.Generator:

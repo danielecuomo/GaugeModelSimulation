@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..circuits import CircuitBundle, add_final_measurements
+from ..config import check_optimization_level, check_shots
 from ..execution import CircuitExecution
 from .base import BackendExecutor, ExecutionJob, backend_name
 
@@ -13,11 +14,9 @@ class QuantinuumExecutor(BackendExecutor):
     provider = "quantinuum"
 
     def __init__(self, backend, *, shots: int = 4096, optimization_level: int = 2):
-        if shots <= 0:
-            raise ValueError("shots must be positive.")
         self.backend = backend
-        self.shots = int(shots)
-        self.optimization_level = int(optimization_level)
+        self.shots = check_shots(shots)
+        self.optimization_level = check_optimization_level(optimization_level)
 
     def submit(self, bundle: CircuitBundle, basis: str = "ancilla") -> ExecutionJob:
         try:

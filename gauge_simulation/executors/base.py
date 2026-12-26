@@ -25,6 +25,7 @@ from qiskit import QuantumCircuit
 from qiskit.circuit import ControlFlowOp
 
 from ..circuits import CircuitBundle
+from ..config import check_seed
 from ..execution import CircuitExecution
 from ..measurements import displayed_bits_little_endian
 
@@ -503,16 +504,6 @@ def check_basis(basis: str) -> str:
 
 #: Spawn key of the random stream of each measurement basis (see :func:`basis_seed`).
 BASIS_SEED_STREAMS = MappingProxyType({"ancilla": 0, "z": 1, "x": 2})
-
-
-def check_seed(seed: Any) -> int | None:
-    """Return ``seed`` as a non-negative ``int`` (or ``None``), else raise ``ValueError``."""
-
-    if seed is None:
-        return None
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
-        raise ValueError(f"seed must be a non-negative integer or None; received {seed!r}.")
-    return int(seed)
 
 
 def basis_seed(seed: int | None, basis: str) -> int | None:

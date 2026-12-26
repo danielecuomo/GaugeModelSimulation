@@ -9,6 +9,7 @@ from qiskit import QuantumCircuit, transpile
 from scipy.sparse import SparseEfficiencyWarning
 
 from ..circuits import CircuitBundle, add_final_measurements
+from ..config import check_optimization_level, check_shots
 from ..execution import CircuitExecution
 from .base import (
     BackendExecutor,
@@ -49,10 +50,8 @@ class AerExecutor(BackendExecutor):
         optimization_level: int = 0,
         method: str = "matrix_product_state",
     ) -> None:
-        if isinstance(shots, bool) or int(shots) != shots or int(shots) <= 0:
-            raise ValueError(f"shots must be a positive integer; received {shots!r}.")
-        if optimization_level not in range(4):
-            raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+        self.shots = check_shots(shots)
+        self.optimization_level = check_optimization_level(optimization_level)
         self.seed = check_seed(seed)
         self.method = str(method)
         self._owns_backend = backend is None or (
@@ -71,8 +70,6 @@ class AerExecutor(BackendExecutor):
             else:
                 backend = Aer.get_backend(backend)
         self.backend = backend
-        self.shots = int(shots)
-        self.optimization_level = int(optimization_level)
 
     def _owned_simulator(self, num_qubits: int | None):
         """The executor's own simulator; ``num_qubits`` widens an MPS simulator."""

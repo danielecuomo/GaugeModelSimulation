@@ -67,6 +67,8 @@ class TFIMSpec:
             raise ValueError("gamma must contain one value per lattice edge.")
         if len(self.eta) != self.lattice.num_vertices:
             raise ValueError("eta must contain one value per lattice vertex.")
+        if not np.all(np.isfinite(self.gamma + self.eta)):
+            raise ValueError("gamma and eta must be finite.")
         if len(self.compiled_bond_signs) != self.lattice.num_edges:
             raise ValueError("compiled_bond_signs must contain one sign per edge.")
         if any(sign not in (-1, 1) for sign in self.compiled_bond_signs):

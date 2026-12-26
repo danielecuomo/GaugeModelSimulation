@@ -125,7 +125,11 @@ class ExperimentResult:
 
 
 class GaugeITEExperiment:
-    """Configure once, then run on Aer or a supported hardware executor."""
+    """Configure once, then run on Aer or a supported hardware executor.
+
+    ``execution_config`` holds the settings the executor was created from. It is ``None`` when
+    ``executor`` was given: then only the executor knows them.
+    """
 
     def __init__(
         self,
@@ -142,7 +146,7 @@ class GaugeITEExperiment:
             raise ValueError("bundle must match spec and protocol.")
         self.spec = spec
         self.protocol = protocol
-        self.execution_config = execution or ExecutionConfig()
+        self.execution_config = None if executor is not None else execution or ExecutionConfig()
         self.executor = executor or create_executor(self.execution_config)
         self._bundle: CircuitBundle | None = bundle
 
@@ -239,9 +243,12 @@ class GaugeITEExperiment:
         same embedding and gate order. That circuit is always one ``exact_kraus``
         step with ``coherent_reuse``, so only ``beta``, ``input_mode`` and
         ``basis_bits`` can change: a change to ``steps``, ``angle_mapping`` or
-        ``architecture`` raises ``ValueError``.
+        ``architecture`` raises ``ValueError``. ``basis_bits`` belong to
+        ``input_mode="basis"``: a change to another input drops them.
         """
 
+        if str(changes.get("input_mode", "basis")).lower() != "basis":
+            changes.setdefault("basis_bits", None)
         updated = replace(self.protocol, **changes)
         if self._bundle is not None and self._bundle.kind == "heavy_hex":
             fixed = [

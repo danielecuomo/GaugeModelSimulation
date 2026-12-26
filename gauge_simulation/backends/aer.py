@@ -15,6 +15,7 @@ from scipy.sparse import SparseEfficiencyWarning
 
 from ..branches import record_from_bits
 from ..circuits import CircuitBundle, add_final_measurements, build_tfim_circuit
+from ..config import check_shots
 from ..models import TFIMSpec
 from ..protocols import ITEProtocol
 
@@ -164,8 +165,7 @@ def sampled_counts(
     # Imported here: the executors package must not load with the Aer helpers.
     from ..executors.base import basis_seed
 
-    if shots <= 0:
-        raise ValueError("shots must be positive.")
+    shots = check_shots(shots)
     seed_simulator = basis_seed(seed, basis)
     options = {} if seed_simulator is None else {"seed_simulator": seed_simulator}
     backend = backend or default_simulator(bundle.circuit.num_qubits)
@@ -324,8 +324,7 @@ def sampled_class_probabilities(
 ) -> pd.DataFrame:
     """Draw reproducible finite-shot class counts from ideal probabilities."""
 
-    if shots <= 0:
-        raise ValueError("shots must be positive.")
+    shots = check_shots(shots)
     rng = np.random.default_rng(seed)
     rows = []
     for beta, group in exact_classes.groupby("beta", sort=True):
@@ -482,8 +481,7 @@ def sampled_conditioned_energies(
 ) -> dict:
     """Draw ideal finite-shot samples from exact joint probabilities."""
 
-    if shots <= 0:
-        raise ValueError("shots must be positive.")
+    shots = check_shots(shots)
     rng = np.random.default_rng(seed)
     z = _sample_joint_table(exact_conditioned["z_joint"], shots, rng)
     x = _sample_joint_table(exact_conditioned["x_joint"], shots, rng)

@@ -21,7 +21,7 @@ REDACTED = "<redacted>"
 
 
 def json_safe(value: Any) -> Any:
-    """Convert ``value`` to JSON-native types (NaN becomes ``None``)."""
+    """Convert ``value`` to JSON-native types (NaN and infinity become ``None``)."""
 
     if isinstance(value, Mapping):
         return {str(key): json_safe(item) for key, item in value.items()}
@@ -37,7 +37,7 @@ def json_safe(value: Any) -> Any:
         return int(value)
     if isinstance(value, (float, np.floating)):
         number = float(value)
-        return None if math.isnan(number) else number
+        return number if math.isfinite(number) else None
     if value is None or isinstance(value, str):
         return value
     if isinstance(value, Path):

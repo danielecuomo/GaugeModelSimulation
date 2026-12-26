@@ -107,8 +107,7 @@ def _prepare_system_input(
 ) -> None:
     system = tuple(range(spec.num_system_qubits))
     if protocol.input_mode == "purification":
-        # gauge_simulation.thermal_ite.models pairs system qubit i with the reference qubit at
-        # ``total_qubits - 1 - i``. Preserve that order exactly.
+        # System qubit i is paired with the reference qubit ``total_qubits - 1 - i``.
         for system_qubit, reference_qubit in zip(
             system, reversed(purification_qubits)
         ):
@@ -126,11 +125,11 @@ def _prepare_system_input(
 
 
 def build_tfim_circuit(spec: TFIMSpec, protocol: ITEProtocol) -> CircuitBundle:
-    """Build the circuit with the interaction primitive of gauge_simulation.thermal_ite.models.
+    """Build the TFIM circuit, with one :mod:`~gauge_simulation.circuits.primitive` per term
+    and step.
 
-    ``coherent_reuse`` reproduces the ancilla schedule of :mod:`gauge_simulation.thermal_ite.models`
-    exactly.
-    ``fresh_trajectory`` defers measurement but allocates fresh ancillas for
+    ``coherent_reuse`` keeps one ancilla per term through all steps and measures it once at
+    the end. ``fresh_trajectory`` defers measurement but allocates fresh ancillas for
     every step. ``measure_reset_trajectory`` records and resets the same
     ancillas after every step.
     """

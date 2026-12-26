@@ -96,19 +96,21 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--qubits", type=_positive_int, default=18)
     parser.add_argument("--jobs", type=_positive_int, default=3)
     parser.add_argument("--shots", type=_positive_int, default=4000)
-    parser.add_argument("--null-runs", type=_positive_int, default=300)
-    parser.add_argument("--power-runs", type=_positive_int, default=100)
+    parser.add_argument("--null-runs", type=_positive_int, help="Default 300.")
+    parser.add_argument("--power-runs", type=_positive_int, help="Per rate; default 100.")
     parser.add_argument(
         "--epsilons", type=_rate, nargs="+", default=[0.001, 0.002, 0.003, 0.005]
     )
     parser.add_argument("--alpha", type=_rate, default=0.01, help="Flagging level (power).")
     parser.add_argument("--seed", type=int, default=2026)
-    parser.add_argument("--quick", action="store_true", help="60 null runs, 20 per rate.")
+    parser.add_argument(
+        "--quick", action="store_true", help="Default to 60 null runs and 20 per rate."
+    )
     args = parser.parse_args(argv)
     if args.qubits < max(CORRELATED_PAIR) + 1:
         parser.error(f"--qubits must be at least {max(CORRELATED_PAIR) + 1}.")
-    if args.quick:
-        args.null_runs, args.power_runs = 60, 20
+    args.null_runs = args.null_runs or (60 if args.quick else 300)
+    args.power_runs = args.power_runs or (20 if args.quick else 100)
     return args
 
 

@@ -132,7 +132,7 @@ def test_offline_compile_reproduces_all_to_all_resource_estimates() -> None:
         )
         provider_class.assert_not_called()
 
-    # PROJECT_CONTEXT section 3.6: 2x2 -> 12 qubits / 24 two-qubit gates, 1x6 -> 17 / 32.
+    # All-to-all connectivity: 2x2 -> 12 qubits / 24 two-qubit gates, 1x6 -> 17 / 32.
     assert two_by_two.input_strategy == "random_basis"
     assert two_by_two.num_qubits == 12
     assert set(two_by_two.two_qubit_gates_per_instance) == {24}

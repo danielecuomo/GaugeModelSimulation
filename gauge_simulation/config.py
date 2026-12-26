@@ -10,6 +10,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+import numpy as np
+
 from .models import TFIMSpec
 from .protocols import ITEProtocol
 
@@ -31,6 +33,36 @@ PROVIDER_OPTION_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
 )
 #: Substrings of option names that indicate a credential (case-insensitive).
 SECRET_MARKERS = ("token", "api_key", "apikey", "password", "secret", "credential")
+
+
+def check_shots(shots: Any, name: str = "shots") -> int:
+    """Return ``shots`` as a positive ``int``, else raise ``ValueError``; ``1e4`` is accepted."""
+
+    try:
+        value = int(shots)
+    except (TypeError, ValueError, OverflowError):
+        value = 0
+    if isinstance(shots, (bool, np.bool_)) or value != shots or value <= 0:
+        raise ValueError(f"{name} must be a positive integer; received {shots!r}.")
+    return value
+
+
+def check_seed(seed: Any, name: str = "seed") -> int | None:
+    """Return ``seed`` as a non-negative ``int`` (or ``None``), else raise ``ValueError``."""
+
+    if seed is None:
+        return None
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
+        raise ValueError(f"{name} must be a non-negative integer or None; received {seed!r}.")
+    return int(seed)
+
+
+def check_optimization_level(level: Any) -> int:
+    """Return the transpiler ``level`` as an ``int``, else raise ``ValueError``."""
+
+    if isinstance(level, bool) or not isinstance(level, (int, np.integer)) or not 0 <= level <= 3:
+        raise ValueError(f"optimization_level must be 0, 1, 2, or 3; received {level!r}.")
+    return int(level)
 
 
 class FrozenMapping(Mapping):
@@ -170,10 +202,11 @@ class ExecutionConfig:
         provider = str(self.provider).lower()
         if provider not in PROVIDERS:
             raise ValueError(f"provider must be one of {sorted(PROVIDERS)}.")
-        if self.shots <= 0:
-            raise ValueError("shots must be positive.")
-        if self.optimization_level is not None and self.optimization_level not in range(4):
-            raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+        object.__setattr__(self, "shots", check_shots(self.shots))
+        object.__setattr__(self, "seed", check_seed(self.seed))
+        if self.optimization_level is not None:
+            level = check_optimization_level(self.optimization_level)
+            object.__setattr__(self, "optimization_level", level)
         options = normalize_provider_options(self.provider_options)
         validate_provider_options(provider, dict(options))
         object.__setattr__(self, "provider", provider)
@@ -198,12 +231,17 @@ class ExecutionConfig:
 
 @dataclass(frozen=True)
 class ExperimentConfig:
-    """Complete scientific and execution configuration for one experiment."""
+    """Complete scientific and execution configuration for one experiment.
+
+    ``execution`` is ``None`` for an experiment that was given an executor: its settings are
+    those of the executor, and each ``CircuitExecution`` of the result records the shots, the
+    seed and the device.
+    """
 
     spec: TFIMSpec
     protocol: ITEProtocol
     observable: str = "class_probabilities"
-    execution: ExecutionConfig = ExecutionConfig()
+    execution: ExecutionConfig | None = ExecutionConfig()
 
     def __post_init__(self) -> None:
         observable = str(self.observable).lower()
@@ -273,10 +311,10 @@ def _qubit_list(value: Any, name: str) -> list[int]:
 
 
 def _bit_list(value: Any, name: str) -> list[int]:
-    text = "".join(str(bit) for bit in value) if isinstance(value, list) else str(value)
-    if not text or set(text) - {"0", "1"}:
+    bits = [str(bit) for bit in value] if isinstance(value, list) else list(str(value))
+    if not bits or set(bits) - {"0", "1"}:
         raise ValueError(f"{name} must be a string or list of 0/1 values, got {value!r}.")
-    return [int(bit) for bit in text]
+    return [int(bit) for bit in bits]
 
 
 def _validated_patch(patch: Any, index: int, input_strategy: str) -> dict[str, Any]:
@@ -319,8 +357,8 @@ def _validated_patch(patch: Any, index: int, input_strategy: str) -> dict[str, A
 
 
 def _number(value: Any, name: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{name} must be a number, got {value!r}.")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}.")
     return float(value)
 
 
@@ -380,10 +418,19 @@ def _experiment_bases(bases: Any) -> list[str]:
     return list(dict.fromkeys(bases))
 
 
-def _protocol_fields(protocol: Any) -> dict[str, Any]:
+def _protocol_fields(protocol: Any, beta: float) -> dict[str, Any]:
     if not isinstance(protocol, Mapping) or set(protocol) - _PROTOCOL_FIELDS:
         raise ValueError(f"protocol may only set {sorted(_PROTOCOL_FIELDS)}.")
-    return dict(protocol)
+    fields = dict(protocol)
+    if "steps" in fields:
+        fields["steps"] = _positive_int(fields["steps"], "protocol.steps")
+    for key in ("angle_mapping", "architecture", "input_mode"):
+        if key in fields and not isinstance(fields[key], str):
+            raise ValueError(f"protocol.{key} must be a string, got {fields[key]!r}.")
+    if fields.get("basis_bits") is not None:
+        fields["basis_bits"] = _bit_list(fields["basis_bits"], "protocol.basis_bits")
+    ITEProtocol(beta, **fields)  # raises for values that no circuit can have
+    return fields
 
 
 def _experiment_provider_options(provider: str, options: Any) -> dict[str, Any]:
@@ -417,39 +464,47 @@ def validate_experiment_file(data: Any) -> dict[str, Any]:
     name = _experiment_name(data.get("name"))
     provider = _one_of(data.get("provider"), EXPERIMENT_PROVIDERS, "provider")
     betas = _positive_numbers(data.get("betas"), "betas")
-    input_strategy = _one_of(data.get("input", "measure_plus"), HEAVY_HEX_INPUTS, "input")
+    given = data.get("input")
+    input_strategy = _one_of("measure_plus" if given is None else given, HEAVY_HEX_INPUTS, "input")
     gate_order = _one_of(data.get("gate_order", "pinned"), HEAVY_HEX_GATE_ORDERS, "gate_order")
     patches = _experiment_patches(data.get("patches"), input_strategy)
     heavy = any(patch["type"] == "heavy_hex" for patch in patches)
     backend = _experiment_backend(data.get("backend"), provider, heavy)
     bases = _experiment_bases(data.get("bases", list(_BASES) if heavy else ["z", "x"]))
-    protocol = _protocol_fields(data.get("protocol", {}))
+    protocol = _protocol_fields(data.get("protocol", {}), betas[0])
+    if protocol and all(patch["type"] == "heavy_hex" for patch in patches):
+        raise ValueError(
+            "protocol is only used by rectangular patches: a heavy_hex circuit is always one "
+            "exact_kraus step, and 'input' chooses its input."
+        )
+    if given is not None and not heavy:
+        raise ValueError(
+            "input is only used by heavy_hex patches; rectangular ones take protocol.input_mode."
+        )
     level = data.get("optimization_level")
-    if level is not None and level not in range(4):
-        raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+    if level is not None:
+        level = check_optimization_level(level)
     for key in ("description", "profile", "instance", "notes"):
         if data.get(key) is not None and not isinstance(data[key], str):
             raise ValueError(f"{key} must be a string.")
     if not isinstance(data.get("calibration", True), bool):
         raise ValueError("calibration must be true or false.")
-    seed = data.get("seed", 2026)
-    if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int)):
-        raise ValueError("seed must be an integer or null.")
-    options = _experiment_provider_options(provider, data.get("provider_options") or {})
+    options = data.get("provider_options")
+    options = _experiment_provider_options(provider, {} if options is None else options)
     return {
         "schema": EXPERIMENT_SCHEMA,
         "name": name,
         "description": data.get("description"),
         "provider": provider,
         "backend": backend,
-        "shots": _positive_int(data.get("shots"), "shots"),
-        "seed": seed,
+        "shots": check_shots(data.get("shots")),
+        "seed": check_seed(data.get("seed", 2026)),
         "betas": betas,
         "bases": bases,
         "patches": patches,
         "gamma": _number(data.get("gamma", math.pi / 4), "gamma"),
         "eta": _number(data.get("eta", math.pi / 4), "eta"),
-        "input": input_strategy,
+        "input": input_strategy if heavy else None,
         "gate_order": gate_order,
         "calibration": data.get("calibration", True),
         "exclude": _qubit_list(data.get("exclude", []), "exclude"),
@@ -482,6 +537,9 @@ __all__ = [
     "PROVIDERS",
     "PROVIDER_OPTION_KEYS",
     "SECRET_MARKERS",
+    "check_optimization_level",
+    "check_seed",
+    "check_shots",
     "load_experiment_file",
     "normalize_provider_options",
     "thaw",

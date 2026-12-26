@@ -10,7 +10,14 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from .config import ExecutionConfig, ExperimentConfig, OBSERVABLES, thaw
+from .config import (
+    ExecutionConfig,
+    ExperimentConfig,
+    OBSERVABLES,
+    check_seed,
+    check_shots,
+    thaw,
+)
 from .circuits import build_tfim_circuit
 from .execution import decode_counts
 from .executors import create_executor
@@ -301,8 +308,25 @@ def _command_draw(args) -> int:
 
 
 def _command_classify(args) -> int:
-    counts = json.loads(Path(args.counts).read_text(encoding="utf-8"))
-    bundle = build_tfim_circuit(_spec_from_args(args), _protocol_from_args(args))
+    path = Path(args.counts)
+    counts = json.loads(path.read_text(encoding="utf-8"))
+    bundle = None
+    if isinstance(counts, dict) and isinstance(counts.get("counts"), dict):
+        counts = counts["counts"]  # counts/<basis>.json of a run folder
+        run_dir = path.resolve().parent.parent
+        if (run_dir / "manifest.json").exists():
+            from .runs import Run
+
+            run = Run.load(run_dir)
+            bundle = run.rebuild_bundle()
+            print(
+                f"Model of run {run.run_id!r}: {lattice_label(bundle.spec.lattice)}, "
+                f"beta = {bundle.protocol.beta}, steps = {bundle.protocol.steps}.\n"
+            )
+    if not isinstance(counts, dict):
+        raise ValueError(f"{args.counts} must contain a JSON object of counts.")
+    if bundle is None:
+        bundle = build_tfim_circuit(_spec_from_args(args), _protocol_from_args(args))
     result = decode_counts(bundle, counts)
     output = Path(args.output)
     output.mkdir(parents=True, exist_ok=True)
@@ -561,7 +585,7 @@ def _command_jobs(args) -> int:
 
 # `gauge-ite paper`: the settings a --config file may change (a command-line flag
 # wins over the file, the file over these defaults), and the settings it may only
-# restate, because paper.py fixes them.
+# restate, because the paper workflow fixes them.
 _PAPER_DEFAULTS: dict[str, Any] = {
     "beta_values": (0.0, 0.25, 0.5, 0.75, 1.0),
     "selected_beta": 0.75,
@@ -582,11 +606,18 @@ def _beta_list(values: Any) -> tuple[float, ...]:
     return tuple(float(value) for value in values)
 
 
+def _paper_seed(value: Any) -> int:
+    seed = check_seed(value)
+    if seed is None:
+        raise ValueError("without a seed, the tables would differ in every run")
+    return seed
+
+
 _PAPER_CONVERTERS: dict[str, Any] = {
     "beta_values": _beta_list,
     "selected_beta": float,
-    "shots": int,
-    "seed": int,
+    "shots": check_shots,
+    "seed": _paper_seed,
 }
 
 
@@ -631,8 +662,8 @@ def _command_paper(args) -> int:
         args.output,
         beta_values=tuple(settings["beta_values"]),
         selected_beta=float(settings["selected_beta"]),
-        shots=int(settings["shots"]),
-        seed=int(settings["seed"]),
+        shots=check_shots(settings["shots"]),
+        seed=check_seed(settings["seed"]),
     )
     print(f"Saved paper tables and figures to {Path(args.output).resolve()}")
     return 0
@@ -742,11 +773,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     classify = subparsers.add_parser(
         "classify",
-        help="Decode an existing Qiskit counts JSON file into gauge classes.",
+        help="Decode a JSON file of counts (e.g. counts/<basis>.json of a run) into gauge classes.",
     )
     _add_model_arguments(classify)
     _add_protocol_arguments(classify)
-    classify.add_argument("counts")
+    classify.add_argument(
+        "counts",
+        help="JSON file of counts. For counts/<basis>.json of a run folder the model is the one "
+        "of the run; for any other file the options describe it.",
+    )
     classify.add_argument("--output", default="decoded_counts")
     classify.set_defaults(func=_command_classify)
 

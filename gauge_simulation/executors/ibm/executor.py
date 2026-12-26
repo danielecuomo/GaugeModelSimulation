@@ -7,10 +7,12 @@ import copy
 from typing import Any
 import warnings
 
+import numpy as np
 from qiskit import QuantumCircuit
 from scipy.sparse import SparseEfficiencyWarning
 
 from ...circuits import CircuitBundle, add_final_measurements
+from ...config import check_optimization_level, check_shots
 from ...execution import CircuitExecution
 from ...mitigation import CALIBRATION_PREPARATIONS, measured_qubits
 from ..base import (
@@ -108,10 +110,8 @@ class IBMRuntimeExecutor(BackendExecutor):
         seed_transpiler: int | None = 2026,
         readout_calibration: bool = False,
     ) -> None:
-        if isinstance(shots, bool) or int(shots) <= 0:
-            raise ValueError("shots must be positive.")
-        if optimization_level not in range(4):
-            raise ValueError("optimization_level must be 0, 1, 2, or 3.")
+        self.shots = check_shots(shots)
+        self.optimization_level = check_optimization_level(optimization_level)
         if require_swap_free not in (None, True, False):
             raise ValueError("require_swap_free must be True, False or None (auto).")
         if not isinstance(readout_calibration, bool):
@@ -121,11 +121,9 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "sampler_options must be a mapping of SamplerV2 options, e.g. "
                 "{'default_shots': 4096, 'twirling': {'enable_measure': True}}."
             )
-        self.shots = int(shots)
         self.backend_selection = backend
         self.profile = profile
         self.instance = instance
-        self.optimization_level = int(optimization_level)
         self.hardware_submission_enabled = bool(submit)
         self.initial_layout = _validated_layout(initial_layout)
         self.sampler_options = _plain_mapping(sampler_options) if sampler_options else None
@@ -925,7 +923,7 @@ def _validated_layout(layout: Sequence[int] | None) -> tuple[int, ...] | None:
         raise ValueError("initial_layout must be a sequence of physical qubit indices.")
     values = []
     for qubit in layout:
-        if isinstance(qubit, bool) or int(qubit) != qubit or int(qubit) < 0:
+        if isinstance(qubit, (bool, np.bool_)) or int(qubit) != qubit or int(qubit) < 0:
             raise ValueError(
                 f"initial_layout entries must be non-negative integers; got {qubit!r}."
             )

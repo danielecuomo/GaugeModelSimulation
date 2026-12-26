@@ -322,10 +322,41 @@ def test_experiment_files_are_validated_strictly() -> None:
         ({"schema": "v0"}, "schema must be"),
         ({"betas": [0.0]}, "positive"),
         ({"provider_options": {"noise_model": "a"}}, "Unknown provider option"),
+        ({"betas": [math.nan]}, r"betas\[\] must be a finite number"),
+        ({"gamma": math.inf}, "gamma must be a finite number"),
+        ({"seed": -1}, "seed must be a non-negative integer"),
+        ({"optimization_level": True}, "optimization_level must be 0, 1, 2, or 3"),
+        ({"provider_options": []}, "provider_options must be an object"),
+        ({"protocol": {"steps": 2}}, "protocol is only used by rectangular patches"),
     ]
     for change, message in bad:
         with pytest.raises(ValueError, match=message):
             validate_experiment_file({**base, **change})
+
+    rectangular = {**base, "patches": [{"type": "rectangular", "rows": 1, "cols": 2}]}
+    assert validate_experiment_file({**rectangular, "protocol": {"steps": 2}})["protocol"] == {
+        "steps": 2
+    }
+    bits = {"input_mode": "basis", "basis_bits": "01"}
+    checked = validate_experiment_file({**rectangular, "protocol": bits, "shots": 1e4})
+    assert checked["protocol"] == {"input_mode": "basis", "basis_bits": [0, 1]}
+    assert checked["shots"] == 10000 and isinstance(checked["shots"], int)
+    for change, message in [
+        *(
+            ({"protocol": {"steps": steps}}, "protocol.steps must be a positive integer")
+            for steps in (-2, 2.5, True, "2", None)
+        ),
+        ({"protocol": {"angle_mapping": "cubic"}}, "angle_mapping"),
+        ({"protocol": {"angle_mapping": None}}, "protocol.angle_mapping must be a string"),
+        ({"protocol": {"input_mode": 5}}, "protocol.input_mode must be a string"),
+        ({"protocol": {"architecture": ["coherent_reuse"]}}, "protocol.architecture must be"),
+        ({"shots": 10.5}, "shots must be a positive integer"),
+        ({"protocol": {**bits, "basis_bits": [0, 10]}}, "list of 0/1 values"),
+        ({"input": "zero"}, "input is only used by heavy_hex patches"),
+        ({"input": "measure_plus"}, "input is only used by heavy_hex patches"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            validate_experiment_file({**rectangular, **change})
 
 
 def test_experiment_runner_dry_run_and_planted_rehearsal(tmp_path) -> None:
@@ -468,6 +499,7 @@ def test_run_experiment_script_prints_rows_and_a_preflight_line(tmp_path, capsys
 
 
 @pytest.mark.slow
+@pytest.mark.usefixtures("no_ionq_provider")
 def test_shipped_experiment_files_dry_run_offline(tmp_path) -> None:
     explode = AssertionError("dry run must not submit")
     with mock.patch.object(IBMRuntimeExecutor, "submit_plan", side_effect=explode):
@@ -483,10 +515,9 @@ def test_shipped_experiment_files_dry_run_offline(tmp_path) -> None:
         assert (row["jobs"], row["swap_count"], row["problems"]) == (3, 0, {})
     # 18 jobs x (~1.0 s experiment + ~2.0 s same-job calibration) at 4000 shots on FakeFez
     assert 50.0 < sum(row["qpu_time_estimate_seconds"] for row in pilot) < 60.0
-    with mock.patch("qiskit_ionq.IonQProvider", side_effect=AssertionError("no IonQ provider")):
-        (ionq,) = run_experiment_file(
-            ROOT / "tools" / "configs" / "ionq_2x2_random_basis.json", output_root=tmp_path
-        )
+    (ionq,) = run_experiment_file(
+        ROOT / "tools" / "configs" / "ionq_2x2_random_basis.json", output_root=tmp_path
+    )
     all_stats = load_run(ionq["run_dir"]).manifest.compile_stats
     stats = all_stats["z"]
     assert (stats["num_qubits"], stats["num_instances"]) == (12, 32)

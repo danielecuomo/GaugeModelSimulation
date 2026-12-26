@@ -35,6 +35,7 @@ import sys
 import time
 import warnings
 from dataclasses import dataclass
+from math import inf
 
 import numpy as np
 import pandas as pd
@@ -70,8 +71,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--backend", default="fake_fez", help="fake IBM device (default fake_fez)")
     parser.add_argument("--spins", type=int, default=6, help="honeycomb patch size (default 6)")
     parser.add_argument("--beta", type=float, default=1.0, help="inverse temperature (default 1.0)")
-    parser.add_argument("--shots", type=int, default=20000, help="shots per basis and input")
-    parser.add_argument("--random-inputs", type=int, default=2, help="random basis strings (default 2)")
+    parser.add_argument("--shots", type=int, help="shots per basis and input (default 20000)")
+    parser.add_argument("--random-inputs", type=int, help="random basis strings (default 2)")
     parser.add_argument("--seed", type=int, default=5000, help="simulator seed of the first input")
     parser.add_argument("--input-seed", type=int, default=11, help="seed of the random basis strings")
     parser.add_argument("--no-idle-noise", action="store_true", help="no idle relaxation")
@@ -87,14 +88,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="pinned",
         help="heavy-hex gate order (default pinned; compact: fewest CZ layers, no barriers)",
     )
-    parser.add_argument("--quick", action="store_true", help="4000 shots, no random inputs")
+    parser.add_argument(
+        "--quick", action="store_true", help="default to 4000 shots and no random inputs"
+    )
     parser.add_argument("--terms", action="store_true", help="print per-term ratios")
     parser.add_argument("--output", help="write one CSV row per input and estimator")
     args = parser.parse_args(argv)
-    if args.quick:
-        args.shots, args.random_inputs = 4000, 0
-    if args.shots <= 0 or args.random_inputs < 0 or args.spins <= 0:
-        parser.error("--shots and --spins must be positive, --random-inputs non-negative.")
+    if args.shots is None:
+        args.shots = 4000 if args.quick else 20000
+    if args.random_inputs is None:
+        args.random_inputs = 0 if args.quick else 2
+    if args.shots <= 0 or args.random_inputs < 0 or args.spins <= 0 or not 0 < args.beta < inf:
+        parser.error(
+            "--shots, --spins and --beta must be positive and finite, --random-inputs non-negative."
+        )
     return args
 
 
@@ -148,9 +155,10 @@ def main(argv: list[str] | None = None) -> int:
     target = device.target
     for qubit in embedding.spin_qubits:
         t1 = target.qubit_properties[qubit].t1
+        t1_text = "unknown" if t1 is None else f"{t1 * 1e6:.0f} us"
         print(
             f"  spin qubit {qubit:3d}: P(1|0) {readout.p1_given_0[qubit]:.4f}  "
-            f"P(0|1) {readout.p0_given_1[qubit]:.4f}  T1 {t1 * 1e6:.0f} us"
+            f"P(0|1) {readout.p0_given_1[qubit]:.4f}  T1 {t1_text}"
         )
 
     results: list[InputResult] = []

@@ -20,6 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        extras: ["test,ionq"]
+        include:
+          - python-version: "3.13"
+            extras: "test"  # qiskit-ionq is optional: the package must work without it
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,7 +31,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
       - name: Install
-        run: python -m pip install -e ".[test,ionq]" ruff
+        run: python -m pip install -e ".[${{ matrix.extras }}]" ruff
       - name: Lint (pyflakes rules)
         run: ruff check gauge_simulation tests tools --select F
       - name: Tests (fast suite; slow and hardware markers are excluded by default)

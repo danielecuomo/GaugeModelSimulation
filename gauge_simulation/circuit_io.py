@@ -29,12 +29,18 @@ def save_circuit(
     save_mpl: bool = True,
     fold: int = 160,
 ) -> dict[str, Path | str]:
-    """Save text, QPY, and optional PNG versions of a circuit."""
+    """Save text, QPY, and optional PNG versions of a circuit.
+
+    The files are ``stem`` plus ``.txt``, ``.qpy`` and ``.png``; one of these
+    extensions at the end of ``stem`` is left out first.
+    """
 
     stem = Path(stem)
+    if stem.suffix in (".txt", ".qpy", ".png"):
+        stem = stem.with_suffix("")
     stem.parent.mkdir(parents=True, exist_ok=True)
-    text_path = stem.with_suffix(".txt")
-    qpy_path = stem.with_suffix(".qpy")
+    text_path = stem.with_name(f"{stem.name}.txt")  # with_suffix would cut "beta_0.25"
+    qpy_path = stem.with_name(f"{stem.name}.qpy")
     text_path.write_text(
         str(circuit.draw(output="text", fold=fold)),
         encoding="utf-8",
@@ -48,7 +54,7 @@ def save_circuit(
             import matplotlib.pyplot as plt
 
             figure = circuit.draw(output="mpl", fold=fold, scale=0.65)
-            png_path = stem.with_suffix(".png")
+            png_path = stem.with_name(f"{stem.name}.png")
             figure.savefig(png_path, dpi=220, bbox_inches="tight")
             plt.close(figure)
             result["png"] = png_path

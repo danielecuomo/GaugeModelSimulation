@@ -1,10 +1,12 @@
-# Exact versions tested with Python 3.12.2. NumPy 1.26.4 and SciPy 1.13.1 have no
+# Exact versions tested with Python 3.12. NumPy 1.26.4 and SciPy 1.13.1 have no
 # prebuilt packages for Python 3.13 or later; there, use `pip install -e .` instead.
 
 numpy==1.26.4
 scipy==1.13.1
+pandas==2.2.3
 matplotlib==3.9.2
 psutil==5.9.0
+pylatexenc==2.10
 qiskit==2.3.0
 qiskit-aer==0.17.1
 qiskit-ibm-runtime==0.41.1
