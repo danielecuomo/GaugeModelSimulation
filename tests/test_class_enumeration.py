@@ -81,8 +81,21 @@ def test_class_probabilities_check_their_input() -> None:
     lattice = LATTICES["2x3"]
     with pytest.raises(ValueError, match="Expected 7 average signs"):
         lattice.class_probabilities([0.5] * 6)
+    for class_id in (-1, 4):
+        with pytest.raises(ValueError, match=f"The 4 classes start at 0; received {class_id}"):
+            lattice.class_fluxes(class_id)
     with pytest.raises(ValueError, match=r"2\^25 classes exceed the limit"):
         RectangularLattice(6, 6).class_probabilities([0.5] * 60)
+
+
+@pytest.mark.parametrize("wrong", [2.0, -1.0 - 1e-15, float("nan"), float("inf"), None])
+def test_an_average_sign_must_lie_between_minus_one_and_one(wrong) -> None:
+    ring = RectangularLattice(2, 2)
+    with pytest.raises(ValueError, match=r"Average signs must lie in \[-1, 1\]; got \[[^,]+\]"):
+        ring.class_probabilities([1, wrong, 1, 1])
+    assert ring.class_probabilities([1, 1, 1, 1]).tolist() == [1.0, 0.0]
+    assert ring.class_probabilities([1, -1, 1, 1]).tolist() == [0.0, 1.0]
+    assert ring.class_probabilities([-1, -1, 1, 0]).tolist() == [0.5, 0.5]
 
 
 @pytest.mark.parametrize("name", ["chain", "2x3", "graph"])

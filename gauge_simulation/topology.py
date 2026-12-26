@@ -146,6 +146,8 @@ class _CycleSpaceMixin:
     def class_fluxes(self, class_id: int) -> tuple[int, ...]:
         """Cycle fluxes of a class, the inverse of :meth:`class_id`."""
 
+        if not 0 <= class_id < self.num_classes:
+            raise ValueError(f"The {self.num_classes} classes start at 0; received {class_id}.")
         return tuple(-1 if (class_id >> k) & 1 else 1 for k in range(self.cycle_rank))
 
     @property
@@ -173,6 +175,9 @@ class _CycleSpaceMixin:
         means = np.asarray(sign_means, dtype=float)
         if means.shape != (self.num_edges,):
             raise ValueError(f"Expected {self.num_edges} average signs, received {means.shape}.")
+        valid = np.abs(means) <= 1  # False for NaN
+        if not valid.all():
+            raise ValueError(f"Average signs must lie in [-1, 1]; got {means[~valid].tolist()}.")
         rank = self.cycle_rank
         if rank > _MAX_CYCLE_RANK:
             raise ValueError(f"The 2^{rank} classes exceed the limit of 2^{_MAX_CYCLE_RANK}.")
