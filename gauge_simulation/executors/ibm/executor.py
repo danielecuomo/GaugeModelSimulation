@@ -7,6 +7,7 @@ import copy
 from typing import Any
 import warnings
 
+import numpy as np
 from qiskit import QuantumCircuit
 from scipy.sparse import SparseEfficiencyWarning
 
@@ -922,7 +923,7 @@ def _validated_layout(layout: Sequence[int] | None) -> tuple[int, ...] | None:
         raise ValueError("initial_layout must be a sequence of physical qubit indices.")
     values = []
     for qubit in layout:
-        if isinstance(qubit, bool) or int(qubit) != qubit or int(qubit) < 0:
+        if isinstance(qubit, (bool, np.bool_)) or int(qubit) != qubit or int(qubit) < 0:
             raise ValueError(
                 f"initial_layout entries must be non-negative integers; got {qubit!r}."
             )

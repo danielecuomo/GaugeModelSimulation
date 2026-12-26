@@ -454,12 +454,7 @@ class IonQExecutor(BackendExecutor):
         provider: Any = None,
     ) -> None:
         self.shots = check_shots(shots)
-        if (
-            isinstance(input_instances, bool)
-            or int(input_instances) != input_instances
-            or int(input_instances) <= 0
-        ):
-            raise ValueError("input_instances must be a positive integer.")
+        self.input_instances = check_shots(input_instances, "input_instances")
         mixed = str(mixed_input).lower()
         if mixed not in MIXED_INPUTS:
             raise ValueError(
@@ -482,7 +477,6 @@ class IonQExecutor(BackendExecutor):
 
         self.noise_model = self._validated_noise_model(noise_model)
         self.error_mitigation = self._validated_error_mitigation(error_mitigation)
-        self.input_instances = int(input_instances)
         self.mixed_input = mixed
         self.hardware_submission_enabled = bool(submit)
         self.seed = seed

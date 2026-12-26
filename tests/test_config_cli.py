@@ -30,6 +30,7 @@ from gauge_simulation.executors import (
     IonQExecutor,
     create_executor,
 )
+from gauge_simulation.executors.inputs import split_shots
 from gauge_simulation.executors.quantinuum import QuantinuumExecutor
 from gauge_simulation.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
 from gauge_simulation.planted import PlantedExecutor
@@ -109,11 +110,29 @@ SETTINGS = {
 }
 
 
-@pytest.mark.parametrize("shots", [0, -1, True, 10.5, float("nan"), float("inf"), "100", None])
+NO_POSITIVE_INTEGER = [0, -1, True, np.True_, np.False_, 10.5, float("nan"), float("inf"), "100"]
+
+
+@pytest.mark.parametrize("shots", [*NO_POSITIVE_INTEGER, None])
 @pytest.mark.parametrize("name", SETTINGS)
 def test_shots_must_be_a_positive_integer(name, shots) -> None:
     with pytest.raises(ValueError, match="shots must be a positive integer"):
         SETTINGS[name](shots=shots)
+
+
+@pytest.mark.parametrize("number", [*NO_POSITIVE_INTEGER, None])
+def test_the_number_of_inputs_must_be_a_positive_integer(number) -> None:
+    with pytest.raises(ValueError, match="input_instances must be a positive integer"):
+        IonQExecutor(input_instances=number)
+    with pytest.raises(ValueError, match="instances must be a positive integer"):
+        split_shots(100, number)
+
+
+def test_a_qubit_of_the_layout_must_not_be_a_boolean() -> None:
+    for layout in ([False, True], [np.False_, np.True_]):
+        with pytest.raises(ValueError, match="initial_layout entries must be non-negative int"):
+            IBMRuntimeExecutor(initial_layout=layout)
+    assert IBMRuntimeExecutor(initial_layout=np.arange(3)).initial_layout == (0, 1, 2)
 
 
 @pytest.mark.parametrize("name", SETTINGS)

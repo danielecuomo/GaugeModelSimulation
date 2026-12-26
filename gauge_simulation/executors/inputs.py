@@ -38,10 +38,7 @@ def split_shots(shots: int, instances: int) -> tuple[int, ...]:
     """
 
     shots = check_shots(shots)
-    if isinstance(instances, bool) or int(instances) != instances or int(instances) <= 0:
-        raise ValueError(f"instances must be a positive integer; got {instances!r}.")
-    instances = int(instances)
-    count = min(instances, shots)
+    count = min(check_shots(instances, "instances"), shots)
     base, remainder = divmod(shots, count)
     return tuple(base + (1 if index < remainder else 0) for index in range(count))
 

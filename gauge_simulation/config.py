@@ -35,15 +35,15 @@ PROVIDER_OPTION_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
 SECRET_MARKERS = ("token", "api_key", "apikey", "password", "secret", "credential")
 
 
-def check_shots(shots: Any) -> int:
+def check_shots(shots: Any, name: str = "shots") -> int:
     """Return ``shots`` as a positive ``int``, else raise ``ValueError``; ``1e4`` is accepted."""
 
     try:
         value = int(shots)
     except (TypeError, ValueError, OverflowError):
         value = 0
-    if isinstance(shots, bool) or value != shots or value <= 0:
-        raise ValueError(f"shots must be a positive integer; received {shots!r}.")
+    if isinstance(shots, (bool, np.bool_)) or value != shots or value <= 0:
+        raise ValueError(f"{name} must be a positive integer; received {shots!r}.")
     return value
 
 
