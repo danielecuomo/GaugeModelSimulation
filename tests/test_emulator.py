@@ -302,3 +302,6 @@ def test_emulator_names_reject_unknown_schedules() -> None:
     # The Python constructor names its ASAP bracket the same way.
     assert DeviceLikeEmulator(FakeManilaV2(), scheduling="asap").name == "emulator_fake_manila_asap"
     assert DeviceLikeEmulator(FakeManilaV2(), scheduling="asap", name="mine").name == "mine"
+    for options in ({"readout": "none"}, {"idle_noise": False}, {"gate_noise": False}):
+        emulator = DeviceLikeEmulator(FakeManilaV2(), scheduling="asap", **options)
+        assert emulator.name == "emulator_fake_manila_asap_custom"

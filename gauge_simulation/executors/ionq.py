@@ -152,6 +152,52 @@ def _transpile_batch(circuits: Sequence[QuantumCircuit], **options: Any) -> list
     return list(compiled) if isinstance(compiled, list) else [compiled]
 
 
+def _instance_totals(
+    rows: Sequence[Mapping[str, Any]], job_groups: Sequence[Sequence[int]]
+) -> dict[str, Any]:
+    """The numbers of a dry run that depend on which input instances are sent."""
+
+    gates = [row["two_qubit_gate_count"] for row in rows]
+    return {
+        "shots": sum(row["shots"] for row in rows),
+        "num_instances": len(rows),
+        "num_jobs": len(job_groups),
+        "job_groups": [list(group) for group in job_groups],
+        "num_qubits": max(row["num_qubits"] for row in rows),
+        "two_qubit_gates_per_instance": max(gates),
+        "two_qubit_gates_total": sum(gates),
+        "max_depth": max(row["depth"] for row in rows),
+        "instances": list(rows),
+    }
+
+
+def stats_of_groups(
+    stats: Mapping[str, Any], metadata: Mapping[str, Any], group_indices: Sequence[int]
+) -> dict[str, Any]:
+    """The dry run ``stats`` of a basis, for only some jobs of its saved record.
+
+    ``metadata`` is the record's: the jobs repeat its instances and shots. Without all of
+    these instances in ``stats``, only the numbers that the record contains are returned.
+    """
+
+    groups = [metadata["job_groups"][index] for index in group_indices]
+    shots = {index: metadata["instance_shots"][index] for group in groups for index in group}
+    rows = [
+        {**row, "shots": shots[row["index"]]}
+        for row in stats.get("instances", ())
+        if row["index"] in shots
+        and row["basis_bits"] == metadata["instance_basis_bits"][row["index"]]
+    ]
+    if len(rows) == len(shots):
+        return {**stats, **_instance_totals(rows, groups)}
+    return {
+        "shots": sum(shots.values()),
+        "num_instances": len(shots),
+        "num_jobs": len(groups),
+        "job_groups": groups,
+    }
+
+
 @dataclass(frozen=True)
 class IonQPlan:
     """Offline dry run for an IonQ submission: one :class:`CompiledPlan` per input instance."""
@@ -205,7 +251,6 @@ class IonQPlan:
                     "dynamic": plan.dynamic,
                 }
             )
-        gates = self.two_qubit_gates_per_instance
         return {
             "provider": "ionq",
             "backend": self.backend_name,
@@ -214,18 +259,10 @@ class IonQPlan:
             "input_strategy": self.input_strategy,
             "noise_model": self.noise_model,
             "error_mitigation": self.error_mitigation,
-            "shots": self.shots,
             "seed": self.seed,
             "target": self.target,
             "dynamic": self.dynamic,
-            "num_instances": len(self.instances),
-            "num_jobs": self.num_jobs,
-            "job_groups": [list(group) for group in self.job_groups],
-            "num_qubits": self.num_qubits,
-            "two_qubit_gates_per_instance": max(gates),
-            "two_qubit_gates_total": int(sum(gates)),
-            "max_depth": max(plan.depth for plan in self.instances),
-            "instances": per_instance,
+            **_instance_totals(per_instance, self.job_groups),
             "problems": list(self.problems),
             "metadata": dict(self.metadata),
         }

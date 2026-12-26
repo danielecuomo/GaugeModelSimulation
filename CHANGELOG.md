@@ -44,6 +44,9 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 - Readout-error mitigation, a correlated-flip diagnostic, and `DeviceLikeEmulator`.
 - Run directories (`Run`), `gauge-ite heavy-hex`, `gauge-ite jobs`, and the `run` options
   `--dry-run`, `--format`, and `--provider-option`.
+- `gauge-ite jobs submit` sends the jobs that a saved run still needs, and `gauge-ite jobs
+  list` shows the runs of a folder. In Python, `executor_for_run(manifest, submit=True)`
+  gives the executor for it.
 - General lattices (`GraphLattice`) and the closed-form planted reference model
   (`PlantedExecutor`).
 - Reproduction of Adisa & Cuomo (2026): `gauge-ite paper`, three notebooks
@@ -55,3 +58,8 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 ### Changed
 
 - `CITATION.cff` is valid CFF 1.2.0 and lists Adisa & Cuomo (2026) as a reference.
+- With `rerun`, a run on a local backend simulates only the bases it names and those without
+  counts. It simulated all bases again.
+- A `DeviceLikeEmulator` with other noise options than the default is called
+  `emulator_<device>_custom`. To continue a run that an earlier version saved with such an
+  emulator, give it the old name: `name="emulator_<device>"`.

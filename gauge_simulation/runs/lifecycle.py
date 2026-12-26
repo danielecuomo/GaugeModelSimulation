@@ -364,8 +364,11 @@ def _submission_plan(
     ``rerun`` submits the whole basis again.
     """
 
+    if run.manifest.local_backend:
+        # Every basis; with ``rerun``, those it names and those without stored counts.
+        return not rerun or basis in rerun or not run.has_counts(basis), None
     record = run.manifest.job(basis)
-    if record is None or run.manifest.local_backend or basis in rerun:
+    if record is None or basis in rerun:
         return True, None
     n_groups = _record_group_count(record)
     if n_groups == 1:
@@ -688,7 +691,8 @@ def submit_run(
     or done, repeating the same call submits nothing.  ``rerun=[basis]`` submits
     the whole basis again even when its jobs are live or done.  Replaced job ids
     stay in ``metadata["replaced_job_ids"]``.  Local runs submit every basis:
-    their results live only in this session.
+    their results live only in this session.  With ``rerun`` they submit only the
+    bases it names and those without stored counts.
 
     The run directory decides the settings of its jobs (shots, seeds, input
     instances, noise model, error mitigation, compile and sampler options), so the
@@ -777,6 +781,70 @@ def submit_run(
     return jobs
 
 
+def bases_to_submit(
+    run: Run,
+    *,
+    resubmit: Sequence[str] = (),
+    rerun: Sequence[str] = (),
+    executor: Any = None,
+) -> dict[str, list[int] | None]:
+    """The bases that :func:`submit_run` would send now; nothing is sent.
+
+    The value is the list of job groups to repeat, or ``None`` for the whole basis. As
+    in :func:`submit_run`, a job that the provider may already have accepted raises
+    ``ValueError`` until its basis is named in ``resubmit``. So does, if ``executor`` is
+    given, a job whose settings it cannot repeat. The answer is for ``run`` as it was
+    loaded: call ``run.reload()`` first if another session may have changed it.
+    """
+
+    again = {check_basis(basis) for basis in resubmit}
+    whole = {check_basis(basis) for basis in rerun}
+    unknown = sorted((again | whole) - set(run.manifest.bases))
+    if unknown:
+        raise ValueError(f"Run {run.run_id!r} does not have the bases {unknown}.")
+    chosen = {}
+    for basis in run.manifest.bases:
+        submit, groups = _submission_plan(run, basis, again, whole)
+        if submit:
+            chosen[basis] = groups
+    if executor is not None:
+        _sending_executors(run, executor, list(chosen), whole)
+    return chosen
+
+
+def stats_to_submit(
+    run: Run, needed: Mapping[str, list[int] | None], *, rerun: Sequence[str] = ()
+) -> dict[str, dict[str, Any]]:
+    """The ``compile_stats`` of what :func:`bases_to_submit` returned as ``needed``.
+
+    ``shots``, ``num_jobs`` and, for IonQ, all numbers of the input instances are those of the
+    jobs that would be sent, not of the whole basis. A retry keeps the settings of the job it
+    replaces, which had circuits of its own if anything but the shots differs from the dry
+    run: their other numbers are left out, because they are not known.
+    """
+
+    from ..executors.ionq import stats_of_groups
+
+    created = _created_settings(run.manifest)
+    whole = {check_basis(basis) for basis in rerun}
+    result = {}
+    for basis, groups in needed.items():
+        repeated = basis in whole or run.manifest.local_backend
+        settings = created if repeated else _saved_settings(run, basis)
+        changed = {
+            name for name, value in created.items() if _clean(settings.get(name)) != _clean(value)
+        }
+        stats = {} if changed - {"shots"} else dict(run.manifest.compile_stats.get(basis, {}))
+        stats["shots"] = settings["shots"]
+        if groups is not None:  # the jobs of a saved record; perhaps not all of the basis
+            stats["num_jobs"] = len(groups)
+            metadata = run.manifest.job(basis).metadata
+            if "instance_shots" in metadata:
+                stats = stats_of_groups(stats, metadata, groups)
+        result[basis] = stats
+    return result
+
+
 def write_counts(run: Run, execution: CircuitExecution) -> Path:
     """Store an execution's canonical counts in ``counts/<basis>.json``."""
 
@@ -797,18 +865,47 @@ def write_counts(run: Run, execution: CircuitExecution) -> Path:
     return path
 
 
-def executor_for_run(
-    manifest: RunManifest, *, profile: str | None = None, instance: str | None = None
-) -> Any:
-    """Executor that retrieves this run's jobs by id (submission stays locked).
+def _backend_can_be_rebuilt(manifest: RunManifest) -> bool:
+    """Whether the name of the run's backend is enough to build it again.
 
-    IBM uses ``profile``/``instance`` when given, else the names recorded in
-    the manifest; IonQ reads ``IONQ_API_KEY`` when a job is retrieved.
+    A local one can be any object, even with the name of a device.
     """
 
-    from ..executors.factory import executor_for_manifest
+    from ..executors.ibm.backends import local_backend_selection
 
-    return executor_for_manifest(manifest, profile=profile, instance=instance)
+    return not manifest.local_backend or local_backend_selection(manifest.backend) is not None
+
+
+def executor_for_run(
+    manifest: RunManifest,
+    *,
+    profile: str | None = None,
+    instance: str | None = None,
+    submit: bool = False,
+) -> Any:
+    """Executor for this run's jobs: it retrieves them by id, and submits them if asked to.
+
+    IBM uses ``profile``/``instance`` when given, else the names recorded in
+    the manifest; IonQ reads ``IONQ_API_KEY`` when it contacts the provider.
+    Submission stays locked unless ``submit=True``. The executor then has the
+    settings the run was created with, so ``run.submit(executor)`` sends the run
+    that was reviewed. Raises ``ValueError`` for other providers.
+    """
+
+    from ..executors.factory import executor_class_for_provider, executor_for_manifest
+
+    restores = hasattr(executor_class_for_provider(manifest.provider), "with_run_settings")
+    if submit and not (restores and _backend_can_be_rebuilt(manifest)):
+        raise ValueError(
+            f"A run of provider {manifest.provider!r} on {manifest.backend!r} cannot be submitted "
+            "from its folder alone. Use run.submit(executor) in Python, with an executor like the "
+            "one that created it."
+        )
+    executor = executor_for_manifest(manifest, profile=profile, instance=instance)
+    if submit:
+        executor = executor.with_run_settings(_created_settings(manifest))
+        executor.hardware_submission_enabled = True
+    return executor
 
 
 def _with_error(metadata: Mapping[str, Any], exc: Exception) -> dict[str, Any]:
