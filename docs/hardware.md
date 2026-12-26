@@ -22,9 +22,11 @@ the planted model, Aer) until you pass `--submit`.
   are created under the profile's instance; agree on it with the project
   owner like a submission.
 - `submit_plan` and `server_dry_run` reject plans whose backend disagrees with
-  the executor's explicit backend selection before creating a sampler, and
-  `backend="auto"` pins one IBM device for all bases of a run so every basis
-  shares one calibration snapshot.
+  the executor's explicit backend selection before creating a sampler.
+- `backend="auto"` chooses the least busy IBM device once per run directory and
+  once per `GaugeITEExperiment`, and measures all their bases on it. The bases of
+  a run also share one calibration snapshot. A direct call of `executor.run` or
+  `executor.submit` chooses again every time, so name the device there.
 
 ## IBM heavy-hex runbook
 
@@ -68,19 +70,27 @@ the planted model, Aer) until you pass `--submit`.
      compact human-readable summary table, also available on `gauge-ite jobs`
      and `gauge-ite run --dry-run`).
 
-   **Broken couplers.** IBM calibrations report a coupler whose two-qubit gate
-   failed calibration with error 1.0; the FakeFez snapshot has 7 of 176, e.g.
-   CZ(106,107). The placement (`heavy_hex.faulty_components`) never puts a
-   gate on a coupler with error at least 0.5 or one the backend properties
-   flag, and never uses a qubit with readout error at least 0.25 or one the
-   properties flag. A bond whose bridge qubit sits on a broken coupler is not
-   available, so two hexagons merge into a 10-cycle there. Before this
-   check, the 14-spin FakeFez patch put its bond (105,107) on CZ(106,107);
-   on the device-like emulator that correlator came out at −0.04 to −0.12
-   times its exact value, i.e. the term was lost. Calibrations change daily,
-   so a layout saved on an earlier calibration can go stale: `compile` lists
-   gates on broken couplers and flagged qubits under `problems` and refuses
-   heavy-hex plans that have any. Re-embed on the day of the run.
+   **Broken couplers and qubits.** IBM calibrations report a coupler whose
+   two-qubit gate failed calibration with error 1.0; the FakeFez snapshot has
+   7 of 176, e.g. CZ(106,107). The same happens to the one-qubit gates of a
+   qubit, e.g. qubit 72 of FakeStrasbourg. The placement
+   (`heavy_hex.faulty_components`) never puts a gate on a coupler with error
+   at least 0.5 or one the backend properties flag, and never uses a qubit
+   with a one-qubit gate error of at least 0.5, with readout error at least
+   0.25, or one the properties flag. Couplers given as `faulty_couplers=[(a,
+   b), ...]` (Python) are avoided as well. A bond whose bridge qubit sits on
+   a broken coupler is not available, so two hexagons merge into a 10-cycle
+   there. Before this check, the 14-spin FakeFez patch put its bond (105,107)
+   on CZ(106,107); on the device-like emulator that correlator came out at
+   −0.04 to −0.12 times its exact value, i.e. the term was lost. Calibrations
+   change daily, so a layout saved on an earlier calibration can go stale:
+   `compile` lists gates on broken couplers and faulty qubits under
+   `problems` and refuses heavy-hex plans that have any. A plan compiled
+   earlier is checked again on the current calibration right before it is
+   sent: `submit_plan` and `server_dry_run` refuse it if a coupler or qubit
+   that it uses broke since. `submit_run` then compiles it again, and refuses it
+   if it still uses that part, as heavy-hex plans do, and usually those with a
+   fixed `initial_layout`. Re-embed on the day of the run.
 
 3. **Check the plan** (JSON on stdout):
    - `embedding`: spin qubits, bond ancillas, field qubits and `physical_layout`
@@ -392,7 +402,7 @@ keys.
 | `input` | no | heavy-hex input `measure_plus`, `zero` or `basis` (`measure_plus`) |
 | `gate_order` | no | heavy-hex gate order `pinned` or `compact` (`pinned`) |
 | `gamma`, `eta` | no | uniform couplings (pi/4) |
-| `calibration` | no | calibration-aware embedding (true); broken couplers are avoided either way |
+| `calibration` | no | calibration-aware embedding (true); broken couplers and faulty qubits are avoided either way |
 | `exclude` | no | device qubits never used ([]) |
 | `optimization_level` | no | transpiler level (provider default) |
 | `protocol` | no | ITEProtocol fields for rectangular patches (`steps`, `angle_mapping`, ...) |
@@ -520,8 +530,11 @@ with the executor you pass.
 
 IBM circuits of a loaded run are compiled again, with the saved options and
 transpiler seed, for the run's own backend (never a device `backend='auto'` would
-pick now). Without a fixed layout, a new calibration can move them to other qubits;
-heavy-hex bundles and `initial_layout` fix it.
+pick now). As at the first submission, a device that is not operational, is too
+small, or lacks the mid-circuit operations of the circuit is refused. Without a fixed
+layout, a new calibration can move the circuits to other qubits; heavy-hex bundles and
+`initial_layout` fix it. In the session that created the run, its circuits are sent as
+they are, unless a coupler or qubit that they use broke since.
 
 **Results are read with what their job ran.** If the circuits of an IBM job differ from
 those of the dry run, because a retry moved or `rerun` used another layout, they are

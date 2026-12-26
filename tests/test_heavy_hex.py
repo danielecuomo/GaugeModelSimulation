@@ -6,16 +6,22 @@ from collections.abc import Sequence
 from dataclasses import replace
 import json
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from qiskit import transpile
 from qiskit.circuit.library import CZGate
 from qiskit.circuit import Measure
-from qiskit.transpiler import InstructionProperties, PassManager, Target
+from qiskit.transpiler import CouplingMap, InstructionProperties, PassManager, Target
 from qiskit.transpiler.passes import ALAPScheduleAnalysis, ASAPScheduleAnalysis, PadDelay
 from qiskit_aer import AerSimulator
-from qiskit_ibm_runtime.fake_provider import FakeFez, FakeSherbrooke, FakeTorino
+from qiskit_ibm_runtime.fake_provider import (
+    FakeFez,
+    FakeSherbrooke,
+    FakeStrasbourg,
+    FakeTorino,
+)
 
 from gauge_simulation import ITEProtocol, PlantedExecutor
 from gauge_simulation.backends import (
@@ -80,6 +86,10 @@ def _embedding(name: str, num_spins: int) -> HoneycombEmbedding:
         backend = _backend(name)
         _CACHE[key] = embed_honeycomb(backend, num_spins, qubit_error=qubit_error_scores(backend))
     return _CACHE[key]
+
+
+def _pairs(couplers) -> set[tuple[int, int]]:
+    return {(min(a, b), max(a, b)) for a, b in couplers}
 
 
 def test_coupling_edges_and_error_scores() -> None:
@@ -204,38 +214,69 @@ def test_faulty_components_follow_the_calibration() -> None:
     assert len(faulty_components(fez, max_readout_error=0.0)[0]) == fez.num_qubits
     assert faulty_components(coupling_edges_from_backend(fez)) == (frozenset(), frozenset())
 
-    # Explicit faulty couplers work with plain edges too.
+    # Here the one-qubit gates of a qubit are broken, on a real calibration.
+    strasbourg = FakeStrasbourg()
+    assert strasbourg.target["sx"][(72,)].error == 1.0
+    assert faulty_components(strasbourg)[0] == {72}
+    assert 72 not in HoneycombEmbedding.from_backend(strasbourg, 14).physical_qubits
+
+
+def test_given_faulty_couplers_add_to_those_of_the_calibration() -> None:
+    fez = _backend("fake_fez")
+    broken = faulty_components(fez)[1]
+    cut = max(_pairs(embed_honeycomb(fez, 24).interaction_edges()))
+    for given in ([cut], [cut[::-1]], np.array([cut])):
+        rerouted = embed_honeycomb(fez, 24, faulty_couplers=given)
+        assert not _pairs(rerouted.interaction_edges()) & (broken | {cut})
+
+    # Plain edges carry no calibration: there only the given couplers are avoided.
     edges = coupling_edges_from_backend(fez)
-    first = embed_honeycomb(edges, 6)
-    spin = first.spin_qubits[first.edges[0][0]]
-    cut = (min(spin, first.bond_ancillas[0]), max(spin, first.bond_ancillas[0]))
+    assert _pairs(embed_honeycomb(edges, 24).interaction_edges()) & broken
+    cut = min(_pairs(embed_honeycomb(edges, 6).interaction_edges()))
     rerouted = embed_honeycomb(edges, 6, faulty_couplers=[cut])
-    assert cut in {(min(a, b), max(a, b)) for a, b in first.interaction_edges()}
-    assert cut not in {(min(a, b), max(a, b)) for a, b in rerouted.interaction_edges()}
-    assert rerouted.cycle_rank == 1
+    assert cut not in _pairs(rerouted.interaction_edges()) and rerouted.cycle_rank == 1
 
 
-def test_layout_on_a_coupler_that_broke_since_is_flagged_and_refused() -> None:
+def test_a_single_spin_is_placed_next_to_a_qubit_for_its_field() -> None:
+    """Excluded qubits may isolate some spins, as long as another one keeps a neighbour."""
+
+    edges = coupling_edges_from_backend(_backend("fake_fez"))
+    first = embed_honeycomb(edges, 1)
+    around = {q for edge in edges if first.spin_qubits[0] in edge for q in edge}
+    moved = embed_honeycomb(edges, 1, exclude=around - set(first.spin_qubits))
+    assert moved.spin_qubits != first.spin_qubits and moved.free_field_ancillas
+
+    star = [(0, 1), (0, 2), (0, 3)]
+    assert embed_honeycomb(star, 1, exclude=[1, 2]).field_ancillas == (3,)
+    with pytest.raises(ValueError, match="No connected set of 1 spin"):
+        embed_honeycomb(star, 1, exclude=[1, 2, 3])
+
+
+@pytest.mark.parametrize(
+    "gate, reason", [("cz", "broken coupler"), ("sx", "faulty")], ids=["coupler", "qubit"]
+)
+def test_layout_on_hardware_that_broke_since_is_flagged_and_refused(gate, reason) -> None:
     pilot = _embedding("fake_fez", 6)
-    spin = pilot.spin_qubits[pilot.edges[0][0]]
-    ancilla = pilot.bond_ancillas[0]
-    cut = (min(spin, ancilla), max(spin, ancilla))
+    spin, ancilla = pilot.spin_qubits[pilot.edges[0][0]], pilot.bond_ancillas[0]
     broken = FakeFez()  # a fresh copy: the cached backend stays intact
-    for qargs in (cut, cut[::-1]):
-        duration = broken.target["cz"][qargs].duration
+    for qargs in [(spin,)] if gate == "sx" else [(spin, ancilla), (ancilla, spin)]:
+        duration = broken.target[gate][qargs].duration
         broken.target.update_instruction_properties(
-            "cz", qargs, InstructionProperties(error=1.0, duration=duration)
+            gate, qargs, InstructionProperties(error=1.0, duration=duration)
         )
-    assert cut in faulty_components(broken)[1]
+    qubits, couplers = faulty_components(broken)
+    assert qubits == ({spin} if gate == "sx" else set())
+    assert (_pairs([(spin, ancilla)]) <= couplers) == (gate == "cz")
 
     problems = check_layout_on_backend(pilot, broken)
-    assert len(problems) == 1 and "broken coupler" in problems[0]
+    assert len(problems) == 1 and reason in problems[0]
     moved = embed_honeycomb(broken, 6, qubit_error=qubit_error_scores(broken))
-    assert cut not in {(min(a, b), max(a, b)) for a, b in moved.interaction_edges()}
+    assert not _pairs(moved.interaction_edges()) & couplers
+    assert not set(moved.physical_qubits) & qubits
     assert check_layout_on_backend(moved, broken) == []
 
     bundle = build_heavy_hex_bundle(pilot, pilot.spec(), 1.0, input_strategy="zero")
-    with pytest.raises(ValueError, match="broken couplers"):
+    with pytest.raises(ValueError, match=reason):
         IBMRuntimeExecutor(backend=broken, optimization_level=1).compile(bundle, "z")
 
 
@@ -601,6 +642,23 @@ def test_layout_built_for_fez_is_rejected_on_torino() -> None:
     assert check_layout_on_backend(generic, _backend("fake_fez")) == [
         "The bundle has no physical_layout; nothing to check."
     ]
+
+
+def test_an_instruction_listed_for_the_whole_device_works_on_every_qubit() -> None:
+    """A Target may name ``measure`` once, without qubits; then every qubit can be measured."""
+
+    star = [(0, 1), (0, 2), (0, 3)]
+    target = Target(num_qubits=4)
+    target.add_instruction(CZGate(), {pair: None for pair in star})
+    simulator = SimpleNamespace(
+        name="simulator", num_qubits=4, target=target, coupling_map=CouplingMap(star)
+    )
+    embedding = embed_honeycomb(star, 1)
+    assert check_layout_on_backend(embedding, simulator) == [
+        "simulator does not support measurement."
+    ]
+    target.add_instruction(Measure())
+    assert check_layout_on_backend(embedding, simulator) == []
 
 
 def _class_agreement(bundle, counts, expected) -> float:

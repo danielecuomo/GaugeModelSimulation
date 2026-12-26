@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 import math
+import time
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from qiskit import QuantumCircuit
 
-from ...heavy_hex import MAX_COUPLER_ERROR, faulty_components
+from ...heavy_hex import MAX_COUPLER_ERROR, MAX_QUBIT_GATE_ERROR, faulty_components
 from ..base import active_qubits
 
 #: Snake-case names resolved to ``qiskit_ibm_runtime.fake_provider`` classes
@@ -27,6 +29,10 @@ FAKE_BACKENDS: Mapping[str, str] = {
 EMULATOR_PREFIX = "emulator:"
 # Idle-time placement of ``"emulator:<device>:<scheduling>"`` names; the first is the default.
 EMULATOR_SCHEDULING = ("alap", "asap")
+
+#: Seconds before :func:`refresh_calibration` asks for the calibration of a device again.
+CALIBRATION_MAX_AGE = 60.0
+_calibration_read: WeakKeyDictionary[Any, float] = WeakKeyDictionary()
 
 
 def _json_number(value: Any) -> float | None:
@@ -187,16 +193,32 @@ def check_native_layout(
     return problems
 
 
+def refresh_calibration(backend: Any) -> None:
+    """Read the current calibration of an IBM device, at most once a minute.
+
+    The backend object of a device keeps the calibration that it read first. A local
+    backend has a fixed one.
+    """
+
+    if is_local_backend(backend) or not callable(getattr(backend, "refresh", None)):
+        return
+    now = time.monotonic()
+    if now - _calibration_read.get(backend, -math.inf) >= CALIBRATION_MAX_AGE:
+        backend.refresh()
+        _calibration_read[backend] = now
+
+
 def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]:
     """List uses of broken couplers and faulty qubits in a transpiled circuit.
 
     Broken couplers and faulty qubits are those of
     :func:`~gauge_simulation.heavy_hex.faulty_components`
     without its readout threshold: couplers whose calibrated two-qubit error
-    is at least ``MAX_COUPLER_ERROR`` (IBM reports a broken coupler with error
-    1.0) or that the backend properties flag, and qubits the properties flag.
-    A gate on a broken coupler wipes out its term, so a layout saved on an
-    earlier calibration must be checked again before it runs.
+    is at least ``MAX_COUPLER_ERROR`` and qubits with a one-qubit gate error of
+    at least ``MAX_QUBIT_GATE_ERROR`` (IBM reports broken gates with error 1.0),
+    and those the backend properties flag. A gate on a broken coupler wipes out
+    its term, so a layout saved on an earlier calibration must be checked again
+    before it runs.
     """
 
     flagged, broken = faulty_components(backend, max_readout_error=math.inf)
@@ -221,7 +243,10 @@ def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]
     if flagged:
         on_faulty = sorted(set(active_qubits(compiled)) & set(flagged))
         if on_faulty:
-            problems.append(f"active qubits flagged faulty by the backend: {on_faulty}")
+            problems.append(
+                f"active qubits that are faulty (one-qubit gate error >= {MAX_QUBIT_GATE_ERROR} "
+                f"or flagged faulty): {on_faulty}"
+            )
     return problems
 
 

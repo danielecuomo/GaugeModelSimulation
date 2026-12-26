@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 import copy
+import math
 from typing import Any
 import warnings
 
@@ -12,6 +13,7 @@ from scipy.sparse import SparseEfficiencyWarning
 
 from ...circuits import CircuitBundle, add_final_measurements
 from ...execution import CircuitExecution
+from ...heavy_hex import faulty_components
 from ...mitigation import CALIBRATION_PREPARATIONS, measured_qubits
 from ..base import (
     BackendExecutor,
@@ -21,9 +23,11 @@ from ..base import (
     backend_name,
     basis_seed,
     check_basis,
+    check_seed,
     is_dynamic_circuit,
     job_status_name,
     raw_job_id,
+    transpiler_seed,
     two_qubit_gate_count,
     two_qubit_gate_counts,
 )
@@ -38,6 +42,7 @@ from .backends import (
     parse_emulator_name,
     plan_qpu_seconds,
     qpu_time_estimate,
+    refresh_calibration,
     supports_dynamic_circuits,
 )
 from .calibration import (
@@ -128,9 +133,9 @@ class IBMRuntimeExecutor(BackendExecutor):
         self.optimization_level = int(optimization_level)
         self.hardware_submission_enabled = bool(submit)
         self.initial_layout = _validated_layout(initial_layout)
-        self.sampler_options = _plain_mapping(sampler_options) if sampler_options else None
+        self.sampler_options = _checked_sampler_options(sampler_options)
         self.require_swap_free = require_swap_free
-        self.seed_transpiler = seed_transpiler
+        self.seed_transpiler = check_seed(seed_transpiler, "seed_transpiler")
         self.readout_calibration = readout_calibration
         self._service = service
         self._fake_backends: dict[str, Any] = {}
@@ -218,16 +223,31 @@ class IBMRuntimeExecutor(BackendExecutor):
                 "or a fake backend (e.g. 'fake_fez')."
             )
         kwargs = {"instance": self.instance} if self.instance else {}
-        return self.service.backend(selection, **kwargs)
+        return self.service.backend(selection.strip(), **kwargs)
 
-    def select_backend(self, bundle: CircuitBundle):
-        """Resolve the backend; fake names and objects need no service."""
+    def _picks_device(self) -> bool:
+        """``backend="auto"``: every selection asks for the device that is least busy then."""
 
         selection = self.backend_selection
+        return isinstance(selection, str) and selection.strip().lower() == "auto"
+
+    def on_device(self, name: str) -> IBMRuntimeExecutor:
+        """This executor; with ``backend="auto"``, a copy that uses the device ``name``."""
+
+        if not self._picks_device():
+            return self
+        fixed = copy.copy(self)
+        fixed.backend_selection = str(name).strip()
+        return fixed
+
+    def select_backend(self, bundle: CircuitBundle):
+        """Resolve the backend and check that it can run ``bundle`` now.
+
+        Fake names and objects need no service.
+        """
+
         dynamic = is_dynamic_circuit(bundle.circuit)
-        if not isinstance(selection, str) or selection.strip().lower().startswith("fake_"):
-            backend = self.resolve_backend()
-        elif selection.lower() == "auto":
+        if self._picks_device():
             backend = self.service.least_busy(
                 min_num_qubits=bundle.circuit.num_qubits,
                 operational=True,
@@ -236,6 +256,12 @@ class IBMRuntimeExecutor(BackendExecutor):
             )
         else:
             backend = self.resolve_backend()
+        self._check_device(backend, bundle)
+        return backend
+
+    @staticmethod
+    def _check_device(backend: Any, bundle: CircuitBundle) -> None:
+        """Raise ``ValueError`` if ``backend`` cannot run ``bundle`` now."""
 
         num_qubits = int(getattr(backend, "num_qubits", 0) or 0)
         if num_qubits < bundle.circuit.num_qubits:
@@ -247,12 +273,11 @@ class IBMRuntimeExecutor(BackendExecutor):
         status = status_method() if callable(status_method) else None
         if status is not None and not getattr(status, "operational", True):
             raise ValueError(f"Backend {backend_name(backend)!r} is not operational.")
-        if dynamic and not supports_dynamic_circuits(backend):
+        if is_dynamic_circuit(bundle.circuit) and not supports_dynamic_circuits(backend):
             raise ValueError(
                 f"Backend {backend_name(backend)!r} does not advertise the "
                 "mid-circuit measure/reset support this dynamic circuit needs."
             )
-        return backend
 
     def _sampler_options_for(self, basis: str | None) -> dict[str, Any] | None:
         """Plain copy of ``sampler_options``; with ``basis``, a per-basis simulator seed."""
@@ -261,10 +286,8 @@ class IBMRuntimeExecutor(BackendExecutor):
             return None
         options = _plain_mapping(self.sampler_options)
         simulator = options.get("simulator")
-        if basis is not None and isinstance(simulator, dict):
-            seed = simulator.get("seed_simulator")
-            if isinstance(seed, int) and not isinstance(seed, bool) and seed >= 0:
-                simulator["seed_simulator"] = basis_seed(seed, basis)
+        if basis is not None and isinstance(simulator, dict) and "seed_simulator" in simulator:
+            simulator["seed_simulator"] = basis_seed(simulator["seed_simulator"], basis)
         return options
 
     def _make_sampler(self, backend: Any, basis: str | None = None):
@@ -335,6 +358,36 @@ class IBMRuntimeExecutor(BackendExecutor):
                 f"configured for {expected_name!r}."
             )
 
+    @staticmethod
+    def _new_problems(
+        plan: CompiledPlan, backend: Any, known: Sequence[str] | None = None
+    ) -> list[str]:
+        """Broken couplers and qubits that ``plan`` uses, without the ``known`` ones.
+
+        By default, those that ``plan`` reported when it was compiled are known.
+        """
+
+        known = plan.problems if known is None else known
+        now = check_faulty_components(plan.transpiled_circuit, backend)
+        return [problem for problem in now if problem not in known]
+
+    def _backend_for_plan(self, bundle: CircuitBundle, plan: CompiledPlan, refusal: str) -> Any:
+        """The backend that runs ``plan``; ``ValueError`` if it may not run there now."""
+
+        fixed = self.swap_free_required(bundle)
+        if fixed and plan.problems:
+            raise ValueError(f"{refusal} a plan with layout problems: " + "; ".join(plan.problems))
+        self._check_plan_backend(plan)
+        backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
+        refresh_calibration(backend)
+        if problems := self._new_problems(plan, backend):
+            raise ValueError(
+                f"{refusal} a plan with layout problems on the current calibration of "
+                f"{backend_name(backend)!r}: " + "; ".join(problems)
+                + (". Re-embed the patch." if fixed else ". Compile the circuit again.")
+            )
+        return backend
+
     def _single_plan_backend_names(self, plans: Mapping[str, Any], message: str) -> list[str]:
         names = sorted({self._plan_backend_name(plan) for plan in plans.values()} - {""})
         if len(names) > 1:
@@ -350,6 +403,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         basis = check_basis(basis)
         _, _, pass_manager_factory = self._runtime_classes()
         backend = self.select_backend(bundle) if backend is None else backend
+        name = backend_name(backend)
         measured = add_final_measurements(bundle, basis=basis)
         dynamic = is_dynamic_circuit(measured)
         layout = self.layout_for(bundle)
@@ -363,13 +417,13 @@ class IBMRuntimeExecutor(BackendExecutor):
             if max(layout) >= num_qubits:
                 raise ValueError(
                     f"initial_layout uses physical qubit {max(layout)} but backend "
-                    f"{backend_name(backend)!r} has {num_qubits} qubits."
+                    f"{name!r} has {num_qubits} qubits."
                 )
         pass_manager = pass_manager_factory(
             backend=backend,
             optimization_level=self.optimization_level,
             initial_layout=list(layout) if layout is not None else None,
-            seed_transpiler=self.seed_transpiler,
+            seed_transpiler=transpiler_seed(self.seed_transpiler),
         )
         swap_peak = {"count": 0}
 
@@ -380,7 +434,17 @@ class IBMRuntimeExecutor(BackendExecutor):
         with warnings.catch_warnings():
             # PauliEvolution synthesis uses scipy.sparse.expm; its format hints are noise.
             warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
-            compiled = pass_manager.run(measured, callback=track_swaps)
+            try:
+                compiled = pass_manager.run(measured, callback=track_swaps)
+            except Exception as exc:
+                faulty = faulty_components(backend, max_readout_error=math.inf)[0]
+                if faulty.isdisjoint(layout or ()):
+                    raise
+                raise ValueError(  # Qiskit finds no gates on them and does not say so
+                    f"Compilation for {name!r} failed: qubits {sorted(faulty & set(layout))} of "
+                    "the requested layout are faulty. Re-embed the patch for this backend (on "
+                    "its current calibration)."
+                ) from exc
         transpile_layout = getattr(compiled, "layout", None)
         initial = final = None
         if transpile_layout is not None:
@@ -397,7 +461,6 @@ class IBMRuntimeExecutor(BackendExecutor):
             )
             + check_faulty_components(compiled, backend)
         )
-        name = backend_name(backend)
         if self.swap_free_required(bundle) and problems:
             raise ValueError(
                 f"Compilation for {name!r} is not SWAP-free on working couplers of the "
@@ -456,7 +519,7 @@ class IBMRuntimeExecutor(BackendExecutor):
             backend=backend,
             optimization_level=self.optimization_level,
             initial_layout=list(qubits),
-            seed_transpiler=self.seed_transpiler,
+            seed_transpiler=transpiler_seed(self.seed_transpiler),
         )
         circuits = tuple(
             pass_manager.run(circuit) for circuit in readout_calibration_circuits(len(qubits))
@@ -489,16 +552,14 @@ class IBMRuntimeExecutor(BackendExecutor):
         return self.submit_plan(bundle, self.compile(bundle, basis=basis))
 
     def submit_plan(self, bundle: CircuitBundle, plan: CompiledPlan) -> ExecutionJob:
-        """Submit exactly the transpiled circuit of a previous :meth:`compile`."""
+        """Submit exactly the transpiled circuit of a previous :meth:`compile`.
+
+        A plan is refused if a qubit or a coupler that it uses broke since it was compiled.
+        """
 
         if not self.hardware_submission_enabled:
             raise PermissionError(_LOCK_MESSAGE)
-        if self.swap_free_required(bundle) and plan.problems:
-            raise ValueError(
-                "Refusing to submit a plan with layout problems: " + "; ".join(plan.problems)
-            )
-        self._check_plan_backend(plan)
-        backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
+        backend = self._backend_for_plan(bundle, plan, "Refusing to submit")
         sampler = self._make_sampler(backend, basis=plan.basis)
         seed_simulator = ((self._sampler_options_for(plan.basis) or {}).get("simulator") or {}).get(
             "seed_simulator"
@@ -581,12 +642,7 @@ class IBMRuntimeExecutor(BackendExecutor):
 
         if timeout is not None and not float(timeout) >= 0:
             raise ValueError("timeout must be None or a non-negative number of seconds.")
-        if self.swap_free_required(bundle) and plan.problems:
-            raise ValueError(
-                "Refusing a dry run of a plan with layout problems: " + "; ".join(plan.problems)
-            )
-        self._check_plan_backend(plan)
-        backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
+        backend = self._backend_for_plan(bundle, plan, "Refusing a dry run of")
         name = backend_name(backend)
         if is_local_backend(backend):
             raise ValueError(
@@ -674,21 +730,21 @@ class IBMRuntimeExecutor(BackendExecutor):
         """Copy of this executor (same device selection, account and lock) with saved settings.
 
         ``settings`` uses the names of :meth:`run_settings` plus the ``backend`` they were
-        saved for; an executor configured for another device is refused.
+        saved for; an executor configured for another device is refused, and one with
+        ``backend="auto"`` keeps to that device.
         """
 
         saved = {**self.run_settings(), **settings}
+        source = self
         if "backend" in saved:
             self._check_run_backend(saved["backend"], local_backend=False)
-        restored = copy.copy(self)
-        restored.shots = int(saved["shots"])
-        restored.optimization_level = int(saved["optimization_level"])
-        options = saved["sampler_options"]
-        restored.sampler_options = _plain_mapping(options) if options else None
-        restored.initial_layout = _validated_layout(saved["initial_layout"])
-        restored.require_swap_free = saved["require_swap_free"]
-        restored.seed_transpiler = saved["seed_transpiler"]
-        restored.readout_calibration = bool(saved["readout_calibration"])
+            source = self.on_device(saved["backend"])
+        options = IBMRuntimeExecutor.run_options(self)  # a subclass can record more of them
+        names = ("shots", "optimization_level", "sampler_options", *options)
+        checked = IBMRuntimeExecutor(**{name: saved[name] for name in names})
+        restored = copy.copy(source)
+        for name in names:
+            setattr(restored, name, getattr(checked, name))
         return restored
 
     def is_local_run(self, plans: Mapping[str, Any] | None = None) -> bool:
@@ -717,19 +773,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         )
         missing = [basis for basis in bases if basis not in compiled]
         if missing and pinned is None:
-            if (
-                names
-                and isinstance(self.backend_selection, str)
-                and self.backend_selection.strip().lower() == "auto"
-            ):
-                target_name = names[0]
-                if target_name.lower().startswith("fake_"):
-                    pinned = fake_backend(target_name)
-                else:
-                    kwargs = {"instance": self.instance} if self.instance else {}
-                    pinned = self.service.backend(target_name, **kwargs)
-            else:
-                pinned = self.select_backend(bundle)
+            pinned = (self.on_device(names[0]) if names else self).select_backend(bundle)
         for basis in missing:
             compiled[basis] = self.compile(bundle, basis, backend=pinned)
         return compiled
@@ -779,6 +823,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         *,
         run_backend: str,
         local_backend: bool,
+        known_problems: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, Any]:
         """Plans to submit ``bases`` of a saved run on the run's own backend.
 
@@ -786,7 +831,12 @@ class IBMRuntimeExecutor(BackendExecutor):
         ``backend='auto'`` would pick a device per basis. The missing bases are
         compiled for the manifest's backend instead, and an executor whose
         selection disagrees with the run (another device, or local versus
-        remote) is rejected before any sampler is created.
+        remote) is rejected before any sampler is created. Given ``plans`` are
+        checked against the current calibration, and compiled again if a qubit
+        or a coupler that they use broke since. A circuit for a device that
+        still uses it, e.g. because of a fixed ``initial_layout``, is refused.
+        ``known_problems``, what the run listed for each basis when it was
+        created, stop nothing.
         """
 
         self._check_run_backend(run_backend, local_backend)
@@ -800,21 +850,32 @@ class IBMRuntimeExecutor(BackendExecutor):
             raise ValueError(
                 f"Plans target backend {names[0]!r}, but the run was created on {run_backend!r}."
             )
-        missing = [basis for basis in bases if basis not in compiled]
-        if missing:
-            pinned = next(
-                (plan.backend for plan in compiled.values() if getattr(plan, "backend", None) is not None),
-                None,
-            )
-            if pinned is None:
-                selection = self.backend_selection
-                if isinstance(selection, str) and selection.strip().lower() == "auto":
-                    kwargs = {"instance": self.instance} if self.instance else {}
-                    pinned = self.service.backend(str(run_backend).strip(), **kwargs)
-                else:
-                    pinned = self.resolve_backend()
-            for basis in missing:
-                compiled[basis] = self.compile(bundle, basis, backend=pinned)
+        backends = [getattr(plan, "backend", None) for plan in compiled.values()]
+        pinned = next((backend for backend in backends if backend is not None), None)
+        if pinned is None and any(basis not in compiled for basis in bases):
+            pinned = self.on_device(run_backend).resolve_backend()
+        if pinned is not None:
+            refresh_calibration(pinned)
+            self._check_device(pinned, bundle)
+            # Compiled again, a circuit avoids what broke since, or it is refused.
+            compiled = {
+                basis: plan
+                for basis, plan in compiled.items()
+                if not self._new_problems(plan, pinned)
+            }
+        for basis in bases:
+            if basis in compiled:
+                continue
+            plan = compiled[basis] = self.compile(bundle, basis, backend=pinned)
+            known = (known_problems or {}).get(basis) or ()
+            if not local_backend and (problems := self._new_problems(plan, pinned, known)):
+                raise ValueError(
+                    f"Refusing to submit basis {basis!r}: compiled again, its circuit still uses "
+                    f"parts of {backend_name(pinned)!r} that are broken now and were not listed "
+                    "when the run was created: "
+                    + "; ".join(problems)
+                    + ". Create a new run with another initial_layout or device."
+                )
         return compiled
 
     def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -935,6 +996,18 @@ def _validated_layout(layout: Sequence[int] | None) -> tuple[int, ...] | None:
     if not values:
         raise ValueError("initial_layout must not be empty.")
     return tuple(values)
+
+
+def _checked_sampler_options(options: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Plain copy of ``sampler_options`` with a valid simulator seed; ``None`` if empty."""
+
+    if not options:
+        return None
+    plain = _plain_mapping(options)
+    simulator = plain.get("simulator")
+    if isinstance(simulator, dict) and "seed_simulator" in simulator:
+        simulator["seed_simulator"] = check_seed(simulator["seed_simulator"], "seed_simulator")
+    return plain
 
 
 def _plain_mapping(value: Any) -> Any:

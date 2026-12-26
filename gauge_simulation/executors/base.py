@@ -35,8 +35,10 @@ _DIRECTIVES = frozenset({"barrier", "delay"})
 
 
 def backend_name(backend: Any) -> str:
-    """Return a stable readable name for a simulator or hardware backend."""
+    """Return a stable readable name for a simulator or hardware backend (or its name)."""
 
+    if isinstance(backend, str):
+        return backend
     name = getattr(backend, "name", None)
     if callable(name):
         name = name()
@@ -381,6 +383,8 @@ class BackendExecutor(ABC):
     returns a copy for the same device, account and submission lock that uses
     all the saved :meth:`run_settings`, and raises ``ValueError`` for another
     device.  Without it, a saved run refuses an executor whose settings differ.
+    The settings can include ``backend``, the name of the device that a job ran
+    on: an executor that chooses devices itself then keeps to that one.
     """
 
     provider: str
@@ -391,6 +395,15 @@ class BackendExecutor(ABC):
 
     def run(self, bundle: CircuitBundle, basis: str = "ancilla") -> CircuitExecution:
         return self.submit(bundle, basis=basis).result()
+
+    def on_device(self, name: str) -> BackendExecutor:
+        """The executor for more jobs on the device ``name``, where it ran one.
+
+        This is the executor itself, unless it chooses a device for each job (IBM with
+        ``backend="auto"``): then it returns a copy that keeps to ``name``.
+        """
+
+        return self
 
     # --------------------------------------------------- run-lifecycle hooks
     def run_options(self) -> dict[str, Any]:
@@ -505,14 +518,20 @@ def check_basis(basis: str) -> str:
 BASIS_SEED_STREAMS = MappingProxyType({"ancilla": 0, "z": 1, "x": 2})
 
 
-def check_seed(seed: Any) -> int | None:
+def check_seed(seed: Any, name: str = "seed") -> int | None:
     """Return ``seed`` as a non-negative ``int`` (or ``None``), else raise ``ValueError``."""
 
     if seed is None:
         return None
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
-        raise ValueError(f"seed must be a non-negative integer or None; received {seed!r}.")
+        raise ValueError(f"{name} must be a non-negative integer or None; received {seed!r}.")
     return int(seed)
+
+
+def transpiler_seed(seed: int | None) -> int | None:
+    """``seed`` for Qiskit's transpiler, which takes at most 64 bits."""
+
+    return None if seed is None else int(seed) % 2**64
 
 
 def basis_seed(seed: int | None, basis: str) -> int | None:

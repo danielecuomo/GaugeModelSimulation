@@ -598,6 +598,9 @@ def _submission_plans(
                 plans,
                 run_backend=run.manifest.backend,
                 local_backend=run.manifest.local_backend,
+                known_problems={
+                    basis: run.manifest.compile_stats.get(basis, {}).get("problems", ())
+                },
             )
         if as_created:
             run.plans.update(plans)

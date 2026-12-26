@@ -355,12 +355,14 @@ def test_usage_seconds_reads_runtime_metrics_defensively() -> None:
     assert usage_seconds(object()) is None
 
 
-def test_retrieve_job_uses_the_lazy_service() -> None:
+def test_jobs_and_devices_come_from_the_lazy_service() -> None:
     service = mock.Mock()
     service.job.return_value = SimpleNamespace(status=lambda: "QUEUED")
-    executor = IBMRuntimeExecutor(backend="ibm_fez", service=service)
+    executor = IBMRuntimeExecutor(backend=" ibm_fez ", service=service)
     assert executor.job_status("d1abc") == "QUEUED"
     service.job.assert_called_once_with("d1abc")
+    assert executor.resolve_backend() is service.backend.return_value
+    service.backend.assert_called_once_with("ibm_fez")
 
 
 def test_calibration_snapshot_on_fake_fez() -> None:

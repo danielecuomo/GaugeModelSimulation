@@ -392,6 +392,7 @@ def test_planted_executor_is_reproducible_with_independent_basis_streams(tmp_pat
     assert unseeded_a.metadata["seed"] is None and unseeded_a.result().metadata["seed"] is None
     assert sum(unseeded_a.result().counts.values()) == 200
     run = create_run(bundle, unseeded, bases=("z",), root=tmp_path, run_id="unseeded")
+    assert run.manifest.backend == unseeded_a.backend_name == "planted"
     record_jobs(run, {"z": unseeded_a})
     fetch_results(run, jobs={"z": unseeded_a}, bundle=bundle)
     record_jobs(run, {"z": unseeded_b})
