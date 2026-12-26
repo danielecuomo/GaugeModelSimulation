@@ -200,6 +200,47 @@ def test_a_missing_energy_error_stays_missing_and_never_becomes_zero() -> None:
         errors(energies[energies["class_id"] == 0])
 
 
+@pytest.mark.parametrize("method", ["trapezoid", "simpson"])
+def test_an_energy_missing_later_keeps_the_free_energies_before_it(method) -> None:
+    betas = [0.0, 0.25, 0.5, 0.75]
+    energies = operational_class_energy_sweep(SPEC, betas, shots_per_basis=100)
+    prior = class_prior_from_random_bonds(SPEC)
+
+    def tables(count: int, missing: float | None = None) -> dict[str, pd.DataFrame]:
+        grid = betas[:count]
+        table = energies[energies["beta"].isin(grid)]
+        lost = (table["beta"] == missing) & (table["class_id"] == 1)  # no X shots, for example
+        estimates = table[["energy_estimate", "energy_stderr"]].mask(lost)
+        return quenched_free_energy_summary(
+            exact_class_thermodynamics(SPEC, grid),
+            table.assign(**estimates),
+            prior,
+            dimension=16,
+            method=method,
+        )
+
+    before, after = tables(2), tables(4, missing=0.5)
+    known = after["operational_log_partitions"]
+    unknown = (known["class_id"] == 1) & (known["beta"] >= 0.5)
+    results = [
+        "integrated_energy",
+        "log_partition_reconstructed",
+        "log_partition_stderr",
+        "free_energy_reconstructed",
+        "free_energy_stderr",
+    ]
+    assert known.loc[unknown, results].isna().all(axis=None) and unknown.sum() == 2
+    pd.testing.assert_frame_equal(
+        known[known["beta"] <= 0.25], before["operational_log_partitions"]
+    )
+    complete = tables(4)["operational_log_partitions"]
+    pd.testing.assert_frame_equal(known[~unknown], complete[~unknown])
+    assert complete[results[:3]].notna().all(axis=None)
+    pd.testing.assert_frame_equal(
+        after["summary"][:2].reset_index(drop=True), before["summary"], check_exact=False
+    )
+
+
 def test_a_class_of_weight_zero_does_not_make_the_average_unknown() -> None:
     betas = [0.0, 0.25, 0.5]
     exact = exact_class_thermodynamics(SPEC, betas)

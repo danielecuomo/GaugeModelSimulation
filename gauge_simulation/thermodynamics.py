@@ -319,6 +319,15 @@ def _integration_weights(beta: np.ndarray, method: str) -> np.ndarray:
     return weights
 
 
+def _weighted_sums(weights: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """``weights @ values``, but NaN only in the rows with a weight on an unknown value."""
+
+    unknown = ~np.isfinite(values)
+    sums = weights @ np.where(unknown, 0.0, values)
+    sums[np.any(weights[:, unknown] != 0, axis=1)] = np.nan
+    return sums
+
+
 def reconstruct_class_log_partitions(
     class_energies: pd.DataFrame,
     *,
@@ -332,9 +341,9 @@ def reconstruct_class_log_partitions(
     The input must contain one energy for every class on a common increasing
     beta grid beginning at zero.  Standard errors are propagated under the
     explicit assumption that estimates at different beta values are
-    statistically independent.  An unknown (NaN) error makes the errors of all
-    results that use its energy unknown; without ``energy_stderr_column`` the
-    energies count as exact.
+    statistically independent.  An unknown (NaN) energy makes all results that
+    use it unknown, and only them; the same holds for the errors.  Without
+    ``energy_stderr_column`` the energies count as exact.
     """
 
     if dimension <= 0:
@@ -357,14 +366,13 @@ def reconstruct_class_log_partitions(
         if not np.allclose(group["beta"].to_numpy(dtype=float), beta):
             raise ValueError("Every class must use the same beta grid.")
         energy = group[energy_column].to_numpy(dtype=float)
-        integrals = weights @ energy
+        integrals = _weighted_sums(weights, energy)
         if energy_stderr_column is None:
             integral_stderr = np.zeros_like(integrals)
         else:
             stderr = group[energy_stderr_column].to_numpy(dtype=float)
-            unknown = ~np.isfinite(stderr)
-            integral_stderr = np.sqrt((weights**2) @ (np.where(unknown, 0.0, stderr) ** 2))
-            integral_stderr[np.any(weights[:, unknown] != 0, axis=1)] = np.nan
+            integral_stderr = np.sqrt(_weighted_sums(weights**2, stderr**2))
+        integral_stderr[np.isnan(integrals)] = np.nan
         for index, source in group.iterrows():
             beta_value = float(source.beta)
             log_partition = log_dimension - float(integrals[index])
