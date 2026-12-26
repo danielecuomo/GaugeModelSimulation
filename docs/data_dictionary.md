@@ -8,6 +8,8 @@ calibration snapshots, and readout-mitigated analysis tables), see
 
 ## `branches.csv`
 
+One row per measured outcome: the record and, in the Z and X bases, the system bits.
+
 | Column | Meaning |
 |---|---|
 | `displayed_key` | Count key exactly as Qiskit returned it |
@@ -45,6 +47,9 @@ not measured.
   branch distributions.
 - `total_variation_to_annealed`: distance from ideal annealed class weights.
 - `total_variation_to_uniform`: distance from uniform branch-induced class
-  weights.
+  weights. In both distances a class without shots has probability 0.
 - `absolute_closure_error`: difference between directly averaged circuit
   energy and the energy reconstructed from conditioned classes.
+- `classes_in_one_basis` (in `summary.json`): classes with shots in only one of the
+  Z and X runs. The other part of their energy is unknown: `energy_estimate` is
+  empty, and the reconstructed energy lacks that part.

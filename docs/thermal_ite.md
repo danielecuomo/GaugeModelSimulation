@@ -22,6 +22,7 @@ plot_simulation_results(
     sim_results=sampled,
     quantities=["thermal_energy", "free_energy", "entropy", "variance"],
     min_eigenval=model.exact_ground_state(),
+    filename="curves.png",  # optional: also save the figure
 )
 ```
 
@@ -29,10 +30,16 @@ plot_simulation_results(
 |---|---|
 | `exact_ground_state()` | Exact ground-state energy |
 | `approximate_ground_state()` | Circuit energy at $\beta = 1.4$ |
+| `approximate_thermal_average(beta)` | Circuit energy at one $\beta$; larger values than 1.4 are simulated at 1.4 |
 | `get_exact_thermal_quantities(betas)` | Exact $\langle H \rangle$, variance, free energy and entropy |
 | `get_approximate_thermal_quantities(betas)` | The same from the circuits (Qiskit Estimator) |
 | `circuit(beta)` | The circuit at one $\beta$ |
-| `plot_circuit(beta=1.0)` | A drawing of that circuit |
+| `plot_circuit(filename=None, beta=1.0)` | Shows a drawing of that circuit, and saves it if a `filename` is given |
+
+The circuit energy can rise again at large $\beta$: for the 2×2 TFIM with two steps it does
+beyond $\beta\approx1.3$. The dashed lines in the energy plot are exponential fits with three
+parameters; they are left out for fewer than three $\beta$ values, or if the fit does not
+converge.
 
 All couplings are $\pi/4$. Free energy and entropy omit the additive constant $A/\beta$, so
 exact and simulated curves compare directly. `get_system_qubit_limit()` estimates how many

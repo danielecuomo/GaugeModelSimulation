@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 import numpy as np
 import pandas as pd
 
+from ..measurements import positive_counts
 from .models import CALIBRATION_PREPARATIONS, _little_endian_bit_matrix
 
 #: Columns of :func:`calibration_flip_correlations`.
@@ -53,13 +54,9 @@ def _flip_matrix(
 ) -> tuple[np.ndarray, np.ndarray]:
     """``(flips, weights)``: one row per count key, 1 where the read bit is not ``prepared``."""
 
-    keys = [key for key, value in counts.items() if float(value) > 0]
-    if not keys:
-        raise ValueError(f"The all-|{prepared}> calibration circuit has no counts.")
-    weights = np.array([float(counts[key]) for key in keys])
-    if np.any(weights != np.round(weights)):
-        raise ValueError("Calibration counts must be integers (shot counts).")
-    bits = _little_endian_bit_matrix(keys, width).astype(np.int64)
+    counts = positive_counts(counts, f"counts of the all-|{prepared}> calibration circuit")
+    weights = np.array(list(counts.values()), dtype=float)
+    bits = _little_endian_bit_matrix(list(counts), width).astype(np.int64)
     return (bits if prepared == "0" else 1 - bits), weights
 
 

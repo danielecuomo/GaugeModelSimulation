@@ -14,9 +14,10 @@ from unittest import mock
 
 import pandas as pd
 import pytest
+from qiskit.exceptions import QiskitError
 from qiskit_aer import AerSimulator
 
-from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation import ITEProtocol, TFIMSpec, workflows
 from gauge_simulation.circuits import CircuitBundle, build_tfim_circuit
 from gauge_simulation.cli import _provider_option, main
 from gauge_simulation.config import ExecutionConfig, thaw
@@ -262,6 +263,50 @@ def test_cli_rejects_unsupported_dry_runs_options_and_locked_submissions(capsys)
         with pytest.raises(SystemExit):
             main(["run", "--provider", "ionq", "--rows", "1", "--cols", "2", "--shots", "10"])
     assert "IonQ submission is locked" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("beta", ["nan", "inf"])
+def test_cli_rejects_a_beta_that_is_not_finite(beta: str, capsys) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run", "--rows", "1", "--cols", "2", "--beta", beta, "--shots", "10"])
+    assert exit_info.value.code == 2
+    assert "beta must be finite and non-negative" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("steps", ["1", "2"])
+@pytest.mark.parametrize(
+    "architecture", ["coherent_reuse", "fresh_trajectory", "measure_reset_trajectory"]
+)
+def test_cli_quickstart_names_the_values_it_leaves_out(
+    architecture: str, steps: str, tmp_path, capsys
+) -> None:
+    arguments = ["--rows", "1", "--cols", "2", "--beta", "0.5", "--steps", steps]
+    options = ["--architecture", architecture, "--output", str(tmp_path)]
+    assert main(["quickstart", *arguments, *options]) == 0
+    output = capsys.readouterr().out
+    assert ("Circuit energy at beta=0.5" in output) == (steps == "1")
+    assert ("No circuit energy" in output) == (steps == "2")
+    sampled_only = architecture == "measure_reset_trajectory" and steps == "2"
+    assert ("No class probabilities" in output) == sampled_only
+    assert (tmp_path / "class_probabilities.csv").exists() != sampled_only
+    table = pd.read_csv(tmp_path / "clean_thermodynamics.csv")
+    assert table["beta"].tolist() == [0.0, 0.25, 0.5]  # beta is already in the default list
+
+
+def test_quickstart_leaves_out_what_does_not_fit_into_the_memory(monkeypatch, capsys) -> None:
+    def simulate(message: str) -> None:
+        error = mock.Mock(side_effect=QiskitError(message))
+        monkeypatch.setattr(workflows, "exact_class_probabilities", error)
+
+    command = ["quickstart", "--rows", "1", "--cols", "2", "--steps", "3"]
+    simulate("ERROR: Insufficient memory to run circuit circuit-1")
+    assert main(command) == 0
+    output = capsys.readouterr().out
+    assert "Exact clean thermodynamics" in output
+    assert "No class probabilities: exact results for 7 qubits need more memory" in output
+    simulate("ERROR: something else")
+    with pytest.raises(QiskitError, match="something else"):
+        main(command)
 
 
 # ---------------------------------------------------------------- workflows

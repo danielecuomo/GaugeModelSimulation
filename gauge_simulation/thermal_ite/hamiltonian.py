@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import math
 from numpy import pi
 import matplotlib.pyplot as plt
 from scipy.integrate import cumulative_trapezoid
-from scipy.optimize import curve_fit
+from scipy.optimize import OptimizeWarning, curve_fit
 
 from qiskit import QuantumCircuit
 from qiskit_aer import AerSimulator
@@ -16,8 +18,9 @@ from qiskit.quantum_info import SparsePauliOp
 
 from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec
-from ..protocols import ITEProtocol
+from ..protocols import ITEProtocol, check_beta, check_steps
 from ..simulation import clean_spectrum
+from ..thermodynamics import check_beta_values
 from ..topology import RectangularLattice
 from .xy import xy_circuit, xy_observable_terms, xy_system_hamiltonian
 
@@ -36,6 +39,22 @@ def thermal_average_H_H2(beta: float, lambda_n: np.ndarray) -> tuple[float, floa
 def exp_func(beta: np.ndarray | float, a: float, b: float, c: float) -> np.ndarray | float:
     """Exponential decay ``a * exp(-beta * b) + c``, fitted to <H>(beta)."""
     return a * np.exp(-beta * b) + c
+
+
+def _fitted_energies(betas: np.ndarray, energies: np.ndarray) -> np.ndarray:
+    """``exp_func`` fitted to <H>(beta), at ``betas``.
+
+    Empty for fewer beta values than its three parameters, and if the fit does not converge.
+    """
+    if len(betas) < 3:
+        return np.array([])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", OptimizeWarning)  # only about the covariance, not used here
+        try:
+            params, _ = curve_fit(exp_func, betas, energies, p0=[1, 1, 0])
+        except RuntimeError:  # the points do not follow an exponential
+            return np.array([])
+    return exp_func(betas, *params)
 
 
 def compute_free_energy_and_entropy(beta: np.ndarray, thermal_H: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -107,8 +126,10 @@ class GaugeModel:
         trotter_steps: int,
     ):
         self.model = model.lower()
+        if self.model not in ("tfim", "xy"):
+            raise ValueError(f"model must be 'tfim' or 'xy'; received {model!r}.")
         self.lattice_size = lattice_size
-        self.trotter_steps = trotter_steps
+        self.trotter_steps = check_steps(trotter_steps, "trotter_steps")
         rows, cols = lattice_size
         self.num_qubits = rows * cols
         self._edges = [tuple(edge) for edge in RectangularLattice(rows, cols).edges]
@@ -119,7 +140,7 @@ class GaugeModel:
             terms = _tfim_observable_terms(self.num_qubits, self._edges)
         else:
             self._spec = None
-            self._xy = xy_circuit(self.num_qubits, self._edges, trotter_steps)
+            self._xy = xy_circuit(self.num_qubits, self._edges, self.trotter_steps)
             terms = xy_observable_terms(self.num_qubits, self._edges)
         self.hamiltonian_terms_0, self.hamiltonian_terms_1 = terms
 
@@ -132,9 +153,10 @@ class GaugeModel:
 
     def circuit(self, beta: float) -> QuantumCircuit:
         r"""The imaginary-time circuit at inverse temperature $\beta$ (couplings $\pi/4$)."""
+        beta = check_beta(beta)
         if self.model == "tfim":
             protocol = ITEProtocol(
-                beta=float(beta),
+                beta=beta,
                 steps=self.trotter_steps,
                 angle_mapping="linear",
                 architecture="coherent_reuse",
@@ -142,7 +164,7 @@ class GaugeModel:
             )
             return build_tfim_circuit(self._spec, protocol).circuit
         circuit, beta_param, gamma_param = self._xy
-        return circuit.assign_parameters({gamma_param: COUPLING, beta_param: -float(beta)})
+        return circuit.assign_parameters({gamma_param: COUPLING, beta_param: -beta})
 
     # ---------- Internal Helpers ----------
 
@@ -176,8 +198,10 @@ class GaugeModel:
         -------
         dict
             Contains keys: 'betas', 'thermal_avgs', 'variance', 'free_energy', 'entropy', 
-            'free_energy_betas', 'entropy_betas'.
+            'fitted_exact_avgs' (empty without a fit), 'free_energy_betas',
+            'entropy_betas'.
         """
+        beta_vals = check_beta_values(beta_vals)
         self._compute_spectrum()
         
         # Calculate $\langle H \rangle$ and $\langle H^2 \rangle$ for all beta values
@@ -197,20 +221,13 @@ class GaugeModel:
             exact_free_energy = np.array([])
             exact_entropy = np.array([])
 
-        # Get curve fitting for $\langle H \rangle$
-        if len(beta_vals) > 0:
-            fit_exact_params, _ = curve_fit(exp_func, beta_vals, exact_thermal_H_avgs, p0=[1, 1, 0])
-            fitted_exact_avgs = exp_func(beta_vals, *fit_exact_params)
-        else:
-            fitted_exact_avgs = np.array([])
-            
         return {
             'betas': beta_vals,
             'thermal_avgs': exact_thermal_H_avgs,
             'variance': exact_variance,
             'free_energy': exact_free_energy,
             'entropy': exact_entropy,
-            'fitted_exact_avgs': fitted_exact_avgs,
+            'fitted_exact_avgs': _fitted_energies(beta_vals, exact_thermal_H_avgs),
             'free_energy_betas': beta_vals[1:], # $\beta$ values for $F(\beta)$ and $S(\beta)$ (starts at second point !=0)
             'entropy_betas': beta_vals[1:],
         }
@@ -233,9 +250,11 @@ class GaugeModel:
         -------
         dict
             Contains keys: 'betas', 'thermal_avgs', 'variance', 'free_energy', 'entropy', 
-            'fitted_thermal_avgs', 'free_energy_betas', 'entropy_betas'.
+            'fitted_estimated_avgs' (empty without a fit), 'free_energy_betas',
+            'entropy_betas' and 'quantum_circuit' (the circuit at the last beta).
         """
-        
+        beta_vals = check_beta_values(beta_vals)
+
         # 1. Transpile circuits for all beta values
         pm = generate_preset_pass_manager(backend=backend, optimization_level=3)
         transpile_result = []
@@ -273,6 +292,7 @@ class GaugeModel:
 
         final_betas, estimated_thermal_avgs, estimated_thermal_avgs_sq, estimated_variance, expectation_val_std = zip(*estimated_store)
         final_betas, estimated_thermal_avgs, expectation_val_std = np.array(final_betas), np.array(estimated_thermal_avgs), np.array(expectation_val_std)
+        estimated_variance = np.array(estimated_variance)
 
 
 
@@ -283,20 +303,13 @@ class GaugeModel:
             sim_free_energy = np.array([])
             sim_entropy = np.array([])
         
-        # Get curve fitting for $\langle H \rangle$
-        if len(final_betas) > 1:
-            fit_sim_params, _ = curve_fit(exp_func, final_betas, estimated_thermal_avgs, p0=[1, 1, 0])
-            fitted_estimated_avgs = exp_func(final_betas, *fit_sim_params)
-        else:
-            fitted_estimated_avgs = np.array([])
-
         return {
             'betas': final_betas,
             'thermal_avgs': estimated_thermal_avgs,
             'variance': estimated_variance,
             'free_energy': sim_free_energy,
             'entropy': sim_entropy,
-            'fitted_estimated_avgs': fitted_estimated_avgs,
+            'fitted_estimated_avgs': _fitted_energies(final_betas, estimated_thermal_avgs),
             'free_energy_betas': final_betas[1:],
             'entropy_betas': final_betas[1:],
             'quantum_circuit': self.circuit(final_betas[-1]),
@@ -306,12 +319,11 @@ class GaugeModel:
     def approximate_thermal_average(self, beta: float) -> float:
         """
         Computes the simulated thermal average <H> for a given beta.
-        If beta is infinity, it automatically uses the optimal simulation 
-        beta value (1.4) to approximate the ground state.
+        Every beta above 1.4, including infinity, is simulated at 1.4. For the 2x2 TFIM with
+        two steps, for example, the circuit energy rises again beyond about 1.3.
         """
 
-        effective_beta = 1.4 if math.isinf(beta) or beta > 1.4 else beta
-        beta_array = np.array([effective_beta])
+        beta_array = np.array([1.4 if beta == math.inf else min(check_beta(beta), 1.4)])
         results = self.get_approximate_thermal_quantities(beta_array)
         
         return float(results['thermal_avgs'][0])
@@ -327,37 +339,40 @@ class GaugeModel:
 
     # ---------- Plot QuantumCircuit ----------
 
-    def plot_circuit(self, filename: str = "gauge_circuit.png", beta: float = 1.0, **draw_kwargs) -> str:
+    def plot_circuit(
+        self, filename: str | None = None, beta: float = 1.0, **draw_kwargs
+    ) -> str | None:
         """
         Draws the imaginary-time evolution (ITE) quantum circuit at inverse temperature ``beta``.
 
         Parameters
         ----------
         filename : str, optional
-            The file name to save the image to. Defaults to "gauge_circuit.png".
+            The file name to save the image to. By default the drawing is only shown.
         beta : float, optional
             Inverse temperature of the drawn circuit. Defaults to 1.0.
         **draw_kwargs :
             Keyword arguments passed directly to QuantumCircuit.draw('mpl', ...).
-            Common arguments include: scale, fold, cregbundle.
+            Common arguments include: scale, fold, cregbundle. With another output, such as
+            output='text', the drawing is printed.
 
         Returns
         -------
-        str
-            The filename of the saved circuit diagram.
+        str | None
+            ``filename``.
         """
-        # Define default drawing arguments
-        default_kwargs = {
-            'output': 'mpl',
-            'scale': 0.5, 
-            'fold': 1000,
-        }
+        # Merge the default drawing arguments with user-provided ones
+        merged_kwargs = {'output': 'mpl', 'scale': 0.5, 'fold': 1000, **draw_kwargs}
         
-        # Merge defaults with user-provided arguments
-        merged_kwargs = {**default_kwargs, **draw_kwargs}
-        
-        # Draw the circuit and save it
-        self.circuit(beta).draw(**merged_kwargs)
-        plt.show()
-        
-        return None
+        # Draw the circuit and, with a file name, save it
+        drawing = self.circuit(beta).draw(filename=filename, **merged_kwargs)
+        if merged_kwargs['output'] != 'mpl':
+            print(drawing)
+        elif drawing is None or plt.fignum_exists(drawing.number):  # None: drawn in given axes
+            plt.show()
+        else:  # in Jupyter Qiskit has closed the figure, so plt.show() would show nothing
+            from IPython.display import display
+
+            display(drawing)
+
+        return filename

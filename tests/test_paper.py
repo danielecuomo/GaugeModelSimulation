@@ -11,6 +11,7 @@ import matplotlib
 import numpy as np
 import pandas as pd
 import pytest
+from matplotlib.figure import Figure
 from scipy.sparse import SparseEfficiencyWarning
 
 from gauge_simulation import cli, quenched_classes
@@ -31,6 +32,7 @@ from gauge_simulation.quenched_classes.plotting import (
 )
 from gauge_simulation.quenched_classes import reproduce_paper_results
 from gauge_simulation.thermodynamics import reconstruction_table
+from gauge_simulation.topology import honeycomb_patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PAPER = ROOT / "notebooks" / "paper_2_quenched_classes"
@@ -177,8 +179,6 @@ def test_operator_certification_and_input_state_report() -> None:
 
 def test_plotting_helpers_render_to_agg_axes() -> None:
     matplotlib.use("Agg", force=False)
-    from matplotlib.figure import Figure
-
     exact = pd.DataFrame(
         [
             {
@@ -270,6 +270,66 @@ def test_plotting_helpers_render_to_agg_axes() -> None:
         fig.clf()
 
 
+def test_class_plots_show_classes_without_shots() -> None:
+    exact = pd.DataFrame(
+        {
+            "beta": [0.5, 0.5, 0.75, 0.75],
+            "class_id": [0, 1, 0, 1],
+            "flux_label": ["+", "-", "+", "-"],
+            "multiplicity_weight": 0.5,
+            "annealed_class_weight": [0.55, 0.45, 0.6, 0.4],
+            "thermal_energy": [-2.0, -1.5, -2.5, -2.0],
+        }
+    )
+    # At beta = 0.75 only class 0 has shots; the row at beta = 0.5 must not be drawn there.
+    measured = pd.DataFrame(
+        {
+            "beta": [0.5, 0.75],
+            "class_id": [1, 0],
+            "probability": [0.3, 1.0],
+            "probability_stderr": [0.1, 0.0],
+            "energy_estimate": [-1.2, -2.4],
+            "energy_stderr": [0.1, 0.2],
+        }
+    )
+    ax = plot_class_probabilities(
+        exact, measured, 0.75, sampled_classes=measured, ax=Figure().add_subplot()
+    )
+    assert [bar.get_height() for bar in ax.patches[-2:]] == [1.0, 0.0]
+    assert ax.containers[-1].lines[0].get_ydata().tolist() == [1.0, 0.0]
+    assert [label.get_text() for label in ax.get_xticklabels()] == ["C0: +", "C1: -"]
+
+    ax = plot_class_energies(exact, measured, 0.75, sampled=measured, ax=Figure().add_subplot())
+    points = ax.containers[-1].lines[0].get_ydata()
+    assert points[0] == -2.4 and np.isnan(points[1])  # an unknown energy is not drawn as 0
+    with pytest.raises(ValueError, match="no rows at beta=0.6"):
+        plot_class_probabilities(exact, measured, 0.6, ax=Figure().add_subplot())
+
+
+@pytest.mark.parametrize("shape", ["hexagon", "row3", "staircase6", "flower7"])
+def test_flux_plot_draws_graph_lattices(shape: str) -> None:
+    lattice = honeycomb_patch(shape)
+    spec = TFIMSpec.from_lattice(lattice)
+    ax = plot_flux_lattice(spec, (1,) * lattice.num_edges, ax=Figure().add_subplot())
+    ends = [line.get_xydata() for line in ax.lines]
+    lengths = [np.linalg.norm(end - start) for start, end in ends]
+    assert len(lengths) == lattice.num_edges and 1.0 < min(lengths) <= max(lengths) < 1.3
+    points = {}
+    for edge, line in zip(lattice.edges, ends):
+        points.update(zip(edge, line))
+    gaps = [np.linalg.norm(points[a] - points[b]) for a in points for b in range(a)]
+    assert len(points) == lattice.num_vertices and min(gaps) > 1.0  # no vertex on another
+
+
+@pytest.mark.parametrize("beta_values", [(0.5, 0.5), (-0.5, 0.75), (0.5, float("nan"))])
+def test_paper_analysis_refuses_wrong_beta_values_at_once(beta_values, monkeypatch) -> None:
+    from gauge_simulation.quenched_classes import analysis
+
+    monkeypatch.setattr(analysis, "operator_certification_study", lambda beta: pytest.fail("ran"))
+    with pytest.raises(ValueError, match="beta_values must"):
+        analysis.run_paper_analysis(beta_values)
+
+
 def test_cli_paper_parses_defaults_and_config(monkeypatch, tmp_path: Path, capsys) -> None:
     calls: list[dict[str, object]] = []
 
@@ -353,6 +413,8 @@ def test_cli_paper_config_keeps_defaults_and_rejects_unsupported_keys(
         ({"beta_values": 0.5}, "invalid beta_values 0.5"),
         ({"beta_values": "0.5"}, "invalid beta_values '0.5'"),
         ({"beta_values": []}, "invalid beta_values []"),
+        ({"beta_values": [0, True]}, "invalid beta_values [0, True]"),
+        ({"selected_beta": True}, "invalid selected_beta True"),
         ({"shots": "many"}, "invalid shots 'many'"),
         ([0.5, 1.0], "must be a JSON object"),
     ):

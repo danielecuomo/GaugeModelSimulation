@@ -26,7 +26,7 @@ from qiskit.circuit import ControlFlowOp
 
 from ..circuits import CircuitBundle
 from ..execution import CircuitExecution
-from ..measurements import displayed_bits_little_endian
+from ..measurements import displayed_bits_little_endian, shot_number
 
 
 #: Instructions that never count as gates in resource statistics.
@@ -148,7 +148,10 @@ def _little_endian_bits(key: Any, total_bits: int) -> tuple[int, ...]:
         if key < 0 or key >= 2**total_bits:
             raise ValueError(f"Integer count key {key} does not fit in {total_bits} bits.")
         return tuple((key >> index) & 1 for index in range(total_bits))
-    return displayed_bits_little_endian(str(key), total_bits)
+    text = str(key).replace(" ", "").replace("_", "")
+    if text and not text.startswith(("0x", "0X")):
+        text = text.zfill(total_bits)  # a provider can leave out leading zeros
+    return displayed_bits_little_endian(text, total_bits)
 
 
 def canonical_counts(counts: Mapping[Any, int], circuit: QuantumCircuit) -> dict[str, int]:
@@ -166,9 +169,7 @@ def canonical_counts(counts: Mapping[Any, int], circuit: QuantumCircuit) -> dict
     total_bits = circuit.num_clbits
     output: Counter[str] = Counter()
     for key, raw_value in counts.items():
-        value = int(raw_value)
-        if value < 0:
-            raise ValueError(f"Negative count {raw_value!r} for key {key!r}.")
+        value = shot_number(key, raw_value)
         if value == 0:
             continue
         bits = _little_endian_bits(key, total_bits)

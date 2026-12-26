@@ -34,8 +34,9 @@ from .operational import (
     operational_gauge_covariance_report,
     persistent_trajectory_kraus,
 )
-from ..protocols import ITEProtocol
+from ..protocols import ITEProtocol, check_beta
 from ..thermodynamics import (
+    check_beta_values,
     class_prior_from_random_bonds,
     exact_class_thermodynamics,
     reconstruction_table,
@@ -230,9 +231,10 @@ def class_study(
 ) -> dict:
     """Run the paper-facing 2x3 gauge-class and energy study."""
 
-    beta_values = tuple(float(value) for value in beta_values)
+    beta_values = tuple(check_beta_values(beta_values, unique=True).tolist())
+    selected_beta = check_beta(selected_beta, "selected_beta")
     if not any(np.isclose(selected_beta, value) for value in beta_values):
-        beta_values = tuple(sorted((*beta_values, float(selected_beta))))
+        beta_values = tuple(sorted((*beta_values, selected_beta)))
     spec = TFIMSpec.rectangular(2, 3)
     exact = exact_class_thermodynamics(spec, beta_values)
     sweep = probability_sweep(spec, beta_values, return_branches=True)
@@ -292,7 +294,8 @@ def run_paper_analysis(
 ) -> dict:
     """Run every numerical block used by the Adisa & Cuomo (2026) reproduction workflow."""
 
-    operators = operator_certification_study(selected_beta)
+    beta_values = check_beta_values(beta_values, unique=True)  # before the long calculations
+    operators = operator_certification_study(check_beta(selected_beta))
     classes = class_study(beta_values, selected_beta, shots, seed)
     return {
         "resources": resource_table(),
