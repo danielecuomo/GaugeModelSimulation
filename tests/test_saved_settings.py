@@ -18,7 +18,12 @@ import pandas as pd
 import pytest
 from qiskit.primitives import BitArray, DataBin, SamplerPubResult
 from qiskit.providers.fake_provider import GenericBackendV2
-from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
+from qiskit.transpiler import (
+    CouplingMap,
+    InstructionProperties,
+    Target,
+    generate_preset_pass_manager,
+)
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez
 
@@ -32,6 +37,7 @@ from gauge_simulation.executors import (
     IonQExecutor,
 )
 from gauge_simulation.executors.base import active_qubits
+from gauge_simulation.executors.ibm import backends as ibm_backends
 from gauge_simulation.mitigation import ReadoutErrors, ReadoutMitigator, measured_qubits
 from gauge_simulation.runs import (
     SUBMITTING,
@@ -439,6 +445,102 @@ def test_a_retry_checks_the_device_like_the_first_submission(tmp_path, backend, 
     device.status = lambda: SimpleNamespace(operational=True)
     submit_run(run, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
     assert len(log.sent) == 3 and log.sent[2] == log.sent[1]
+
+
+class _Fez(FakeFez):
+    """A device whose object shows what broke only after ``refresh()``, as Runtime's does."""
+
+    def __init__(self, log: _JobLog) -> None:
+        super().__init__()
+        self.log, self.name, self.broken, self.refreshed = log, "ibm_fez", [], 0
+
+    def refresh(self) -> None:
+        self.refreshed += 1
+        for gate, qubits in self.broken:
+            self.target.update_instruction_properties(
+                gate, qubits, InstructionProperties(error=1.0)
+            )
+
+
+_Fez.__module__ = "qiskit_ibm_runtime.ibm_backend"  # counts as a real device
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+@pytest.mark.parametrize("gate", ["sx", "cz"])
+def test_a_layout_is_checked_on_the_calibration_of_now_before_a_job(
+    tmp_path, monkeypatch, gate, session
+) -> None:
+    monkeypatch.setattr(ibm_backends, "CALIBRATION_MAX_AGE", 0.0)
+    log = _JobLog("DONE", "ERROR")
+    device = _Fez(log)
+    patch, spec = heavy_hex_patch(device, 6)
+    bundle = heavy_hex_bundle(patch, spec, 1.0, input_strategy="zero")
+    executor = IBMRuntimeExecutor(backend=device, shots=60, optimization_level=1, submit=True)
+    run = _create(tmp_path, executor, bundle)
+    submit_run(run, executor, bundle)
+    plan, manifest = run.plans["x"], _manifest_text(run.path)
+
+    spin, ancilla = patch.spin_qubits[patch.edges[0][0]], patch.bond_ancillas[0]
+    broken = [(spin,)] if gate == "sx" else [(spin, ancilla), (ancilla, spin)]
+    device.broken = [(gate, qubits) for qubits in broken]
+    run = run if session == "same" else load_run(run.path)
+    for options in ({}, {"resubmit": ["x"]}, {"rerun": ["x"]}):
+        with pytest.raises(ValueError, match="'ibm_fez' is not SWAP-free on working couplers"):
+            submit_run(run, executor, bundle, **options)
+    for send in (executor.submit_plan, executor.server_dry_run):
+        with pytest.raises(ValueError, match="current calibration of 'ibm_fez': .*(broken|faulty)"):
+            send(bundle, plan)
+    assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
+
+
+def test_circuits_that_can_move_avoid_a_coupler_that_broke_since(tmp_path) -> None:
+    log = _JobLog("DONE", "ERROR")
+    device = _IBMDevice(log, "ibm_alpha")
+    executor = IBMRuntimeExecutor(backend=device, shots=60, seed_transpiler=1, submit=True)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    submit_run(run, executor, IBM_BUNDLE)
+
+    first = min(run.plans["x"].physical_qubits)
+    for pair in [(first, first + 1), (first + 1, first)]:
+        device.target.update_instruction_properties("cx", pair, InstructionProperties(error=1.0))
+    with pytest.raises(ValueError, match="broken couplers .* Compile the circuit again"):
+        executor.submit_plan(IBM_BUNDLE, run.plans["x"])
+    submit_run(run, executor, IBM_BUNDLE)
+    used = [active_qubits(job["circuits"][0]) for job in log.sent]
+    assert len(used) == 3 and first in used[1] and first not in used[2]
+    assert load_run(run.path).manifest.job("x").metadata["circuit_files"] == "x_2"
+
+
+def test_the_calibration_of_a_device_is_read_at_most_once_a_minute(monkeypatch) -> None:
+    device = _Fez(_JobLog())
+    for now, refreshed in [(100.0, 1), (159.0, 1), (160.0, 2)]:
+        clock = SimpleNamespace(monotonic=lambda now=now: now)
+        monkeypatch.setattr(ibm_backends, "time", clock)
+        ibm_backends.refresh_calibration(device)
+        assert device.refreshed == refreshed
+    ibm_backends.refresh_calibration(FakeFez())  # a local one: its refresh() needs a service
+
+
+def test_a_layout_on_a_qubit_without_operations_is_refused_with_its_name() -> None:
+    class Device(_IBMDevice):
+        properties = staticmethod(
+            lambda: SimpleNamespace(faulty_qubits=lambda: [0], faulty_gates=lambda: [])
+        )
+
+        @property
+        def target(self) -> Target:
+            full, rest = super().target, Target(num_qubits=8)
+            for name in full.operation_names:
+                values = {q: v for q, v in full[name].items() if q is None or 0 not in q}
+                rest.add_instruction(full.operation_from_name(name), values, name=name)
+            return rest
+
+    device = Device(_JobLog(), "ibm_alpha")
+    executor = IBMRuntimeExecutor(backend=device, initial_layout=(0, 1, 2, 3, 4))
+    with pytest.raises(ValueError, match=r"qubits \[0\] of the requested layout are faulty"):
+        executor.compile(IBM_BUNDLE, "z")
+    executor = IBMRuntimeExecutor(backend=device, initial_layout=(1, 2, 3, 4, 5))
+    assert 0 not in executor.compile(IBM_BUNDLE, "z").physical_qubits
 
 
 @pytest.mark.parametrize("instances", [1, 2], ids=["one-job", "job-groups"])

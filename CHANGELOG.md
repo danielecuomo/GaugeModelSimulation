@@ -61,5 +61,8 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 - `GaugeITEExperiment` and `gauge-ite run --observable energy` with `backend="auto"` measure
   Z and X on one IBM device. Before, each basis went to the device that was least busy then,
   so an energy could combine two devices.
+- An IBM circuit compiled earlier is checked on the current calibration right before it is
+  sent. If a coupler or qubit that it uses broke since, a heavy-hex job is refused; before,
+  it was sent.
 - Aer runs save their counts per classical register, as IBM, IonQ and planted runs do.
 - A seeded run on an Aer simulator of a device repeats exactly; its compilation had no seed.

@@ -85,8 +85,11 @@ the planted model, Aer) until you pass `--submit`.
    −0.04 to −0.12 times its exact value, i.e. the term was lost. Calibrations
    change daily, so a layout saved on an earlier calibration can go stale:
    `compile` lists gates on broken couplers and faulty qubits under
-   `problems` and refuses heavy-hex plans that have any. Re-embed on the day
-   of the run.
+   `problems` and refuses heavy-hex plans that have any. A plan compiled
+   earlier is checked again on the current calibration right before it is
+   sent: `submit_plan` and `server_dry_run` refuse it if a coupler or qubit
+   that it uses broke since. `submit_run` then compiles it again, which refuses
+   heavy-hex plans. Re-embed on the day of the run.
 
 3. **Check the plan** (JSON on stdout):
    - `embedding`: spin qubits, bond ancillas, field qubits and `physical_layout`
@@ -529,7 +532,8 @@ transpiler seed, for the run's own backend (never a device `backend='auto'` woul
 pick now). As at the first submission, a device that is not operational, is too
 small, or lacks the mid-circuit operations of the circuit is refused. Without a fixed
 layout, a new calibration can move the circuits to other qubits; heavy-hex bundles and
-`initial_layout` fix it.
+`initial_layout` fix it. In the session that created the run, its circuits are sent as
+they are, unless a coupler or qubit that they use broke since.
 
 **Results are read with what their job ran.** If the circuits of an IBM job differ from
 those of the dry run, because a retry moved or `rerun` used another layout, they are

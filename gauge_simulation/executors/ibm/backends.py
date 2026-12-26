@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 import math
+import time
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from qiskit import QuantumCircuit
 
@@ -27,6 +29,10 @@ FAKE_BACKENDS: Mapping[str, str] = {
 EMULATOR_PREFIX = "emulator:"
 # Idle-time placement of ``"emulator:<device>:<scheduling>"`` names; the first is the default.
 EMULATOR_SCHEDULING = ("alap", "asap")
+
+#: Seconds before :func:`refresh_calibration` asks for the calibration of a device again.
+CALIBRATION_MAX_AGE = 60.0
+_calibration_read: WeakKeyDictionary[Any, float] = WeakKeyDictionary()
 
 
 def _json_number(value: Any) -> float | None:
@@ -185,6 +191,21 @@ def check_native_layout(
         if final != expected:
             problems.append(f"final layout {final} differs from the initial layout {expected}")
     return problems
+
+
+def refresh_calibration(backend: Any) -> None:
+    """Read the current calibration of an IBM device, at most once a minute.
+
+    The backend object of a device keeps the calibration that it read first. A local
+    backend has a fixed one.
+    """
+
+    if is_local_backend(backend) or not callable(getattr(backend, "refresh", None)):
+        return
+    now = time.monotonic()
+    if now - _calibration_read.get(backend, -math.inf) >= CALIBRATION_MAX_AGE:
+        backend.refresh()
+        _calibration_read[backend] = now
 
 
 def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]:
