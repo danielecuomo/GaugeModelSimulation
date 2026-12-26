@@ -62,7 +62,8 @@ Notable changes to `gauge_simulation`, newest first, in the format of
   Z and X on one IBM device. Before, each basis went to the device that was least busy then,
   so an energy could combine two devices.
 - An IBM circuit compiled earlier is checked on the current calibration right before it is
-  sent. If a coupler or qubit that it uses broke since, a heavy-hex job is refused; before,
-  it was sent.
+  sent. If a coupler or qubit that it uses broke since, `submit_run` compiles it again, and
+  refuses it if it still uses that part (as heavy-hex circuits do, and usually those with a
+  fixed `initial_layout`); before, it was sent.
 - Aer runs save their counts per classical register, as IBM, IonQ and planted runs do.
 - A seeded run on an Aer simulator of a device repeats exactly; its compilation had no seed.

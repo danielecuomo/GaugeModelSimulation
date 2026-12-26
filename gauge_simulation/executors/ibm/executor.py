@@ -359,11 +359,17 @@ class IBMRuntimeExecutor(BackendExecutor):
             )
 
     @staticmethod
-    def _new_problems(plan: CompiledPlan, backend: Any) -> list[str]:
-        """Broken couplers and qubits that ``plan`` uses and did not report when compiled."""
+    def _new_problems(
+        plan: CompiledPlan, backend: Any, known: Sequence[str] | None = None
+    ) -> list[str]:
+        """Broken couplers and qubits that ``plan`` uses, without the ``known`` ones.
 
+        By default, those that ``plan`` reported when it was compiled are known.
+        """
+
+        known = plan.problems if known is None else known
         now = check_faulty_components(plan.transpiled_circuit, backend)
-        return [problem for problem in now if problem not in plan.problems]
+        return [problem for problem in now if problem not in known]
 
     def _backend_for_plan(self, bundle: CircuitBundle, plan: CompiledPlan, refusal: str) -> Any:
         """The backend that runs ``plan``; ``ValueError`` if it may not run there now."""
@@ -817,6 +823,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         *,
         run_backend: str,
         local_backend: bool,
+        known_problems: Mapping[str, Sequence[str]] | None = None,
     ) -> dict[str, Any]:
         """Plans to submit ``bases`` of a saved run on the run's own backend.
 
@@ -826,7 +833,10 @@ class IBMRuntimeExecutor(BackendExecutor):
         selection disagrees with the run (another device, or local versus
         remote) is rejected before any sampler is created. Given ``plans`` are
         checked against the current calibration, and compiled again if a qubit
-        or a coupler that they use broke since.
+        or a coupler that they use broke since. A circuit for a device that
+        still uses it, e.g. because of a fixed ``initial_layout``, is refused.
+        ``known_problems``, what the run listed for each basis when it was
+        created, stop nothing.
         """
 
         self._check_run_backend(run_backend, local_backend)
@@ -842,21 +852,30 @@ class IBMRuntimeExecutor(BackendExecutor):
             )
         backends = [getattr(plan, "backend", None) for plan in compiled.values()]
         pinned = next((backend for backend in backends if backend is not None), None)
+        if pinned is None and any(basis not in compiled for basis in bases):
+            pinned = self.on_device(run_backend).resolve_backend()
         if pinned is not None:
             refresh_calibration(pinned)
             self._check_device(pinned, bundle)
-            # Compiled again, a circuit avoids what broke since, or is refused if it cannot.
+            # Compiled again, a circuit avoids what broke since, or it is refused.
             compiled = {
                 basis: plan
                 for basis, plan in compiled.items()
                 if not self._new_problems(plan, pinned)
             }
-        elif any(basis not in compiled for basis in bases):
-            pinned = self.on_device(run_backend).select_backend(bundle)
-            refresh_calibration(pinned)
         for basis in bases:
-            if basis not in compiled:
-                compiled[basis] = self.compile(bundle, basis, backend=pinned)
+            if basis in compiled:
+                continue
+            plan = compiled[basis] = self.compile(bundle, basis, backend=pinned)
+            known = (known_problems or {}).get(basis) or ()
+            if not local_backend and (problems := self._new_problems(plan, pinned, known)):
+                raise ValueError(
+                    f"Refusing to submit basis {basis!r}: compiled again, its circuit still uses "
+                    f"parts of {backend_name(pinned)!r} that are broken now and were not listed "
+                    "when the run was created: "
+                    + "; ".join(problems)
+                    + ". Create a new run with another initial_layout or device."
+                )
         return compiled
 
     def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:

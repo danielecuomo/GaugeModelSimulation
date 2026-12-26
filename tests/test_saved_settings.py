@@ -493,6 +493,11 @@ def test_a_layout_is_checked_on_the_calibration_of_now_before_a_job(
     assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
 
 
+def _break_coupler(device, a: int, b: int) -> None:
+    for pair in [(a, b), (b, a)]:
+        device.target.update_instruction_properties("cx", pair, InstructionProperties(error=1.0))
+
+
 def test_circuits_that_can_move_avoid_a_coupler_that_broke_since(tmp_path) -> None:
     log = _JobLog("DONE", "ERROR")
     device = _IBMDevice(log, "ibm_alpha")
@@ -501,14 +506,83 @@ def test_circuits_that_can_move_avoid_a_coupler_that_broke_since(tmp_path) -> No
     submit_run(run, executor, IBM_BUNDLE)
 
     first = min(run.plans["x"].physical_qubits)
-    for pair in [(first, first + 1), (first + 1, first)]:
-        device.target.update_instruction_properties("cx", pair, InstructionProperties(error=1.0))
+    _break_coupler(device, first, first + 1)
     with pytest.raises(ValueError, match="broken couplers .* Compile the circuit again"):
         executor.submit_plan(IBM_BUNDLE, run.plans["x"])
     submit_run(run, executor, IBM_BUNDLE)
     used = [active_qubits(job["circuits"][0]) for job in log.sent]
     assert len(used) == 3 and first in used[1] and first not in used[2]
     assert load_run(run.path).manifest.job("x").metadata["circuit_files"] == "x_2"
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+@pytest.mark.parametrize(
+    "layout, broken",
+    [pytest.param((0, 1, 2, 3, 4), (1, 2), id="fixed"), pytest.param(None, (3, 4), id="no-room")],
+)
+def test_a_circuit_that_still_uses_what_broke_since_is_not_sent(
+    tmp_path, layout, broken, session
+) -> None:
+    """The circuit needs 5 qubits in a row; without (3, 4), the line of 8 has only 4."""
+
+    log = _JobLog("DONE", "ERROR")
+    device = _IBMDevice(log, "ibm_alpha")
+    settings = {"shots": 60, "seed_transpiler": 1, "initial_layout": layout, "submit": True}
+    executor = IBMRuntimeExecutor(backend=device, **settings)
+    run, unsent = (_create(tmp_path / name, executor, IBM_BUNDLE) for name in ("run", "unsent"))
+    submit_run(run, executor, IBM_BUNDLE)
+    manifests = [_manifest_text(path) for path in (run.path, unsent.path)]
+
+    _break_coupler(device, *broken)
+    if session == "later":
+        run, unsent = load_run(run.path), load_run(unsent.path)
+    refused = pytest.raises(ValueError, match=rf"still uses .*'ibm_alpha'.*cx on \({broken[0]}, ")
+    for options in ({}, {"resubmit": ["x"]}, {"rerun": ["x"]}):
+        with refused:
+            submit_run(run, executor, IBM_BUNDLE, **options)
+    with refused:
+        submit_run(unsent, executor, IBM_BUNDLE)
+    assert len(log.sent) == 2
+    assert [_manifest_text(path) for path in (run.path, unsent.path)] == manifests
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+def test_a_problem_that_the_run_listed_when_it_was_created_does_not_stop_it(
+    tmp_path, session
+) -> None:
+    log = _JobLog("DONE", "ERROR", "ERROR")
+    device = _IBMDevice(log, "ibm_alpha")
+    _break_coupler(device, 1, 2)
+    settings = {"shots": 60, "seed_transpiler": 1, "initial_layout": (0, 1, 2, 3, 4)}
+    executor = IBMRuntimeExecutor(backend=device, submit=True, **settings)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    assert "cx on (1, 2)" in str(run.manifest.compile_stats["x"]["problems"])
+    submit_run(run, executor, IBM_BUNDLE)
+
+    run = run if session == "same" else load_run(run.path)
+    submit_run(run, executor, IBM_BUNDLE)
+    assert len(log.sent) == 3 and log.sent[2] == log.sent[1]
+    _break_coupler(device, 2, 3)  # one more: this one is new
+    with pytest.raises(ValueError, match=r"still uses .*cx on \(2, 3\)"):
+        submit_run(run, executor, IBM_BUNDLE)
+    assert len(log.sent) == 3
+
+
+def test_a_broken_coupler_does_not_stop_a_local_run(tmp_path) -> None:
+    """It costs nothing, and an emulator can show what the coupler does to the result."""
+
+    class Local(_IBMDevice):
+        pass
+
+    log = _JobLog()
+    device = Local(log, "local")
+    settings = {"shots": 60, "initial_layout": (0, 1, 2, 3, 4), "submit": True}
+    executor = IBMRuntimeExecutor(backend=device, **settings)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    assert run.manifest.local_backend
+    _break_coupler(device, 1, 2)
+    submit_run(load_run(run.path), executor, IBM_BUNDLE)
+    assert len(log.sent) == 2
 
 
 def test_the_calibration_of_a_device_is_read_at_most_once_a_minute(monkeypatch) -> None:

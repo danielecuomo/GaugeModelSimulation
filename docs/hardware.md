@@ -88,8 +88,9 @@ the planted model, Aer) until you pass `--submit`.
    `problems` and refuses heavy-hex plans that have any. A plan compiled
    earlier is checked again on the current calibration right before it is
    sent: `submit_plan` and `server_dry_run` refuse it if a coupler or qubit
-   that it uses broke since. `submit_run` then compiles it again, which refuses
-   heavy-hex plans. Re-embed on the day of the run.
+   that it uses broke since. `submit_run` then compiles it again, and refuses it
+   if it still uses that part, as heavy-hex plans do, and usually those with a
+   fixed `initial_layout`. Re-embed on the day of the run.
 
 3. **Check the plan** (JSON on stdout):
    - `embedding`: spin qubits, bond ancillas, field qubits and `physical_layout`
