@@ -11,7 +11,7 @@ from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec
 from ._json import _safe_name
 from .analysis import analyse_run
-from .lifecycle import create_run, fetch_results, submit_run
+from .lifecycle import check_submission, create_run, fetch_results, submit_run
 from .manifest import protocol_from_dict
 
 
@@ -118,7 +118,7 @@ def _experiment_bundles(config: Mapping[str, Any], executor: Any):
             )
             protocol = bundle.protocol
             predictions = None
-            if protocol.steps == 1 and protocol.input_mode in ("purification", "basis"):
+            if protocol.steps == 1:  # exact for every input mode
                 try:
                     predictions = planted_predictions(spec, beta, protocol.angle_mapping)
                 except ValueError:
@@ -176,8 +176,9 @@ def run_experiment_file(
     :func:`config.validate_experiment_file`.  By default this is a dry run:
     every run is compiled offline and written by :func:`create_run` (with
     planted predictions where they apply); nothing is submitted.  With
-    ``submit=True`` the executor is built with ``submit=True`` and each run
-    goes through :func:`submit_run`, so the executor's own checks still apply.
+    ``submit=True`` the executor is built with ``submit=True`` and, once every
+    run is written and checked, each one goes through :func:`submit_run`: a
+    patch that does not fit on the device stops the call before the first job.
     Runs on local backends (fake IBM devices, planted, Aer) are then fetched
     and analysed in this session.  Remote jobs are only recorded; fetch them
     later with ``gauge-ite jobs fetch <run_dir>``.  Returns one summary row
@@ -194,7 +195,9 @@ def run_experiment_file(
     stamp = stamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_ids = _planned_run_ids(config, stamp, Path(output_root))
     executor = _experiment_executor(config, submit)
+    notes = "\n".join(text for text in (config["description"], config["notes"]) if text) or None
     rows: list[dict[str, Any]] = []
+    prepared = []  # what to submit once every run is written and checked
     for run_id, (label, beta, bundle, predictions) in zip(
         run_ids, _experiment_bundles(config, executor), strict=True
     ):
@@ -205,7 +208,7 @@ def run_experiment_file(
             root=output_root,
             run_id=run_id,
             predictions=predictions,
-            notes=config["description"] or config["notes"],
+            notes=notes,
         )
         row: dict[str, Any] = {
             "run_dir": str(run.path),
@@ -221,13 +224,16 @@ def run_experiment_file(
             "predicted_energy": None if predictions is None else predictions["energy"],
             **run_preflight(run.manifest.compile_stats),
         }
-        if submit:
-            jobs = submit_run(run, executor, bundle)
-            row["submitted"] = True
-            if run.manifest.local_backend:
-                fetch_results(run, jobs=jobs, bundle=bundle)
-                summary = analyse_run(run, bundle=bundle)["summary"]
-                row["measured_energy"] = summary.get("direct_unconditioned_energy")
-            row["status"] = {record.basis: record.status for record in run.manifest.jobs}
         rows.append(row)
+        if submit:
+            check_submission(run, executor, bundle)
+            prepared.append((run, bundle, row))
+    for run, bundle, row in prepared:
+        jobs = submit_run(run, executor, bundle)
+        row["submitted"] = True
+        if run.manifest.local_backend:
+            fetch_results(run, jobs=jobs, bundle=bundle)
+            summary = analyse_run(run, bundle=bundle)["summary"]
+            row["measured_energy"] = summary.get("direct_unconditioned_energy")
+        row["status"] = {record.basis: record.status for record in run.manifest.jobs}
     return rows

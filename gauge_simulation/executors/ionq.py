@@ -54,6 +54,7 @@ from .base import (
     combine_job_statuses,
     is_dynamic_circuit,
     job_status_name,
+    look_up_jobs,
     raw_job_id,
     register_marginals,
     two_qubit_gate_count,
@@ -399,21 +400,9 @@ def _resolve_resume_state(
 ) -> tuple[list[str], list[str], list[int]]:
     """Initial slot ids, per-slot statuses and indices to submit for a basis."""
 
-    if previous is None:
-        job_ids = [""] * n_groups
-        statuses = ["NOT_SUBMITTED"] * n_groups
-    else:
-        prev_ids = list(previous.job_ids)
-        job_ids = [prev_ids[i] if i < len(prev_ids) else "" for i in range(n_groups)]
-        prev_statuses = previous.metadata.get("job_statuses")
-        if (
-            isinstance(prev_statuses, Sequence)
-            and not isinstance(prev_statuses, str)
-            and len(prev_statuses) == n_groups
-        ):
-            statuses = [str(value).upper() for value in prev_statuses]
-        else:
-            statuses = ["SUBMITTED" if job_ids[i] else "NOT_SUBMITTED" for i in range(n_groups)]
+    slots = [("", "NOT_SUBMITTED")] * n_groups if previous is None else previous.slots()
+    job_ids = [job_id for job_id, _ in slots]
+    statuses = [status for _, status in slots]
     if group_indices is None:
         to_run = list(range(n_groups))
     else:
@@ -582,6 +571,13 @@ class IonQExecutor(BackendExecutor):
                 "noise_model='aria-1' or use a QPU."
             )
 
+    def _check_lock(self) -> None:
+        if self.remote and not self.hardware_submission_enabled:
+            raise PermissionError(
+                "IonQ submission is locked. Set submit=True in Python or add --submit on "
+                "the command line after reviewing the dry run (compile() or --dry-run)."
+            )
+
     # ---------------------------------------------------------------- compile
     def compile(self, bundle: CircuitBundle, basis: str = "ancilla") -> IonQPlan:
         """Offline dry run on a generic all-to-all target; never contacts IonQ."""
@@ -740,6 +736,21 @@ class IonQExecutor(BackendExecutor):
             options["error_mitigation"] = ErrorMitigation[str(settings["error_mitigation"]).upper()]
         return options
 
+    def _saved_jobs(
+        self, bundle: CircuitBundle, basis: str, metadata: Mapping[str, Any]
+    ) -> tuple[Any, Any, Any, Any]:
+        """:func:`_variants_from_metadata`; ``ValueError`` if the jobs cannot be repeated."""
+
+        saved = _variants_from_metadata(bundle, metadata)
+        settings = metadata.get("run_settings") or {}
+        if len(settings.get("job_seeds", ())) != len(saved[1]):
+            raise ValueError(
+                f"Cannot resume IonQ basis {basis!r}: its record does not store the settings "
+                "its jobs ran with, so a retried group could differ from the kept ones. Pass "
+                f"rerun=[{basis!r}] to submit the whole basis again."
+            )
+        return saved
+
     def submit(
         self,
         bundle: CircuitBundle,
@@ -770,25 +781,15 @@ class IonQExecutor(BackendExecutor):
         """
 
         basis = check_basis(basis)
-        if self.remote and not self.hardware_submission_enabled:
-            raise PermissionError(
-                "IonQ submission is locked. Set submit=True in Python or add --submit on "
-                "the command line after reviewing the dry run (compile() or --dry-run)."
-            )
+        self._check_lock()
         runner = self  # the executor whose settings compile, check and seed the jobs
         saved: Mapping[str, Any] = {}
         if previous is not None:
-            variants, saved_groups, instance_shots, bits = _variants_from_metadata(
-                bundle, previous.metadata
+            variants, saved_groups, instance_shots, bits = self._saved_jobs(
+                bundle, basis, previous.metadata
             )
             strategy = str(previous.metadata.get("input_strategy") or self.input_strategy(bundle))
-            saved = previous.metadata.get("run_settings") or {}
-            if len(saved.get("job_seeds", ())) != len(saved_groups):
-                raise ValueError(
-                    f"Cannot resume IonQ basis {basis!r}: its record does not store the settings "
-                    "its jobs ran with, so a retried group could differ from the kept ones. Pass "
-                    f"rerun=[{basis!r}] to submit the whole basis again."
-                )
+            saved = previous.metadata["run_settings"]
             runner = self.with_run_settings(saved)
         else:
             variants = self.instances(bundle)
@@ -937,6 +938,28 @@ class IonQExecutor(BackendExecutor):
             self._check_dynamic_support(is_dynamic_circuit(add_final_measurements(bundle, basis)))
         return dict(plans or {})
 
+    def check_for_run(
+        self, bundle: CircuitBundle, basis: str, plan: Any = None, *, record: Any = None
+    ) -> None:
+        """Raise if the submission is locked, the jobs of ``record`` cannot be repeated or the
+        circuits, which are compiled when they are sent, have too many qubits for the device."""
+
+        self._check_lock()
+        if record is None:
+            variants = self.instances(bundle)
+        else:
+            variants = self._saved_jobs(bundle, basis, record.metadata)[0]
+        measured = add_final_measurements(variants[0][0], basis)  # all instances have its size
+        if record is not None:
+            runner = self.with_run_settings(record.metadata["run_settings"])
+            runner._check_dynamic_support(is_dynamic_circuit(measured))
+        available = getattr(self._resolve_backend(), "num_qubits", None) if self.remote else None
+        if available is not None and measured.num_qubits > available:
+            raise ValueError(
+                f"The circuits of basis {basis!r} need {measured.num_qubits} qubits, but "
+                f"{self.backend_label!r} has {available}. Nothing was submitted."
+            )
+
     def submit_for_run(
         self,
         bundle: CircuitBundle,
@@ -1002,52 +1025,34 @@ class IonQExecutor(BackendExecutor):
         record: Any,
         bundle: CircuitBundle,
     ) -> tuple[str, CircuitExecution | None, float | None]:
-        raw_jobs: list[Any] = []
-        statuses: list[str] = []
-        errors: list[str] = []
-        for job_id in record.job_ids:
-            if not job_id:
-                raw_jobs.append(None)
-                statuses.append("UNKNOWN")
-                continue
-            try:
-                raw = retriever.retrieve_job(job_id)
-                raw_jobs.append(raw)
-                statuses.append(job_status_name(raw))
-            except Exception as exc:  # noqa: BLE001 - inspect remaining jobs in the group
-                raw_jobs.append(None)
-                statuses.append("UNKNOWN")
-                errors.append(f"{job_id}: {type(exc).__name__}: {exc}")
-        record.metadata["job_statuses"] = statuses
-        if errors:
-            record.metadata["error"] = "; ".join(errors)
-            if all(raw is None for raw in raw_jobs):
-                return "RETRIEVE_FAILED", None, None
-        else:
-            record.metadata.pop("error", None)
+        raw_jobs, statuses = look_up_jobs(retriever, record)
         status = combine_job_statuses(statuses)
-        if status != "DONE":
+        if status != "DONE" or any(raw is None for raw in raw_jobs):
             return status, None, None
         # After a rerun, the instances and the seed are the job's own, not the run's.
         metadata = record.metadata
-        variants, groups, instance_shots, bits = _variants_from_metadata(bundle, metadata)
         settings = metadata.get("run_settings") or {}
-        execution = execution_from_ionq_results(
-            [job.result() for job in raw_jobs],
-            bundle=bundle,
-            basis=record.basis,
-            measured_circuits=[
-                add_final_measurements(variant, basis=record.basis) for variant, _ in variants
-            ],
-            transpiled_circuits=None,
-            job_groups=groups,
-            instance_shots=instance_shots,
-            instance_basis_bits=bits,
-            backend_name=run.manifest.backend,
-            job_ids=list(record.job_ids),
-            seed=settings.get("seed", run.manifest.seed),
-            metadata={"input_strategy": metadata.get("input_strategy")},
-        )
+        try:
+            variants, groups, instance_shots, bits = _variants_from_metadata(bundle, metadata)
+            execution = execution_from_ionq_results(
+                [job.result() for job in raw_jobs],
+                bundle=bundle,
+                basis=record.basis,
+                measured_circuits=[
+                    add_final_measurements(variant, basis=record.basis) for variant, _ in variants
+                ],
+                transpiled_circuits=None,
+                job_groups=groups,
+                instance_shots=instance_shots,
+                instance_basis_bits=bits,
+                backend_name=run.manifest.backend,
+                job_ids=list(record.job_ids),
+                seed=settings.get("seed", run.manifest.seed),
+                metadata={"input_strategy": metadata.get("input_strategy")},
+            )
+        except Exception as exc:  # noqa: BLE001 - the jobs are done; only their results are missing
+            metadata["error"] = f"{type(exc).__name__}: {exc}"
+            return status, None, None
         return status, execution, None
 
 

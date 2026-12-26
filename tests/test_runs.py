@@ -220,7 +220,9 @@ def test_counts_keep_the_saved_key_order_so_estimates_ignore_the_provider_order(
 class _RuntimeJob:
     """Synthetic qiskit-ibm-runtime job: status, SamplerV2 result, usage metrics."""
 
-    def __init__(self, status: str, rows: list[str] | None = None, usage: float = 0.0) -> None:
+    def __init__(
+        self, status: str, rows: list[str] | None = None, usage: float | None = 0.0
+    ) -> None:
         self._status, self._rows, self._usage = status, rows, usage
 
     def status(self) -> str:
@@ -281,9 +283,7 @@ def test_ibm_results_are_fetched_by_job_id_in_a_later_session(tmp_path) -> None:
         "counts/z.json",
     )
     assert reloaded.load_counts("z") == {"00000": 1, "01101": 2, "10010": 1}
-    assert (
-        x_record.status == "RETRIEVE_FAILED" and "service unavailable" in x_record.metadata["error"]
-    )
+    assert x_record.status == "QUEUED" and "service unavailable" in x_record.metadata["error"]
 
     queue["job-x"] = _RuntimeJob("RUNNING")  # a later answer clears the old error message
     assert fetch_results(load_run(run.path), executor=stub) == {}
@@ -302,6 +302,10 @@ def test_ibm_results_are_fetched_by_job_id_in_a_later_session(tmp_path) -> None:
     assert set(fetch_results(load_run(run.path), executor=stub, refetch=True)) == {"z", "x"}
     again = load_run(run.path)
     assert again.load_counts("x") == {"11111": 4} and again.manifest.job("x").usage_seconds == 3.0
+
+    queue["job-x"] = _RuntimeJob("DONE", ["11111"] * 4, usage=None)  # this answer lacks the usage
+    assert set(fetch_results(again, executor=stub, refetch=True)) == {"z", "x"}
+    assert load_run(run.path).manifest.job("x").usage_seconds == 3.0
 
 
 class _StoredJob:
@@ -502,7 +506,7 @@ def test_fetch_and_refresh_refuse_an_executor_of_another_provider(tmp_path) -> N
     spy.retrieve_job.assert_not_called()
     spy.fetch_job_record.assert_not_called()
     records = load_run(run.path).manifest.jobs
-    assert [(r.status, r.metadata["error"]) for r in records] == [("RETRIEVE_FAILED", message)] * 2
+    assert [(r.status, r.metadata["error"]) for r in records] == [("QUEUED", message)] * 2
 
     # AerExecutor has fetch_job_record (it raised "Provider 'ibm' has no job retrieval").
     assert fetch_results(load_run(run.path), executor=AerExecutor(shots=4)) == {}
@@ -1121,7 +1125,7 @@ def test_ionq_partial_resume_mixed_statuses_and_unseeded_instances(tmp_path) -> 
     assert resumed.metadata["replaced_job_ids"] == ["ionq-2"]
     assert resumed.status == "RUNNING"
 
-    # Now ionq-4 is ERROR and ionq-3 raises while querying -> fetch records UNKNOWN and blocks auto-retry.
+    # Now ionq-4 is ERROR and ionq-3 cannot be reached: it keeps its last known status.
     backend.stored["ionq-4"].status = lambda: JobStatus.ERROR
     orig_retrieve = backend.retrieve_job
 
@@ -1136,22 +1140,40 @@ def test_ionq_partial_resume_mixed_statuses_and_unseeded_instances(tmp_path) -> 
         )
         == {}
     )
-    uncertain = load_run(run.path).manifest.job("z")
-    assert uncertain.metadata["job_statuses"] == ["DONE", "ERROR", "UNKNOWN"]
-    assert "ionq-3" in uncertain.metadata["error"]
+    seen = load_run(run.path)
+    record = seen.manifest.job("z")
+    assert record.metadata["job_statuses"] == ["DONE", "ERROR", "RUNNING"]
+    assert "ionq-3" in record.metadata["error"]
 
+    # Earlier versions saved UNKNOWN for such a job. The provider accepted it, since its id
+    # is saved, so resubmit=["z"] repeats only the failed group 1.
+    slots = {**record.metadata, "job_statuses": ["DONE", "ERROR", "UNKNOWN"]}
+    seen.manifest = replace(seen.manifest, jobs=(replace(record, metadata=slots),))
+    seen.save()
     before_uncertain = len(backend.options_log)
+    submit_run(load_run(run.path), executor, bundle, resubmit=["z"])
+    assert len(backend.options_log) == before_uncertain + 1
+    assert backend.options_log[-1]["sampler_seed"] == executor.job_seed(1, "z")
+
+    # A group that was sent without an answer blocks the automatic retry.
+    unanswered = load_run(run.path)
+    record = unanswered.manifest.job("z")
+    assert record.job_ids == ("ionq-1", "ionq-5", "ionq-3")
+    slots = {**record.metadata, "job_statuses": ["DONE", "DONE", "SUBMITTING"]}
+    slots["replaced_job_ids"] = [*slots["replaced_job_ids"], "ionq-3"]
+    lost = replace(
+        record, job_ids=("ionq-1", "ionq-5", ""), status="INCOMPLETE", metadata=slots
+    )
+    unanswered.manifest = replace(unanswered.manifest, jobs=(lost,))
+    unanswered.save()
     with pytest.raises(ValueError, match=r"uncertain status.*\[2\].*ionq-1"):
         submit_run(load_run(run.path), executor, bundle)
-    assert len(backend.options_log) == before_uncertain
+    assert len(backend.options_log) == before_uncertain + 1
 
-    # Explicit resubmit=["z"] retries ONLY groups [1, 2], still keeping DONE ionq-1.
+    # resubmit=["z"] repeats only group 2, still keeping ionq-1 and ionq-5.
     submit_run(load_run(run.path), executor, bundle, resubmit=["z"])
     assert len(backend.options_log) == before_uncertain + 2
-    assert [entry["sampler_seed"] for entry in backend.options_log[-2:]] == [
-        executor.job_seed(1, "z"),
-        executor.job_seed(2, "z"),
-    ]
+    assert backend.options_log[-1]["sampler_seed"] == executor.job_seed(2, "z")
     final = load_run(run.path).manifest.job("z")
     assert final.job_ids == ("ionq-1", "ionq-5", "ionq-6") and final.status == "DONE"
     assert final.metadata["replaced_job_ids"] == ["ionq-2", "ionq-4", "ionq-3"]
