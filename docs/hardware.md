@@ -508,8 +508,9 @@ version saved `UNKNOWN` for it. (If it saved a failure without saying which job 
 run `refresh_status` first.) Repeating the same request therefore submits nothing;
 `rerun=[basis]` submits the whole basis again on purpose. The earlier jobs and their
 results stay in use until the provider accepts a job of the rerun. An attempt that got no
-answer is saved in `metadata["unconfirmed_rerun"]` and also blocks automatic retries:
-check with the provider before you repeat it.
+answer is saved in `metadata["unconfirmed_rerun"]`. From then on, no job of this basis is
+sent automatically, neither a failed one nor one that was never sent: check with the
+provider first, then pass `resubmit=[basis]` or `rerun=[basis]`.
 Replaced ids stay in `metadata["replaced_job_ids"]`. If the provider stops answering
 during `run_experiment_file(..., submit=True)`, resume each pending folder with
 `Run.load(...).submit(executor)` rather than re-running the batch, which creates new

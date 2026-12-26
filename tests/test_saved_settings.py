@@ -44,6 +44,7 @@ from gauge_simulation.runs import (
     refresh_status,
     submit_run,
 )
+from gauge_simulation.runs.lifecycle import check_submission
 from gauge_simulation.workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
 
 
@@ -957,6 +958,48 @@ def test_a_rerun_without_an_answer_keeps_the_finished_jobs_next_to_a_failed_one(
     assert "rerun" in record.error
     submit_run(load_run(run.path), executor, IONQ_BUNDLE, resubmit=["z"])
     assert load_run(run.path).manifest.job("z").job_ids == ("job-1", "job-5", "job-3")
+
+
+@pytest.mark.parametrize("confirm", ["resubmit", "rerun"])
+def test_a_rerun_without_an_answer_blocks_the_jobs_that_were_never_sent(
+    tmp_path, monkeypatch, confirm
+) -> None:
+    """The provider may run the rerun, so the rest of an interrupted basis has to wait too."""
+
+    log = _JobLog("QUEUED", "TIMEOUT")
+    executor = _ionq(log, **{**IONQ_SAVED, "shots": 61, "input_instances": 2})
+    run = create_run(IONQ_BUNDLE, executor, bases=("z",), root=tmp_path, run_id="run")
+    with monkeypatch.context() as patch:  # stopped between the two jobs of the basis
+        stop = mock.Mock(side_effect=KeyboardInterrupt)
+        patch.setattr("gauge_simulation.executors.ionq.job_status_name", stop)
+        with pytest.raises(KeyboardInterrupt):
+            submit_run(run, executor, IONQ_BUNDLE)
+    with pytest.raises(TimeoutError):
+        submit_run(load_run(run.path), executor, IONQ_BUNDLE, rerun=["z"])
+    assert [job["shots"] for job in log.sent] == [31, 31]
+
+    def refused() -> None:
+        before = _manifest_text(run.path)
+        for call in (check_submission, submit_run):
+            with pytest.raises(ValueError, match="rerun of .* got no answer.*check with the prov"):
+                call(load_run(run.path), executor, IONQ_BUNDLE)
+        assert len(log.sent) == 2 and _manifest_text(run.path) == before
+        assert load_run(run.path).manifest.job("z").metadata["unconfirmed_rerun"]
+
+    assert load_run(run.path).manifest.job("z").slots() == [
+        ("job-1", "SUBMITTED"),
+        ("", "NOT_SUBMITTED"),
+    ]
+    refused()
+    log.failed["job-1"] = "the machine stopped"
+    refresh_status(load_run(run.path), executor=log)
+    assert load_run(run.path).manifest.job("z").slots()[0] == ("job-1", "ERROR")
+    refused()
+
+    submit_run(load_run(run.path), executor, IONQ_BUNDLE, **{confirm: ["z"]})
+    record = load_run(run.path).manifest.job("z")
+    assert [job["shots"] for job in log.sent] == [31, 31, 31, 30]
+    assert record.job_ids == ("job-3", "job-4") and "unconfirmed_rerun" not in record.metadata
 
 
 def test_a_rerun_of_several_jobs_replaces_the_result_with_its_first_accepted_job(tmp_path) -> None:

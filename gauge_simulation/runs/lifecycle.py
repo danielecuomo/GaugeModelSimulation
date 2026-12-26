@@ -367,7 +367,8 @@ def _submission_plan(
     for a single-job basis).  ``resubmit`` retries only the jobs that failed, were
     never sent or got no answer, never another one whose id is saved, so repeating
     the same request is a no-op once they are live; ``rerun`` submits the whole
-    basis again.
+    basis again.  While a rerun is unconfirmed, no job of the basis is sent without
+    one of the two: the provider may already run the same job as part of the rerun.
     """
 
     record = run.manifest.job(basis)
@@ -375,16 +376,13 @@ def _submission_plan(
         return True, None
     slots = record.slots()
     unconfirmed = record.metadata.get("unconfirmed_rerun")
-    if (
-        unconfirmed
-        and basis not in resubmit
-        and any(state in _FINAL_FAILURE_STATES for _, state in slots)
-    ):
+    needs_a_job = any(not job_id or state in _FINAL_FAILURE_STATES for job_id, state in slots)
+    if unconfirmed and needs_a_job and basis not in resubmit:
         raise ValueError(
-            f"Basis {basis!r} of run {run.run_id!r} has a failed job, but its rerun of "
+            f"Basis {basis!r} of run {run.run_id!r} has a failed or missing job, but its rerun of "
             f"{unconfirmed.get('submitted_utc')} got no answer. The provider may have accepted "
-            f"that rerun; check with the provider, then pass resubmit=[{basis!r}] to repeat the "
-            f"failed job, or rerun=[{basis!r}] to submit the whole basis again."
+            f"that rerun; check with the provider, then pass resubmit=[{basis!r}] to submit only "
+            f"the failed or missing jobs, or rerun=[{basis!r}] to submit the whole basis again."
         )
     if len(slots) == 1:
         if basis in resubmit:
@@ -802,8 +800,9 @@ def submit_run(
     repeating the same call submits nothing.  ``rerun=[basis]`` submits the whole
     basis again even when its jobs are live or done.  These jobs and their results
     stay in use until the provider accepts a job of the rerun; an attempt that got
-    no answer is saved in ``metadata["unconfirmed_rerun"]`` and also blocks
-    automatic retries.  Replaced job ids stay in ``metadata["replaced_job_ids"]``.
+    no answer is saved in ``metadata["unconfirmed_rerun"]``, and until the basis is
+    named in ``resubmit`` or ``rerun`` none of its failed or missing jobs is sent.
+    Replaced job ids stay in ``metadata["replaced_job_ids"]``.
     Local runs submit every basis: their results live only in this session.
 
     The run directory decides the settings of its jobs (shots, seeds, input
