@@ -35,6 +35,7 @@ from .backends import (
     coupling_edges,
     fake_backend,
     is_local_backend,
+    local_backend_selection,
     parse_emulator_name,
     plan_qpu_seconds,
     qpu_time_estimate,
@@ -747,11 +748,15 @@ class IBMRuntimeExecutor(BackendExecutor):
         if isinstance(selection, str):
             key = selection.strip().lower()
             if key == "auto":
-                if local_backend or run_name.lower().startswith(("fake_", "emulator_")):
+                local_selection = local_backend_selection(run_name)
+                if local_backend or local_selection is not None:
+                    backend = "<the same backend object>"
+                    if local_selection is not None:
+                        backend = repr(local_selection)
                     raise ValueError(
                         f"Run was created on local backend {run_name!r}, but this executor "
                         "picks IBM devices (backend='auto'). Submit it with "
-                        f"IBMRuntimeExecutor(backend={run_name!r}) or executor_for_run(run)."
+                        f"IBMRuntimeExecutor(backend={backend})."
                     )
                 return
             emulated = parse_emulator_name(selection)
@@ -786,11 +791,20 @@ class IBMRuntimeExecutor(BackendExecutor):
         ``backend='auto'`` would pick a device per basis. The missing bases are
         compiled for the manifest's backend instead, and an executor whose
         selection disagrees with the run (another device, or local versus
-        remote) is rejected before any sampler is created.
+        remote) is rejected before any sampler is created. Plans of another
+        local backend object with the same name are compiled again for this
+        executor's own: an emulator with other errors can have that name.
         """
 
         self._check_run_backend(run_backend, local_backend)
         compiled: dict[str, Any] = dict(plans or {})
+        own = self.backend_selection
+        if not isinstance(own, str) and is_local_backend(own):
+            compiled = {
+                basis: plan
+                for basis, plan in compiled.items()
+                if getattr(plan, "backend", None) in (None, own)
+            }
         for plan in compiled.values():
             self._check_plan_backend(plan)
         names = self._single_plan_backend_names(

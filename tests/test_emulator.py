@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 from qiskit import QuantumCircuit
 from qiskit.circuit import Delay
+from qiskit.transpiler import InstructionProperties
 from qiskit_ibm_runtime.fake_provider import FakeGuadalupeV2, FakeManilaV2
 
 from gauge_simulation import ITEProtocol, TFIMSpec, planted
@@ -24,6 +25,7 @@ from gauge_simulation.executors.ibm import (
     calibration_snapshot,
     parse_emulator_name,
 )
+from gauge_simulation.executors.ibm.backends import local_backend_selection
 from gauge_simulation.mitigation import ReadoutErrors
 from gauge_simulation.runs import (
     analyse_run,
@@ -209,6 +211,122 @@ def test_emulator_rejects_circuits_it_cannot_schedule(device) -> None:
         emulator.run(too_wide)
 
 
+@pytest.mark.parametrize("error", [None, 1.0, float("nan")])
+def test_emulator_refuses_only_circuits_on_unusable_qubits(error) -> None:
+    """Real devices have qubits without a usable readout; most circuits do not touch them."""
+
+    device = FakeManilaV2()
+    device.properties = lambda: None  # so the readout errors are those of the Target
+    device.target.update_instruction_properties(
+        "measure", (4,), InstructionProperties(error=error)
+    )
+    emulator = DeviceLikeEmulator(device, idle_noise=False)
+    assert emulator.readout_errors.qubits == (0, 1, 2, 3)
+    circuit = QuantumCircuit(5, 2, name="on four qubits")
+    circuit.measure(3, 0)
+    circuit.barrier()
+    assert emulator.run(circuit, shots=10).result().get_counts().shots() == 10
+    circuit.measure(4, 1)
+    with pytest.raises(ValueError, match=r"'on four qubits' uses qubits \[4\].*fake_manila"):
+        emulator.run(circuit)
+    # The user can choose the errors instead of the device.
+    for readout in ("none", ReadoutErrors.symmetric({0: 0.01})):
+        chosen = DeviceLikeEmulator(device, readout=readout, gate_noise=False, idle_noise=False)
+        assert chosen.run(circuit, shots=10).result().get_counts() == {"00": 10}
+
+
+def test_snapshot_stores_the_simulated_errors(device) -> None:
+    """Qubits without an entry read out perfectly, so there is nothing to correct for them."""
+
+    given = ReadoutErrors({0: 0.02}, {0: 0.05})
+    emulator = DeviceLikeEmulator(device, readout=given, gate_noise=False, idle_noise=False)
+    snapshot = calibration_snapshot(emulator, [0, 1])
+    assert [row["readout_error"] for row in snapshot["qubits"]] == pytest.approx([0.035, 0.0])
+    stored = ReadoutErrors.from_calibration_snapshot(snapshot)
+    assert dict(stored.p1_given_0) == {0: 0.02, 1: 0.0}
+    assert dict(stored.p0_given_1) == {0: 0.05, 1: 0.0}
+    published = ReadoutErrors.from_backend(device, [1])
+    assert published.p1_given_0[1] > 0 and published.p0_given_1[1] > 0
+    circuit = QuantumCircuit(5, 1)
+    circuit.x(1)
+    circuit.measure(1, 0)
+    assert emulator.run(circuit, shots=1000).result().get_counts() == {"1": 1000}
+
+
+@pytest.mark.parametrize(
+    "selection",
+    ["fake_manila", "emulator:fake_manila", "emulator:fake_manila:asap", "own name", "own noise"],
+)
+def test_a_local_run_says_how_to_continue_it(tmp_path, device, selection) -> None:
+    bundle = build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.8, input_mode="zero")
+    )
+    backend, advice = selection, repr(selection)
+    if selection.startswith("own"):
+        options = {"name": "emulator_mine"} if selection == "own name" else {"idle_noise": False}
+        backend, advice = DeviceLikeEmulator(device, **options), "<the same backend object>"
+
+    def executor(backend) -> IBMRuntimeExecutor:
+        return IBMRuntimeExecutor(backend=backend, shots=20, optimization_level=1, submit=True)
+
+    run = create_run(bundle, executor(backend), bases=("z",), root=tmp_path, run_id="run")
+    with pytest.raises(ValueError, match="picks IBM devices") as refused:
+        submit_run(run, executor("auto"), bundle)
+    assert f"IBMRuntimeExecutor(backend={advice})" in str(refused.value)
+    assert set(submit_run(run, executor(backend), bundle)) == {"z"}
+
+
+@pytest.mark.parametrize("new_session", [True, False])
+def test_mitigation_uses_the_errors_of_the_emulator_that_ran_the_job(
+    tmp_path, device, new_session
+) -> None:
+    """Emulators with other readout errors share a name, and here also the circuits."""
+
+    ran = []
+
+    class Emulator(DeviceLikeEmulator):
+        def prepare(self, circuit):
+            ran.append(self.readout_errors)
+            return super().prepare(circuit)
+
+    bundle = build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=1.0, input_mode="basis", basis_bits=(0, 1))
+    )
+
+    def symmetric(error: float) -> ReadoutErrors:
+        return ReadoutErrors.symmetric(dict.fromkeys(range(5), error), source="chosen")
+
+    def executor(error: float) -> IBMRuntimeExecutor:
+        readout = symmetric(error)
+        backend = Emulator(device, readout=readout, gate_noise=False, idle_noise=False)
+        assert backend.name == "emulator_fake_manila_custom"
+        return IBMRuntimeExecutor(backend=backend, shots=2000, seed_transpiler=15, submit=True)
+
+    run = create_run(bundle, executor(0.15), root=tmp_path, run_id="run")
+    created = load_run(run.path).manifest.calibration
+    for error in (0.0, 0.15):
+        run = load_run(run.path) if new_session else run
+        fetch_results(run, jobs=submit_run(run, executor(error), bundle), bundle=bundle)
+        assert [errors.p1_given_0[0] for errors in ran] == [error, error]
+        ran.clear()
+
+        saved = load_run(run.path)
+        assert saved.manifest.calibration == created
+        for record in saved.manifest.jobs:
+            assert "circuit_files" not in record.metadata
+            own = record.metadata.get("calibration_snapshot")
+            stored = created if own is None else own
+            assert (own is None) == (error == 0.15)  # the values of the run are not repeated
+            assert {row["readout_error"] for row in stored["qubits"]} == {error}
+        mitigated, expected = (
+            analyse_run(saved, write=False, readout=readout)["summary"]["readout_mitigation"]
+            for readout in ("auto", symmetric(error))
+        )
+        assert mitigated["direct_energy"] == pytest.approx(expected["direct_energy"], abs=1e-12)
+        unchanged = mitigated["direct_energy"] == pytest.approx(mitigated["raw_direct_energy"])
+        assert unchanged == (error == 0.0)
+
+
 def test_emulator_runs_through_the_ibm_path_and_mitigation_uses_its_readout(
     tmp_path, monkeypatch
 ) -> None:
@@ -291,6 +409,28 @@ def test_emulator_names_choose_the_idle_time_schedule(
     backend = IBMRuntimeExecutor(backend=selection).resolve_backend()
     assert isinstance(backend, DeviceLikeEmulator)
     assert (backend.scheduling, backend.name, backend.idle_noise) == (scheduling, backend_name, True)
+    # The backend name that a run saves leads back to the emulator, in any case.
+    for name in (backend_name, backend_name.upper()):
+        assert parse_emulator_name(local_backend_selection(name)) == ("fake_manila", scheduling)
+
+
+@pytest.mark.parametrize(
+    ("name", "selection"),
+    [
+        ("fake_manila", "fake_manila"),
+        ("emulator_ibm_fez", "emulator:ibm_fez"),
+        ("emulator_ibm_fez_custom", None),
+        ("emulator_fake_manila_custom", None),
+        ("emulator_fake_manila_no_idle", None),  # the name that tutorial 6 gives, as any other
+        ("emulator_mine", None),
+        ("emulator_generic_backend_5q", None),
+        ("fake_mine", None),
+        ("generic_backend_5q", None),
+        ("ibm_fez", None),
+    ],
+)
+def test_only_the_name_of_a_known_device_selects_a_local_backend(name, selection) -> None:
+    assert local_backend_selection(name) == selection
 
 
 def test_emulator_names_reject_unknown_schedules() -> None:

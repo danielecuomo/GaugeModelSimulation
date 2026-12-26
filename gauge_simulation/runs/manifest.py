@@ -49,8 +49,9 @@ class JobRecord:
     sent with; IonQ job grouping, per-slot ``job_statuses``, instance shots and
     basis bits) and, after a resubmission, the ``replaced_job_ids`` of the
     earlier jobs. A job that ran other circuits than the run was created with
-    names them in ``circuit_files`` (:meth:`Run.circuit_path`) and has the
-    ``calibration_snapshot`` of its own qubits.
+    names them in ``circuit_files`` (:meth:`Run.circuit_path`). It has a
+    ``calibration_snapshot`` of its own qubits then, and also if the backend that
+    ran it had other values for them than :attr:`RunManifest.calibration`.
     """
 
     basis: str

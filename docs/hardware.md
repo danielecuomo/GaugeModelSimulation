@@ -166,10 +166,13 @@ the planted model, Aer) until you pass `--submit`.
    gate order by default (`docs/physics.md`, sections 3 and 5), which keeps
    prepared states from waiting under either schedule. The emulator's
    readout errors go into the calibration snapshot, so step 7 mitigates with
-   exactly the values applied. Circuits with control flow need
-   `idle_noise=False`; the heavy-hex circuits have none. The emulator is an
-   `AerSimulator` subclass on purpose: Runtime's local mode runs an
-   `AerSimulator` as given but replaces any other backend by
+   exactly the values applied, also if a saved run is submitted with another
+   emulator than it was created with. Many devices have a few qubits without a usable
+   readout error (none published, or 50 % or more): a circuit that uses one is
+   refused, unless you choose the errors yourself (`readout=`). Circuits with
+   control flow need `idle_noise=False`; the heavy-hex circuits have none. The
+   emulator is an `AerSimulator` subclass on purpose: Runtime's local mode runs
+   an `AerSimulator` as given but replaces any other backend by
    `AerSimulator.from_backend`, which would drop the added noise.
 
    ```python
@@ -204,12 +207,14 @@ the planted model, Aer) until you pass `--submit`.
 
 7. **Readout-error mitigation** is part of `jobs analyse` / `analyse_run`
    whenever the manifest has a calibration snapshot (every IBM run created
-   with the default `include_calibration=True`). It writes
-   `analysis/readout_mitigated_comparison.csv` (raw and mitigated estimates
-   next to the planted values), `readout_mitigated_classes.csv` with ancilla
-   counts, and `summary.json["readout_mitigation"]`; the raw tables are
-   unchanged. For a device it uses the snapshot's asymmetric `prob_meas1_prep0`
-   and `prob_meas0_prep1`; for fake and Aer backends the symmetric
+   with the default `include_calibration=True`), with or without saved
+   predictions. A job that ran with other values than those of its run has its
+   own snapshot, which is used for it. It writes `analysis/readout_mitigated_comparison.csv` (raw and
+   mitigated estimates next to the planted values, which exist for one step
+   only), `readout_mitigated_classes.csv` with ancilla counts, and
+   `summary.json["readout_mitigation"]`; the raw tables are unchanged. For a
+   device it uses the snapshot's asymmetric `prob_meas1_prep0` and
+   `prob_meas0_prep1`; for fake and Aer backends the symmetric
    `readout_error`, which is what their local noise models apply. The method
    and its limits are in `docs/physics.md`, section 6. To use other numbers:
 
@@ -467,9 +472,9 @@ QPY file per basis.
 | `model` | lattice (description, label, edges), `gamma`, `eta`, compiled bond signs, `spec` |
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
-| `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
+| `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation, unless the job has its own snapshot) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`; for a job with circuits of its own, their `circuit_files` name and the `calibration_snapshot` of their qubits) |
+| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`; for a job with circuits of its own, their `circuit_files` name; and the `calibration_snapshot` of its qubits if it has such circuits or the backend that ran it had other values than `calibration` above) |
 | `notes` | free text |
 
 **Failures and resubmission.** `submit_run`, `record_jobs`, `fetch_results` and
@@ -575,7 +580,7 @@ convention:
 Every value is gauge invariant, so it holds for the `measure_plus`,
 `purification`, `zero` and `basis` inputs.
 
-**`analysis/`**:
+**`analysis/`** (a new analysis replaces these files and leaves others alone):
 - `summary.json` contains:
   - bases and shots;
   - decoded record summaries per basis;
@@ -590,20 +595,22 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
 - With readout mitigation (IBM runs):
   - `readout_mitigated_comparison.csv`: the same rows with `raw`,
     `raw_stderr`, `mitigated`, `stderr` (total), `calibration_stderr` (the
-    part from a same-job calibration, else 0) and `z_score`;
+    part from a same-job calibration, else 0) and `z_score`. It does not need
+    the predictions. With several steps the exact values are not known, so
+    `expected` and `z_score` are empty;
   - `readout_mitigated_classes.csv`: mitigated class probabilities (with
     ancilla counts);
   - `readout_calibration.csv`: same-job calibration per job and qubit, with
     the snapshot's values and drift z-scores;
   - `readout_flip_correlations.csv`: per job, preparation and qubit pair,
     joint readout flips against independence (`p_value`, Holm-adjusted
-    `p_value_holm` over the run);
+    `p_value_holm` over the run; empty if one of the qubits never flipped);
   - `summary.json["readout_mitigation"]`: `source`, `direct_energy`,
     `direct_energy_stderr`, `direct_energy_calibration_stderr`,
     `raw_direct_energy`, `max_abs_z_score` and, with a same-job calibration,
     `calibration` (jobs, qubits, mean errors, largest drift,
     `correlated_flips`) and `snapshot` (the same numbers mitigated with the
-    snapshot).
+    snapshot). If the mitigation you asked for is not possible, `error` says why.
 
 
 ## Method style

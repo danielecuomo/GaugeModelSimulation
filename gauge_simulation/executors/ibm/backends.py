@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 import math
+import re
 from typing import Any
 
 from qiskit import QuantumCircuit
@@ -65,6 +66,37 @@ def parse_emulator_name(selection: str) -> tuple[str, str] | None:
     return device_name, scheduling
 
 
+def _fake_backend_class(name: str) -> type | None:
+    """The fake device whose name in lower case is ``name``, such as ``"fake_fez"``."""
+
+    if not name.startswith("fake_"):
+        return None
+    from qiskit_ibm_runtime import fake_provider
+
+    stem = "Fake" + "".join(part.capitalize() for part in name[len("fake_") :].split("_"))
+    for class_name in (FAKE_BACKENDS.get(name), stem, f"{stem}V2"):
+        if class_name and hasattr(fake_provider, class_name):
+            return getattr(fake_provider, class_name)
+    return None
+
+
+def local_backend_selection(name: str) -> str | None:
+    """``backend=`` string that selects the fake device or emulator called ``name``.
+
+    Returns ``None`` for any other backend, such as an emulator with its own name or noise.
+    """
+
+    name = name.lower()
+    if _fake_backend_class(name):
+        return name
+    if not name.startswith("emulator_"):
+        return None
+    device_name = name.removeprefix("emulator_").removesuffix("_asap")
+    if not (_fake_backend_class(device_name) or re.fullmatch("ibm_[a-z0-9]+", device_name)):
+        return None
+    return f"{EMULATOR_PREFIX}{device_name}{':asap' if name.endswith('_asap') else ''}"
+
+
 def fake_backend(name: str):
     """Instantiate a ``qiskit_ibm_runtime`` fake backend from a snake-case name.
 
@@ -75,14 +107,11 @@ def fake_backend(name: str):
     if not key.startswith("fake_"):
         raise ValueError(f"{name!r} is not a fake backend name (expected 'fake_<device>').")
     try:
-        from qiskit_ibm_runtime import fake_provider
+        backend_class = _fake_backend_class(key)
     except ImportError as exc:  # pragma: no cover - environment dependent
         raise ImportError("Install qiskit-ibm-runtime to use fake IBM backends.") from exc
-    stem = "Fake" + "".join(part.capitalize() for part in key[len("fake_") :].split("_"))
-    candidates = [FAKE_BACKENDS.get(key), stem, f"{stem}V2"]
-    for class_name in candidates:
-        if class_name and hasattr(fake_provider, class_name):
-            return getattr(fake_provider, class_name)()
+    if backend_class is not None:
+        return backend_class()
     raise ValueError(
         f"Unknown fake backend {name!r}. Known names: {sorted(FAKE_BACKENDS)} "
         "(other qiskit_ibm_runtime.fake_provider classes work as 'fake_<device>')."

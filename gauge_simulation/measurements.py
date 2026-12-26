@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import sqrt
+from math import nan, sqrt
 from typing import Mapping
 
 import numpy as np
@@ -169,12 +169,11 @@ def conditioned_energy_from_counts(
     }
 
 
-def _decoded_signs(
-    bundle: CircuitBundle,
-    counts: Mapping[str, int],
-    with_system: bool,
-) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
-    """Return final-step record signs, optional system signs, and shot weights."""
+def final_record_start(bundle: CircuitBundle) -> int:
+    """First record bit of the last step: term ``j`` of that step is bit ``start + j``.
+
+    The estimators use the record of the last step only.
+    """
 
     n_record = bundle.layout.num_record_bits
     n_terms = bundle.spec.num_terms
@@ -185,6 +184,18 @@ def _decoded_signs(
         raise ValueError(
             f"Expected {expected_rows * n_terms} record bits, received {n_record}."
         )
+    return n_record - n_terms
+
+
+def _decoded_signs(
+    bundle: CircuitBundle,
+    counts: Mapping[str, int],
+    with_system: bool,
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+    """Return final-step record signs, optional system signs, and shot weights."""
+
+    start = final_record_start(bundle)
+    n_record = bundle.layout.num_record_bits
     n_system = bundle.spec.num_system_qubits
     total = n_record + (n_system if with_system else 0)
     keys = [key for key, value in counts.items() if int(value) > 0]
@@ -193,16 +204,24 @@ def _decoded_signs(
     bits = np.array([displayed_bits_little_endian(key, total) for key in keys], dtype=np.int8)
     weights = np.array([int(counts[key]) for key in keys], dtype=float)
     signs = 1 - 2 * bits
-    record = signs[:, n_record - n_terms : n_record]
+    record = signs[:, start:n_record]
     system = signs[:, n_record:] if with_system else None
     return record, system, weights
 
 
 def _weighted_mean_and_stderr(values: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
-    total = weights.sum()
+    """Mean over the shots, and its standard error.
+
+    The error is NaN for a single shot, and for probabilities in place of counts: they do
+    not tell the number of shots.
+    """
+
+    total = float(weights.sum())
     mean = float(np.sum(weights * values) / total)
-    variance = float(np.sum(weights * (values - mean) ** 2) / max(total - 1, 1))
-    return mean, sqrt(max(variance, 0.0) / total)
+    if total < 2:
+        return mean, nan
+    variance = float(np.sum(weights * (values - mean) ** 2)) / (total - 1)
+    return mean, sqrt(variance / total)
 
 
 def term_correlators_from_counts(
@@ -309,6 +328,7 @@ __all__ = [
     "cycle_fluxes_from_counts",
     "direct_energy_from_counts",
     "displayed_bits_little_endian",
+    "final_record_start",
     "joint_count_table",
     "term_correlators_from_counts",
 ]

@@ -624,20 +624,33 @@ def _store_circuits(run_path: Path, basis: str, plan: Any) -> str:
     return name
 
 
+def _covers(stored: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """Whether the calibration snapshot ``stored`` has every value of ``current``."""
+
+    return stored.get("readout_model") == current.get("readout_model") and all(
+        row in (stored.get(table) or ())
+        for table in ("qubits", "two_qubit_gates")
+        for row in current.get(table) or ()
+    )
+
+
 def _circuit_details(run: Run, executor: Any, basis: str, plan: Any) -> dict[str, Any]:
     """What the record of a job must say about its circuits, saved before it is sent.
 
-    Nothing if they are those the run was created with. Otherwise the name of their files
-    and, if the run has a calibration snapshot, one of the qubits they use: the run's
-    covers only the original ones.
+    The name of their files, unless they are those the run was created with. If the run has
+    a calibration snapshot, also one of the qubits they use, unless the run's has the same
+    values for them: an emulator with other readout errors can have the same name, and a
+    device can have been calibrated again.
     """
 
     name = _store_circuits(run.path, basis, plan)
-    if name == basis:
-        return {}
-    details = {"circuit_files": name}
-    if run.manifest.calibration is not None:
-        details["calibration_snapshot"] = _calibration(executor, {basis: plan})
+    details: dict[str, Any] = {} if name == basis else {"circuit_files": name}
+    stored = run.manifest.calibration
+    if stored is not None:
+        current = _clean(_calibration(executor, {basis: plan}))
+        read = bool(current and current.get("qubits"))
+        if details or (read and not _covers(stored, current)):
+            details["calibration_snapshot"] = current
     return details
 
 

@@ -3,24 +3,36 @@
 from __future__ import annotations
 
 import copy
+from itertools import combinations
 import json
 import pickle
+from types import SimpleNamespace
 import warnings
 
 import numpy as np
 import pytest
+from qiskit import QuantumCircuit
+from qiskit.transpiler import InstructionProperties
 
 from gauge_simulation import ITEProtocol, TFIMSpec, planted
 from gauge_simulation.backends import exact_probability_dict
 from gauge_simulation.circuits import add_final_measurements, build_tfim_circuit
+from gauge_simulation.execution import decode_counts
 from gauge_simulation.executors.ibm import calibration_snapshot, fake_backend
 from gauge_simulation.heavy_hex import build_heavy_hex_bundle, embed_honeycomb
+from gauge_simulation.measurements import (
+    _weighted_mean_and_stderr,
+    cycle_fluxes_from_counts,
+    direct_energy_from_counts,
+    term_correlators_from_counts,
+)
 from gauge_simulation.mitigation import (
     ReadoutErrors,
     ReadoutMitigator,
     is_simulated_backend_name,
     measured_qubits,
 )
+from gauge_simulation.protocols import ARCHITECTURES
 
 FEZ = fake_backend("fake_fez")
 EMBEDDING = embed_honeycomb(FEZ, 6)
@@ -109,6 +121,33 @@ def test_errors_from_fake_backend_noise_model_and_snapshot() -> None:
     assert not is_simulated_backend_name("ibm_fez")
 
 
+def test_a_published_nan_is_not_a_readout_error() -> None:
+    backend = fake_backend("fake_manila")
+    published = {"prob_meas1_prep0": (float("nan"), None), "prob_meas0_prep1": (0.03, None)}
+    backend.properties = lambda: SimpleNamespace(qubit_property=lambda qubit, name: published[name])
+    symmetric = ReadoutErrors.from_backend(backend, asymmetric=False)
+    assert ReadoutErrors.from_backend(backend).p0_given_1 == symmetric.p0_given_1
+    backend.target.update_instruction_properties(
+        "measure", (2,), InstructionProperties(error=float("nan"))
+    )
+    assert ReadoutErrors.from_backend(backend).qubits == (0, 1, 3, 4)
+    with pytest.raises(ValueError, match=r"publishes no readout error for qubits \[2\]"):
+        ReadoutErrors.from_backend(backend, [1, 2])
+
+
+def test_the_standard_error_needs_two_shots() -> None:
+    """Weights that are probabilities do not tell the number of shots either."""
+
+    values = np.array([1.0, -1.0, 1.0])
+    counts = np.array([5, 3, 2])
+    mean, stderr = _weighted_mean_and_stderr(values, counts)
+    assert mean == pytest.approx(0.4)
+    assert stderr == pytest.approx(np.std(np.repeat(values, counts), ddof=1) / np.sqrt(10))
+    for weights in (np.array([0, 1, 0]), counts / 10, counts / 10 * (1 + 1e-15)):
+        mean, stderr = _weighted_mean_and_stderr(values, weights)
+        assert mean == pytest.approx(np.average(values, weights=weights)) and np.isnan(stderr)
+
+
 def test_measured_qubits_follow_the_last_write() -> None:
     spec = EMBEDDING.spec()
     bundle = build_heavy_hex_bundle(EMBEDDING, spec, 1.0)  # measure_plus: scratch writes first
@@ -120,8 +159,6 @@ def test_measured_qubits_follow_the_last_write() -> None:
     physical = measured_qubits(measured, bundle.physical_layout)
     assert physical[len(record) :] == EMBEDDING.spin_qubits
     with pytest.raises(ValueError, match="never measured"):
-        from qiskit import QuantumCircuit
-
         measured_qubits(QuantumCircuit(1, 1))
 
 
@@ -166,6 +203,117 @@ def test_mitigation_is_exact_on_a_generic_bundle_without_layout() -> None:
     assert abs(raw_energy - energy) > 1e-2
     fluxes = mitigator.cycle_fluxes(noisy["z"], "z")["measured"].to_numpy()
     np.testing.assert_allclose(fluxes, planted.cycle_flux_expectations(spec, 1.1), atol=1e-9)
+
+
+def _random_counts(bundle, basis: str) -> dict[str, int]:
+    """Some outcomes of the ``basis`` run with random counts (they need not be physical)."""
+
+    rng = np.random.default_rng(["ancilla", "z", "x"].index(basis))
+    bits = add_final_measurements(bundle, basis).num_clbits
+    keys = {format(int(value), f"0{bits}b") for value in rng.integers(2**bits, size=40)}
+    return {key: int(rng.integers(1, 30)) for key in sorted(keys)}
+
+
+def _assert_estimates_match_the_raw_ones(mitigator, noisy, counts) -> None:
+    """Every mitigated estimate of ``noisy`` is the raw estimate of ``counts``."""
+
+    bundle = mitigator.bundle
+    energy, _ = mitigator.direct_energy(noisy["z"], noisy["x"])
+    assert energy == pytest.approx(direct_energy_from_counts(bundle, counts["z"], counts["x"])[0])
+    np.testing.assert_allclose(
+        mitigator.term_correlators(noisy["z"], noisy["x"])["measured"],
+        term_correlators_from_counts(bundle, counts["z"], counts["x"])["measured"],
+        atol=1e-9,
+    )
+    for basis in ("ancilla", "z"):
+        np.testing.assert_allclose(
+            mitigator.cycle_fluxes(noisy[basis], basis)["measured"],
+            cycle_fluxes_from_counts(bundle, counts[basis], basis)["measured"],
+            atol=1e-9,
+        )
+
+
+# A triangle has one cycle, so it has every kind of estimate.
+TRIANGLE = TFIMSpec.from_graph(
+    3,
+    [(0, 1), (1, 2), (0, 2)],
+    gamma=(0.5, 0.8, 1.1),
+    eta=(0.3, 0.7, 0.9),
+    compiled_bond_signs=(1, -1, 1),
+)
+
+
+@pytest.mark.parametrize("steps", [1, 2, 3])
+@pytest.mark.parametrize("architecture", sorted(ARCHITECTURES))
+def test_without_readout_errors_mitigated_and_raw_estimates_agree(architecture, steps) -> None:
+    """Both use the record of the last step, for every architecture and number of steps."""
+
+    bundle = build_tfim_circuit(
+        TRIANGLE, ITEProtocol(beta=1.5, steps=steps, architecture=architecture)
+    )
+    perfect = ReadoutErrors.symmetric({q: 0.0 for q in range(bundle.circuit.num_qubits)})
+    mitigator = ReadoutMitigator(bundle, perfect)
+    counts = {basis: _random_counts(bundle, basis) for basis in ("ancilla", "z", "x")}
+    _assert_estimates_match_the_raw_ones(mitigator, counts, counts)
+    classes = decode_counts(bundle, counts["ancilla"])["classes"]
+    assert len(classes) == 2
+    np.testing.assert_allclose(
+        mitigator.class_probabilities(counts["ancilla"])["probability"], classes["probability"]
+    )
+    table = mitigator.comparison(counts["z"], counts["x"], counts["ancilla"])
+    np.testing.assert_allclose(table["mitigated"], table["raw"])
+    # The exact values are known for one step only.
+    assert table["expected"].notna().all() if steps == 1 else table["expected"].isna().all()
+    assert table["z_score"].isna().all() or steps == 1
+
+
+def test_mitigation_is_exact_for_a_trajectory_of_two_steps() -> None:
+    bundle = build_tfim_circuit(
+        TRIANGLE, ITEProtocol(beta=1.5, steps=2, architecture="fresh_trajectory")
+    )
+    readout = _asymmetric_errors(range(bundle.circuit.num_qubits))
+    mitigator = ReadoutMitigator(bundle, readout)
+    counts = {basis: _random_counts(bundle, basis) for basis in ("ancilla", "z", "x")}
+    noisy = {
+        basis: _noisy_counts(
+            {int(key, 2): count for key, count in table.items()},
+            mitigator.bit_qubits(basis),
+            readout,
+        )
+        for basis, table in counts.items()
+    }
+    _assert_estimates_match_the_raw_ones(mitigator, noisy, counts)
+    raw, _ = mitigator.direct_energy(noisy["z"], noisy["x"], mitigate=False)
+    assert abs(raw - direct_energy_from_counts(bundle, counts["z"], counts["x"])[0]) > 1e-2
+
+
+def test_fluxes_are_mitigated_on_patches_with_many_cycles() -> None:
+    """15 independent cycles: one average per cycle, not one per set of cycles."""
+
+    spec = TFIMSpec.from_graph(7, list(combinations(range(7), 2)))
+    assert spec.lattice.cycle_rank == 15
+    bundle = build_tfim_circuit(spec, ITEProtocol(beta=0.5))
+    perfect = ReadoutErrors.symmetric({q: 0.0 for q in range(bundle.circuit.num_qubits)})
+    mitigator = ReadoutMitigator(bundle, perfect)
+    counts = {basis: _random_counts(bundle, basis) for basis in ("ancilla", "z", "x")}
+    _assert_estimates_match_the_raw_ones(mitigator, counts, counts)
+    with pytest.raises(ValueError, match="cycle_rank=15 is too large"):
+        mitigator.class_probabilities(counts["ancilla"])
+
+
+def test_circuits_are_found_under_any_spelling_of_their_basis() -> None:
+    bundle = build_tfim_circuit(TRIANGLE, ITEProtocol(beta=1.0))
+    measured = add_final_measurements(bundle, "z")
+    size = measured.num_qubits
+    executed = QuantumCircuit(size + 1, measured.num_clbits)  # qubit q ran on device qubit q + 1
+    executed.compose(measured, range(1, size + 1), range(measured.num_clbits), inplace=True)
+    readout = ReadoutErrors.symmetric({q: 0.01 for q in range(size + 1)})
+    logical = ReadoutMitigator(bundle, readout).bit_qubits("z")
+    for name in ("z", "Z"):
+        mitigator = ReadoutMitigator(bundle, readout, {name: executed})
+        assert mitigator.bit_qubits("z") == tuple(qubit + 1 for qubit in logical)
+    with pytest.raises(ValueError, match="Unknown basis 'y' in circuits"):
+        ReadoutMitigator(bundle, readout, {"y": executed})
 
 
 def test_sampled_readout_noise_is_removed() -> None:

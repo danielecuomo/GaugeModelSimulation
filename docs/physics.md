@@ -305,7 +305,8 @@ $$
 so $\hat y=(\tilde y-\alpha_q)/\lambda_q$ has $\mathbb E[\hat y\,|\,y]=y$. Given the true
 outcomes the errors of distinct bits are independent, hence
 $\mathbb E\big[\prod_{i\in S}\hat y_i\big]=\mathbb E\big[\prod_{i\in S}y_i\big]$ for every set
-$S$ of distinct bits. All one-step estimators are of this form:
+$S$ of distinct bits. All estimators are of this form; with several steps they use the
+record bits $s$ of the last one:
 
 - per-term correlators $\hat s_b\hat z_u\hat z_v$ and $\hat s_v\hat x_v$ (3 and 2 bits);
 - the direct energy, a sum of them with coefficients $\gamma_b\sigma_b$ and $\eta_v$;
@@ -331,8 +332,10 @@ which is what the static-input control needs (section 5).
 **Checks.** Readout channel applied analytically to the exact output law of the static
 6-spin heavy-hex patch and of a generic 4-cycle: mitigated correlators, fluxes, energy and
 class probabilities equal the planted values to $10^{-9}$ (raw ones are off by
-$>10^{-2}$). Aer with readout-only noise, 20000 shots: raw energy $>8\sigma$ off, mitigated
-within $4.5\sigma$ (`tests/test_mitigation.py`).
+$>10^{-2}$). For a trajectory of two steps they equal the estimates without readout errors.
+With $e^0=e^1=0$ the mitigated and raw estimates agree for every architecture with one, two
+and three steps. Aer with readout-only noise, 20000 shots: raw energy $>8\sigma$ off,
+mitigated within $4.5\sigma$ (`tests/test_mitigation.py`).
 
 ### Same-job calibration and its uncertainty
 
@@ -401,7 +404,9 @@ so $p_{ab}=P(J_{ab}\ge j_{\text{obs}}\mid k_a,k_b)$ (the one-sided Fisher exact 
 no large-$N$ approximation; at these error rates $k_ak_b/N$ is often below 1. Holm's
 adjustment over all pairs, both preparations and all jobs of a run bounds the family-wise
 error rate, and `analyse_run` flags pairs with adjusted $p\le0.01$
-(`readout_flip_correlations.csv`; `correlated_flips` in the summary). A positive result
+(`readout_flip_correlations.csv`; `correlated_flips` in the summary). A pair with a qubit
+that never flips is no test ($p=1$ for every outcome) and is left out of the adjustment.
+The bound still holds, because the test is conditioned on $k_a$ and $k_b$. A positive result
 means correlated readout errors (crosstalk, leakage, bursts) or rates that change between
 shots. Errors that depend on a neighbour's state are not tested, because both circuits
 prepare every qubit alike; that would need mixed preparations.

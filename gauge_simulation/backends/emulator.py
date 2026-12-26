@@ -67,7 +67,9 @@ class DeviceLikeEmulator(AerSimulator):
         published (:meth:`ReadoutErrors.from_backend`). ``"symmetric"``: the
         ``Target`` measure error both ways, as in Aer's own model. ``"none"``:
         perfect readout. A :class:`ReadoutErrors` is used as given; qubits it
-        does not list read out perfectly.
+        does not list read out perfectly. With the device's errors, a circuit
+        that uses a qubit without a usable one (none published, or 50 % or
+        more) raises ``ValueError``.
     idle_noise:
         Schedule every circuit with the device durations (see ``scheduling``;
         ``PadDelay`` fills the gaps), keep the delays on qubits the circuit
@@ -91,12 +93,15 @@ class DeviceLikeEmulator(AerSimulator):
         ``chop_threshold=1e-30`` (``backends.aer.MPS_CHOP_THRESHOLD``).
     name:
         Backend name; default ``"emulator_<device name>"``, with ``"_asap"``
-        appended under ASAP scheduling so runs of the two brackets differ.
+        appended under ASAP scheduling so runs of the two brackets differ, and
+        ``"_custom"`` with other noise than the default: the name alone would
+        build another emulator.
 
     Notes
     -----
     ``properties()`` returns the device's, and :attr:`readout_errors` is what
-    the emulator applies. ``executors.ibm.calibration_snapshot`` stores the
+    the emulator applies, for every qubit that a circuit can use.
+    ``executors.ibm.calibration_snapshot`` stores the
     latter as ``prob_meas1_prep0``/``prob_meas0_prep1`` with
     ``readout_model="emulated"``, so readout-error mitigation of a run on the
     emulator uses exactly the applied values.
@@ -123,6 +128,8 @@ class DeviceLikeEmulator(AerSimulator):
         device_name = getattr(device, "name", "device")
         device_name = str(device_name() if callable(device_name) else device_name)
         suffix = "" if scheduling == "alap" else f"_{scheduling}"
+        if readout != "asymmetric" or not (idle_noise and gate_noise):
+            suffix += "_custom"
         backend_name = name or f"emulator_{device_name}{suffix}"
         readout_errors = _readout_errors(device, readout)
         noise_model = _noise_model(device, readout_errors, gate_noise=bool(gate_noise))
@@ -176,12 +183,7 @@ class DeviceLikeEmulator(AerSimulator):
                 "Idle noise needs a scheduled circuit, and circuits with control flow "
                 "cannot be scheduled here; use DeviceLikeEmulator(..., idle_noise=False)."
             )
-        used = {
-            circuit.find_bit(qubit).index
-            for item in circuit.data
-            if item.operation.name not in _UNTIMED
-            for qubit in item.qubits
-        }
+        used = _used_qubits(circuit)
         analysis = ALAPScheduleAnalysis if self.scheduling == "alap" else ASAPScheduleAnalysis
         scheduler = PassManager([analysis(target=self.target), PadDelay(target=self.target)])
         try:
@@ -204,6 +206,13 @@ class DeviceLikeEmulator(AerSimulator):
         """The circuit as simulated: scheduled, with relaxation on every delay (if ``idle_noise``)."""
 
         _check_on_target(circuit, self.target)
+        unusable = sorted(_used_qubits(circuit) - set(self.readout_errors.qubits))
+        if unusable:
+            raise ValueError(
+                f"Circuit {circuit.name!r} uses qubits {unusable}, for which {self.device_name} "
+                "publishes no readout error below 50 %. Use other qubits, or choose the readout "
+                "errors yourself: DeviceLikeEmulator(device, readout=ReadoutErrors(...))."
+            )
         if not self.idle_noise:
             return circuit
         if self.target.dt is None:
@@ -234,15 +243,21 @@ class DeviceLikeEmulator(AerSimulator):
 
 # --------------------------------------------------------------------- helpers
 def _readout_errors(device: Any, readout: ReadoutChoice | ReadoutErrors) -> ReadoutErrors:
+    """The errors to simulate, for every qubit of ``device`` that a circuit can use."""
+
+    perfect = dict.fromkeys(range(int(device.target.num_qubits)), 0.0)
     if isinstance(readout, ReadoutErrors):
-        return readout
+        return ReadoutErrors(
+            {**perfect, **readout.p1_given_0},
+            {**perfect, **readout.p0_given_1},
+            source=readout.source,
+        )
     if readout not in _READOUT_CHOICES:
         raise ValueError(
             f"readout must be one of {_READOUT_CHOICES} or a ReadoutErrors; received {readout!r}."
         )
     if readout == "none":
-        count = int(getattr(device, "num_qubits", 0) or 0)
-        return ReadoutErrors.symmetric({qubit: 0.0 for qubit in range(count)}, source="no readout error")
+        return ReadoutErrors.symmetric(perfect, source="no readout error")
     return ReadoutErrors.from_backend(device, asymmetric=readout == "asymmetric")
 
 
@@ -315,6 +330,15 @@ def _positive(value: Any) -> float:
     except (TypeError, ValueError):
         return float("inf")
     return number if number > 0 else float("inf")  # NaN > 0 is False
+
+
+def _used_qubits(circuit: QuantumCircuit) -> set[int]:
+    return {
+        circuit.find_bit(qubit).index
+        for item in circuit.data
+        if item.operation.name not in _UNTIMED
+        for qubit in item.qubits
+    }
 
 
 def _check_on_target(circuit: QuantumCircuit, target: Any) -> None:

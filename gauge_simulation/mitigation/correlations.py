@@ -76,9 +76,10 @@ def calibration_flip_correlations(
     independent flips. ``p_value`` is the exact probability of at least that
     many joint flips given the two margins (hypergeometric, i.e. the one-sided
     Fisher exact test), so it holds however few flips there are.
-    ``p_value_holm`` is Holm-adjusted over all rows: ``p_value_holm <= alpha``
+    ``p_value_holm`` is Holm-adjusted over all tests: ``p_value_holm <= alpha``
     flags a pair at family-wise error rate ``alpha``. ``phi`` is the
-    correlation of the two flip indicators (NaN when one never or always flips).
+    correlation of the two flip indicators. A pair with a qubit that never or
+    always flips has nothing to test: its ``phi`` and p-values are NaN.
 
     Excess joint flips mean that the per-qubit model of
     :class:`ReadoutMitigator` misses correlated readout errors (crosstalk,
@@ -108,6 +109,7 @@ def calibration_flip_correlations(
             flips_a.astype(float) * (shots - flips_a) * flips_b.astype(float) * (shots - flips_b)
         )
         excess = shots * joint_ab.astype(float) - flips_a.astype(float) * flips_b
+        p_values = np.clip(hypergeom.sf(joint_ab - 1, shots, flips_a, flips_b), 0, 1)
         frames.append(
             pd.DataFrame(
                 {
@@ -122,7 +124,7 @@ def calibration_flip_correlations(
                     "phi": np.divide(
                         excess, spread, out=np.full(excess.shape, np.nan), where=spread > 0
                     ),
-                    "p_value": np.clip(hypergeom.sf(joint_ab - 1, shots, flips_a, flips_b), 0, 1),
+                    "p_value": np.where(spread > 0, p_values, np.nan),
                 }
             )
         )

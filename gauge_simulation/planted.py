@@ -106,7 +106,7 @@ for the maximally mixed input. Only the raw record means differ
 
 from __future__ import annotations
 
-from math import inf
+from math import inf, nan
 from typing import TYPE_CHECKING, Mapping, Sequence
 import uuid
 
@@ -394,7 +394,9 @@ def nishimori_beta(p: float, coupling: float = 1.0) -> float:
 # Sampling
 
 
-def _check_planted_bundle(bundle: CircuitBundle) -> None:
+def _planted_problems(bundle: CircuitBundle) -> list[str]:
+    """Why the planted model does not describe the circuit of a bundle; empty if it does."""
+
     protocol = bundle.protocol
     problems = []
     if protocol.steps != 1:
@@ -414,6 +416,11 @@ def _check_planted_bundle(bundle: CircuitBundle) -> None:
         problems.append(
             f"{bundle.layout.num_record_bits} record bits for {bundle.spec.num_terms} terms"
         )
+    return problems
+
+
+def _check_planted_bundle(bundle: CircuitBundle) -> None:
+    problems = _planted_problems(bundle)
     if problems:
         raise ValueError(
             "PlantedExecutor reproduces one-step circuits with a maximally mixed or "
@@ -630,6 +637,26 @@ class PlantedExecutor(BackendExecutor):
 # (General count estimators live in ``measurements.py``.)
 
 
+def comparison_rows(bundle: CircuitBundle) -> list[tuple[str, float]]:
+    """``(quantity, exact planted value)`` of each row of :func:`planted_comparison`.
+
+    The value is NaN if the planted model does not describe the circuit (several steps).
+    """
+
+    spec, protocol = bundle.spec, bundle.protocol
+    settings = (spec, protocol.beta, protocol.angle_mapping)
+    rows = [
+        (f"term {row.term} {row.kind}{row.sites} <{row.correlator}>", row.expected)
+        for row in per_term_predictions(*settings).itertuples(index=False)
+    ]
+    rows += [
+        (f"flux {label}", float(expected))
+        for label, expected in zip(spec.lattice.cycle_labels, cycle_flux_expectations(*settings))
+    ]
+    rows.append(("direct energy", native_energy(*settings)))
+    return [(quantity, nan) for quantity, _ in rows] if _planted_problems(bundle) else rows
+
+
 def planted_comparison(
     bundle: CircuitBundle,
     z_counts: Mapping[str, int],
@@ -647,48 +674,17 @@ def planted_comparison(
     """
 
     _check_planted_bundle(bundle)
-    beta = bundle.protocol.beta
-    mapping = bundle.protocol.angle_mapping
-    predictions = per_term_predictions(bundle.spec, beta, mapping)
-    measured = term_correlators_from_counts(bundle, z_counts, x_counts)
-    rows = []
-    for prediction, observation in zip(
-        predictions.itertuples(index=False), measured.itertuples(index=False)
-    ):
-        rows.append(
-            {
-                "quantity": f"term {prediction.term} {prediction.kind}{prediction.sites} "
-                f"<{prediction.correlator}>",
-                "expected": prediction.expected,
-                "measured": observation.measured,
-                "stderr": observation.stderr,
-            }
-        )
+    terms = term_correlators_from_counts(bundle, z_counts, x_counts)
     if ancilla_counts is not None:
         fluxes = cycle_fluxes_from_counts(bundle, ancilla_counts, "ancilla")
     else:
         fluxes = cycle_fluxes_from_counts(bundle, z_counts, "z")
-    for expected, observation in zip(
-        cycle_flux_expectations(bundle.spec, beta, mapping), fluxes.itertuples(index=False)
-    ):
-        rows.append(
-            {
-                "quantity": f"flux {observation.label}",
-                "expected": float(expected),
-                "measured": observation.measured,
-                "stderr": observation.stderr,
-            }
-        )
-    energy, energy_err = direct_energy_from_counts(bundle, z_counts, x_counts)
-    rows.append(
-        {
-            "quantity": "direct energy",
-            "expected": native_energy(bundle.spec, beta, mapping),
-            "measured": energy,
-            "stderr": energy_err,
-        }
-    )
-    table = pd.DataFrame(rows)
+    estimates = [
+        (row.measured, row.stderr) for table in (terms, fluxes) for row in table.itertuples()
+    ]
+    estimates.append(direct_energy_from_counts(bundle, z_counts, x_counts))
+    table = pd.DataFrame(comparison_rows(bundle), columns=["quantity", "expected"])
+    table["measured"], table["stderr"] = np.array(estimates).T
     with np.errstate(divide="ignore", invalid="ignore"):
         table["z_score"] = (table["measured"] - table["expected"]) / table["stderr"]
     return table
@@ -697,6 +693,7 @@ def planted_comparison(
 __all__ = [
     "PLANTED_INPUT_MODES",
     "PlantedExecutor",
+    "comparison_rows",
     "cycle_flux_expectations",
     "effective_sign_means",
     "format_counts_like_circuit",
