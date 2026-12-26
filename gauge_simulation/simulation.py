@@ -8,13 +8,13 @@ import numpy as np
 import pandas as pd
 
 from .models import TFIMSpec
-from .thermodynamics import thermal_quantities_from_eigenvalues
+from .thermodynamics import branch_spectrum, thermal_quantities_from_eigenvalues
 
 
 def clean_spectrum(spec: TFIMSpec) -> np.ndarray:
     """Return the sorted spectrum of the clean TFIM Hamiltonian."""
 
-    return np.linalg.eigvalsh(spec.clean_hamiltonian())
+    return branch_spectrum(spec, spec.compiled_bond_signs, (1,) * spec.num_system_qubits)
 
 
 def clean_ground_energy(spec: TFIMSpec) -> float:
