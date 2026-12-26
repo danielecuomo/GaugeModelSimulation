@@ -25,7 +25,13 @@ from gauge_simulation.executors import AerExecutor, IBMRuntimeExecutor, IonQExec
 from gauge_simulation.executors.base import ExecutionJob
 from gauge_simulation.executors.ibm import parse_emulator_name, plan_qpu_seconds
 from gauge_simulation.planted import PlantedExecutor
-from gauge_simulation.runs import create_run, executor_for_run, load_run
+from gauge_simulation.runs import (
+    bases_to_submit,
+    create_run,
+    executor_for_run,
+    load_run,
+    stats_to_submit,
+)
 
 SETTINGS = {"shots": 60, "optimization_level": 2}
 IBM_SETTINGS = {
@@ -75,7 +81,8 @@ def provider(monkeypatch) -> _Provider:
 
     class IonQDevice(AerSimulator):
         def run(self, run_input, **options):
-            return log.accept(device="simulator", circuits=len(run_input), **options)
+            circuits = len(run_input) if isinstance(run_input, list) else 1
+            return log.accept(device="simulator", circuits=circuits, **options)
 
     service = SimpleNamespace(backend=lambda name, **_: _IBMDevice(name))
     monkeypatch.setattr(IBMRuntimeExecutor, "service", service)
@@ -318,6 +325,44 @@ def test_the_preview_of_a_retry_keeps_the_numbers_of_the_dry_run(
     provider.outcomes = ["ERROR"] * 20
     _submit(run, capsys, "--submit")
     assert _submit(run, capsys)["to_submit"] == before
+
+
+@pytest.mark.parametrize(
+    ("shots", "rerun_shots", "inputs", "noise_model", "outcomes", "sent"),
+    [
+        (61, None, 2, "ideal", ["DONE", "ERROR"], [(1, 30)]),
+        (63, None, 4, "aria-1", ["ERROR", "DONE"], [(3, 16)]),  # the other job: 1 input, 15 shots
+        (3, 10, 4, "ideal", ["DONE"] * 4 + ["ERROR"], [(1, 3)]),
+        (3, 10, 4, "ideal", ["DONE"] * 3 + ["ERROR"] * 4, [(1, 3), (1, 3), (1, 2), (1, 2)]),
+    ],
+)
+def test_the_preview_of_an_ionq_retry_counts_what_the_provider_receives(
+    shots, rerun_shots, inputs, noise_model, outcomes, sent, tmp_path, capsys, provider
+) -> None:
+    settings = {"input_instances": inputs, "seed": 11, "noise_model": noise_model, "submit": True}
+    bundle = build_tfim_circuit(TFIMSpec.rectangular(1, 2), ITEProtocol(beta=0.75))
+    executor = IonQExecutor("simulator", shots=shots, **settings)
+    run = create_run(bundle, executor, bases=["z"], root=tmp_path, run_id="part")
+    provider.outcomes = list(outcomes)
+    _submit(run, capsys, "--submit")
+    if rerun_shots is not None:
+        load_run(run.path).submit(IonQExecutor(shots=rerun_shots, **settings), rerun=["z"])
+    provider.sent.clear()
+
+    plan = _submit(run, capsys)["to_submit"]
+    run = load_run(run.path)
+    stats = stats_to_submit(run, bases_to_submit(run))["z"]
+    assert provider.sent == []
+    _submit(run, capsys, "--submit")
+    assert [(job["circuits"], job["shots"]) for job in provider.sent] == sent
+    circuits, total = sum(row[0] for row in sent), sum(row[0] * row[1] for row in sent)
+    assert (plan["jobs"], plan["shots"]) == (len(sent), {"z": total})
+    assert (stats["num_jobs"], stats["shots"]) == (len(sent), total)
+    assert stats["num_instances"] == sum(map(len, stats["job_groups"])) == circuits
+    if "instances" in stats:  # else a circuit that the dry run did not contain
+        assert sum(row["shots"] for row in stats["instances"]) == total
+        assert stats["two_qubit_gates_total"] == 8 * circuits
+    assert ("instances" in stats) == (circuits < 4)
 
 
 def test_a_failed_simulation_ends_with_exit_code_1(tmp_path, capsys, monkeypatch) -> None:

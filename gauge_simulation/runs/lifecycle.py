@@ -817,10 +817,13 @@ def stats_to_submit(
 ) -> dict[str, dict[str, Any]]:
     """The ``compile_stats`` of what :func:`bases_to_submit` returned as ``needed``.
 
-    ``shots`` and ``num_jobs`` are those of the jobs that would be sent. A retry keeps the
-    settings of the job it replaces, which had circuits of its own if anything but the shots
-    differs from the dry run: their other numbers are left out, because they are not known.
+    ``shots``, ``num_jobs`` and, for IonQ, all numbers of the input instances are those of the
+    jobs that would be sent, not of the whole basis. A retry keeps the settings of the job it
+    replaces, which had circuits of its own if anything but the shots differs from the dry
+    run: their other numbers are left out, because they are not known.
     """
+
+    from ..executors.ionq import stats_of_groups
 
     created = _created_settings(run.manifest)
     whole = {check_basis(basis) for basis in rerun}
@@ -832,9 +835,13 @@ def stats_to_submit(
             name for name, value in created.items() if _clean(settings.get(name)) != _clean(value)
         }
         stats = {} if changed - {"shots"} else dict(run.manifest.compile_stats.get(basis, {}))
-        if groups is not None:  # only some jobs of the basis are repeated
+        stats["shots"] = settings["shots"]
+        if groups is not None:  # the jobs of a saved record; perhaps not all of the basis
             stats["num_jobs"] = len(groups)
-        result[basis] = {**stats, "shots": settings["shots"]}
+            metadata = run.manifest.job(basis).metadata
+            if "instance_shots" in metadata:
+                stats = stats_of_groups(stats, metadata, groups)
+        result[basis] = stats
     return result
 
 
