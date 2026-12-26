@@ -791,11 +791,20 @@ class IBMRuntimeExecutor(BackendExecutor):
         ``backend='auto'`` would pick a device per basis. The missing bases are
         compiled for the manifest's backend instead, and an executor whose
         selection disagrees with the run (another device, or local versus
-        remote) is rejected before any sampler is created.
+        remote) is rejected before any sampler is created. Plans of another
+        local backend object with the same name are compiled again for this
+        executor's own: an emulator with other errors can have that name.
         """
 
         self._check_run_backend(run_backend, local_backend)
         compiled: dict[str, Any] = dict(plans or {})
+        own = self.backend_selection
+        if not isinstance(own, str) and is_local_backend(own):
+            compiled = {
+                basis: plan
+                for basis, plan in compiled.items()
+                if getattr(plan, "backend", None) in (None, own)
+            }
         for plan in compiled.values():
             self._check_plan_backend(plan)
         names = self._single_plan_backend_names(

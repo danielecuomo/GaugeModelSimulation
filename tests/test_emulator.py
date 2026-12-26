@@ -276,6 +276,57 @@ def test_a_local_run_says_how_to_continue_it(tmp_path, device, selection) -> Non
     assert set(submit_run(run, executor(backend), bundle)) == {"z"}
 
 
+@pytest.mark.parametrize("new_session", [True, False])
+def test_mitigation_uses_the_errors_of_the_emulator_that_ran_the_job(
+    tmp_path, device, new_session
+) -> None:
+    """Emulators with other readout errors share a name, and here also the circuits."""
+
+    ran = []
+
+    class Emulator(DeviceLikeEmulator):
+        def prepare(self, circuit):
+            ran.append(self.readout_errors)
+            return super().prepare(circuit)
+
+    bundle = build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=1.0, input_mode="basis", basis_bits=(0, 1))
+    )
+
+    def symmetric(error: float) -> ReadoutErrors:
+        return ReadoutErrors.symmetric(dict.fromkeys(range(5), error), source="chosen")
+
+    def executor(error: float) -> IBMRuntimeExecutor:
+        readout = symmetric(error)
+        backend = Emulator(device, readout=readout, gate_noise=False, idle_noise=False)
+        assert backend.name == "emulator_fake_manila_custom"
+        return IBMRuntimeExecutor(backend=backend, shots=2000, seed_transpiler=15, submit=True)
+
+    run = create_run(bundle, executor(0.15), root=tmp_path, run_id="run")
+    created = load_run(run.path).manifest.calibration
+    for error in (0.0, 0.15):
+        run = load_run(run.path) if new_session else run
+        fetch_results(run, jobs=submit_run(run, executor(error), bundle), bundle=bundle)
+        assert [errors.p1_given_0[0] for errors in ran] == [error, error]
+        ran.clear()
+
+        saved = load_run(run.path)
+        assert saved.manifest.calibration == created
+        for record in saved.manifest.jobs:
+            assert "circuit_files" not in record.metadata
+            own = record.metadata.get("calibration_snapshot")
+            stored = created if own is None else own
+            assert (own is None) == (error == 0.15)  # the values of the run are not repeated
+            assert {row["readout_error"] for row in stored["qubits"]} == {error}
+        mitigated, expected = (
+            analyse_run(saved, write=False, readout=readout)["summary"]["readout_mitigation"]
+            for readout in ("auto", symmetric(error))
+        )
+        assert mitigated["direct_energy"] == pytest.approx(expected["direct_energy"], abs=1e-12)
+        unchanged = mitigated["direct_energy"] == pytest.approx(mitigated["raw_direct_energy"])
+        assert unchanged == (error == 0.0)
+
+
 def test_emulator_runs_through_the_ibm_path_and_mitigation_uses_its_readout(
     tmp_path, monkeypatch
 ) -> None:

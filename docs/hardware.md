@@ -166,7 +166,8 @@ the planted model, Aer) until you pass `--submit`.
    gate order by default (`docs/physics.md`, sections 3 and 5), which keeps
    prepared states from waiting under either schedule. The emulator's
    readout errors go into the calibration snapshot, so step 7 mitigates with
-   exactly the values applied. Many devices have a few qubits without a usable
+   exactly the values applied, also if a saved run is submitted with another
+   emulator than it was created with. Many devices have a few qubits without a usable
    readout error (none published, or 50 % or more): a circuit that uses one is
    refused, unless you choose the errors yourself (`readout=`). Circuits with
    control flow need `idle_noise=False`; the heavy-hex circuits have none. The
@@ -207,7 +208,8 @@ the planted model, Aer) until you pass `--submit`.
 7. **Readout-error mitigation** is part of `jobs analyse` / `analyse_run`
    whenever the manifest has a calibration snapshot (every IBM run created
    with the default `include_calibration=True`), with or without saved
-   predictions. It writes `analysis/readout_mitigated_comparison.csv` (raw and
+   predictions. A job that ran with other values than those of its run has its
+   own snapshot, which is used for it. It writes `analysis/readout_mitigated_comparison.csv` (raw and
    mitigated estimates next to the planted values, which exist for one step
    only), `readout_mitigated_classes.csv` with ancilla counts, and
    `summary.json["readout_mitigation"]`; the raw tables are unchanged. For a
@@ -470,9 +472,9 @@ QPY file per basis.
 | `model` | lattice (description, label, edges), `gamma`, `eta`, compiled bond signs, `spec` |
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
-| `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
+| `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation, unless the job has its own snapshot) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`; for a job with circuits of its own, their `circuit_files` name and the `calibration_snapshot` of their qubits) |
+| `jobs` | per basis: `job_ids`, `status` (the provider's, `RETRIEVE_FAILED`, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, errors, the `readout_calibration` pubs and qubits, `replaced_job_ids`; for a job with circuits of its own, their `circuit_files` name; and the `calibration_snapshot` of its qubits if it has such circuits or the backend that ran it had other values than `calibration` above) |
 | `notes` | free text |
 
 **Failures and resubmission.** `submit_run`, `record_jobs`, `fetch_results` and

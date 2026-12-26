@@ -84,7 +84,7 @@ def _load_snapshot_readout(
     """:class:`ReadoutErrors` per basis from the calibration snapshots, if any.
 
     The snapshot of the basis's job when it has its own (it ran other circuits than the
-    run was created with), else the manifest's.
+    run was created with, or its backend had other values), else the manifest's.
     """
 
     from ..mitigation import ReadoutErrors
