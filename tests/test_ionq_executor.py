@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import sqrt
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 import pytest
+from qiskit import QuantumCircuit
 from qiskit.providers import JobStatus
 from qiskit.result import Result
 from qiskit_aer import AerSimulator
@@ -33,7 +35,7 @@ from gauge_simulation.executors import (
     aggregate_counts,
     random_basis_instances,
 )
-from gauge_simulation.executors.base import canonical_counts
+from gauge_simulation.executors.base import canonical_counts, job_status_name, look_up_jobs
 from gauge_simulation.executors.inputs import split_shots
 from gauge_simulation.executors.ionq import (
     execution_from_ionq_results,
@@ -45,6 +47,7 @@ from gauge_simulation.measurements import (
     conditioned_energy_from_counts,
     joint_count_table,
 )
+from gauge_simulation.runs import JobRecord
 
 qiskit_ionq = pytest.importorskip("qiskit_ionq")
 
@@ -354,8 +357,6 @@ def test_ionq_per_shot_register_results_convert_to_record_system_keys() -> None:
     """Dynamic circuits: qiskit-ionq folds per-shot register values (OpenQASM 3
     jobs) into compact keys; they decode as "system record"."""
 
-    from types import SimpleNamespace
-
     job_class = _private_ionq("qiskit_ionq.ionq_job", "IonQJob")
     compress = _private_ionq("qiskit_ionq.helpers", "compress_to_metadata_string")
     sizes_and_labels = _private_ionq("qiskit_ionq.helpers", "get_register_sizes_and_labels")
@@ -386,6 +387,28 @@ def test_ionq_per_shot_register_results_convert_to_record_system_keys() -> None:
     table = joint_count_table(bundle, counts, "z").set_index("displayed_key")
     assert table.loc["01 101", "record_bits"] == (1, 0, 1)
     assert table.loc["01 101", "system_bits"] == (1, 0)
+
+
+def test_a_failed_job_is_told_apart_from_one_that_cannot_be_reached() -> None:
+    """qiskit-ionq raises for a failed job, on its handle and when it is looked up by id."""
+
+    job_class = _private_ionq("qiskit_ionq.ionq_job", "IonQJob")
+    failed = {"id": "job-1", "status": "failed", "failure": {"code": "Stop", "error": "no beam"}}
+    client = SimpleNamespace(retrieve_job=lambda identifier: failed)
+    backend = SimpleNamespace(name="ionq_qpu", backend_version="0.4", client=client)
+    handle = job_class(backend, circuit=QuantumCircuit(1))
+    handle._job_id = "job-1"
+    assert job_status_name(handle) == job_status_name(handle) == "ERROR"
+
+    record = JobRecord(basis="z", job_ids=("job-1",), status="RUNNING")
+    provider = SimpleNamespace(retrieve_job=lambda identifier: job_class(backend, identifier))
+    assert look_up_jobs(provider, record) == ([None], ["ERROR"])
+    assert "no beam" in record.error and "error" not in record.metadata
+
+    client.retrieve_job = mock.Mock(side_effect=ConnectionError("offline"))
+    record = JobRecord(basis="z", job_ids=("job-1",), status="RUNNING")
+    assert look_up_jobs(provider, record) == ([None], ["RUNNING"])
+    assert record.metadata == {"error": "job-1: ConnectionError: offline"}
 
 
 def test_multi_job_results_map_experiments_back_to_instances() -> None:
