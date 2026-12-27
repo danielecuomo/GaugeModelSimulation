@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from math import sqrt
-from typing import Mapping
+from typing import Any, Mapping
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -12,19 +13,49 @@ from .branches import record_from_bits
 from .circuits import CircuitBundle
 
 
+def shot_number(key: Any, value: Any, name: str = "counts") -> int:
+    """The count ``value`` of the outcome ``key`` as an ``int``.
+
+    Raises ``ValueError`` if it is no number of shots: negative, fractional (as in a
+    quasi-probability distribution), NaN, infinite, ``None``, text or a ``bool``.
+    """
+
+    try:
+        count = int(value)
+    except (TypeError, ValueError, OverflowError):
+        count = -1
+    if isinstance(value, (bool, np.bool_)) or count < 0 or count != value:
+        raise ValueError(f"{name} must be non-negative integers; {key!r} has {value!r}.")
+    return count
+
+
+def positive_counts(counts: Mapping[str, int], name: str = "counts") -> dict[str, int]:
+    """The outcomes with at least one shot; ``ValueError`` if there are none.
+
+    Every count is checked by :func:`shot_number`; ``name`` is what the messages call them.
+    """
+
+    numbers = {str(key): shot_number(key, value, name) for key, value in counts.items()}
+    positive = {key: number for key, number in numbers.items() if number}
+    if not positive:
+        raise ValueError(f"{name} must contain at least one shot.")
+    return positive
+
+
 def displayed_bits_little_endian(displayed_key: str, total_bits: int) -> tuple[int, ...]:
-    """Decode a Qiskit count key into classical-bit order ``c[0], c[1], ...``."""
+    """Decode a Qiskit count key into classical-bit order ``c[0], c[1], ...``.
+
+    A binary key must have exactly ``total_bits`` bits; a ``0x`` key has no leading zeros.
+    """
 
     compact = str(displayed_key).replace(" ", "").replace("_", "")
     if compact.startswith(("0x", "0X")):
         compact = format(int(compact, 16), f"0{total_bits}b")
     elif not compact or set(compact) - {"0", "1"}:
         raise ValueError(f"Unsupported count key: {displayed_key!r}.")
-    if len(compact) < total_bits:
-        compact = compact.zfill(total_bits)
-    if len(compact) > total_bits:
+    if len(compact) != total_bits:
         raise ValueError(
-            f"Count key {displayed_key!r} contains more than {total_bits} bits."
+            f"Count key {displayed_key!r} has {len(compact)} bits; expected {total_bits}."
         )
     return tuple(int(bit) for bit in reversed(compact))
 
@@ -43,10 +74,7 @@ def joint_count_table(
     n_system = bundle.spec.num_system_qubits
     total_bits = n_record + n_system
     rows = []
-    for displayed_key, raw_count in counts.items():
-        count = int(raw_count)
-        if count <= 0:
-            continue
+    for displayed_key, count in positive_counts(counts).items():
         bits = displayed_bits_little_endian(displayed_key, total_bits)
         record_bits = bits[:n_record]
         system_bits = bits[n_record:]
@@ -78,15 +106,13 @@ def joint_count_table(
                 "class_id": record.class_id,
                 "cycle_fluxes": record.cycle_fluxes,
                 "flux_label": bundle.spec.lattice.format_fluxes(record.cycle_fluxes),
-                "displayed_key": str(displayed_key),
+                "displayed_key": displayed_key,
                 "record_bits": record_bits,
                 "system_bits": system_bits,
                 "count": count,
                 "energy_sample": float(value),
             }
         )
-    if not rows:
-        raise ValueError("counts must contain at least one positive count.")
     return pd.DataFrame(rows)
 
 
@@ -131,6 +157,12 @@ def conditioned_energy_from_counts(
     For a multi-step coherent-reuse circuit, this is explicitly an
     operational energy conditioned on the final record; it is not assigned to
     a static Hamiltonian repeated at every step.
+
+    ``probability`` of a class is the mean of both bases. A class without shots
+    in one basis has probability 0 there and no ``energy_estimate``.
+    ``class_reconstructed_energy`` then contains only the part that was
+    measured, with that mean as its weight: ``classes_in_one_basis`` lists such
+    classes, and a ``RuntimeWarning`` names them.
     """
 
     z_rows = joint_count_table(bundle, z_counts, "z")
@@ -142,6 +174,9 @@ def conditioned_energy_from_counts(
         on=["class_id", "cycle_fluxes", "flux_label"],
         how="outer",
     ).sort_values("class_id").reset_index(drop=True)
+    for name in ("zz_energy", "x_energy"):  # no shots: probability 0, energy unknown
+        classes[f"shots_{name}"] = classes[f"shots_{name}"].fillna(0).astype(int)
+        classes[f"probability_{name}"] = classes[f"probability_{name}"].fillna(0.0)
     classes["probability"] = (
         classes["probability_zz_energy"] + classes["probability_x_energy"]
     ) / 2
@@ -156,8 +191,16 @@ def conditioned_energy_from_counts(
         np.sum(z_rows["count"] * z_rows["energy_sample"]) / z_total
         + np.sum(x_rows["count"] * x_rows["energy_sample"]) / x_total
     )
-    valid = classes.dropna(subset=["energy_estimate", "probability"])
-    reconstructed = float(np.sum(valid["probability"] * valid["energy_estimate"]))
+    in_one_basis = classes.loc[classes["energy_estimate"].isna(), "class_id"].tolist()
+    if in_one_basis:
+        warnings.warn(
+            f"No shots in one of the two bases for the classes {in_one_basis}: that part of "
+            "their energy is unknown and missing in class_reconstructed_energy.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    measured_part = classes["zz_energy"].fillna(0.0) + classes["x_energy"].fillna(0.0)
+    reconstructed = float(np.sum(classes["probability"] * measured_part))
     return {
         "class_energies": classes,
         "z_samples": z_rows,
@@ -165,6 +208,7 @@ def conditioned_energy_from_counts(
         "direct_unconditioned_energy": direct,
         "class_reconstructed_energy": reconstructed,
         "absolute_closure_error": abs(direct - reconstructed),
+        "classes_in_one_basis": in_one_basis,
         "interpretation": bundle.protocol.interpretation,
     }
 
@@ -187,11 +231,9 @@ def _decoded_signs(
         )
     n_system = bundle.spec.num_system_qubits
     total = n_record + (n_system if with_system else 0)
-    keys = [key for key, value in counts.items() if int(value) > 0]
-    if not keys:
-        raise ValueError("counts must contain at least one positive count.")
-    bits = np.array([displayed_bits_little_endian(key, total) for key in keys], dtype=np.int8)
-    weights = np.array([int(counts[key]) for key in keys], dtype=float)
+    counts = positive_counts(counts)
+    bits = np.array([displayed_bits_little_endian(key, total) for key in counts], dtype=np.int8)
+    weights = np.array(list(counts.values()), dtype=float)
     signs = 1 - 2 * bits
     record = signs[:, n_record - n_terms : n_record]
     system = signs[:, n_record:] if with_system else None
@@ -310,5 +352,7 @@ __all__ = [
     "direct_energy_from_counts",
     "displayed_bits_little_endian",
     "joint_count_table",
+    "positive_counts",
+    "shot_number",
     "term_correlators_from_counts",
 ]

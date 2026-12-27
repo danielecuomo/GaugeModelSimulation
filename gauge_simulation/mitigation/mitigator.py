@@ -187,11 +187,14 @@ class ReadoutMitigator:
         """
 
         qubits = self.bit_qubits(basis)
-        keys = [key for key, value in counts.items() if float(value) > 0]
+        weights = np.array([float(value) for value in counts.values()])
+        if not np.all(np.isfinite(weights) & (weights >= 0)):
+            raise ValueError("counts must be finite and non-negative.")
+        keys = [key for key, weight in zip(counts, weights) if weight]
         if not keys:
             raise ValueError("counts must contain at least one positive entry.")
         bits = _little_endian_bit_matrix(keys, len(qubits))
-        weights = np.array([float(counts[key]) for key in keys], dtype=float)
+        weights = weights[weights > 0]
         signs = (1 - 2 * bits).astype(float)
         if mitigate:
             errors = self.errors(basis)

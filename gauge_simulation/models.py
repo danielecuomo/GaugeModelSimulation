@@ -235,6 +235,8 @@ class TFIMSpec:
 
 @lru_cache(maxsize=None)
 def pauli_term_matrix(kind: str, sites: tuple[int, ...], num_qubits: int) -> np.ndarray:
+    """Dense ``ZZ`` or ``X`` term on ``num_qubits`` qubits: a cached, read-only array."""
+
     dimension = 2**num_qubits
     matrix = np.zeros((dimension, dimension), dtype=complex)
     basis = np.arange(dimension, dtype=np.int64)
@@ -247,6 +249,7 @@ def pauli_term_matrix(kind: str, sites: tuple[int, ...], num_qubits: int) -> np.
         matrix[basis ^ (1 << vertex), basis] = 1.0
     else:
         raise ValueError(f"Unsupported term kind: {kind!r}.")
+    matrix.flags.writeable = False  # every later call returns this same array
     return matrix
 
 
