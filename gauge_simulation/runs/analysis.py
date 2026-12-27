@@ -232,6 +232,7 @@ def analyse_run(
             "direct_unconditioned_energy",
             "class_reconstructed_energy",
             "absolute_closure_error",
+            "classes_in_one_basis",
         ):
             summary[key] = energies[key]
         summary["interpretation"] = energies["interpretation"]

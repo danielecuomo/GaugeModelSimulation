@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..measurements import displayed_bits_little_endian
+from ..measurements import displayed_bits_little_endian, positive_counts
 
 #: Readout-error sources accepted by :meth:`ReadoutErrors.from_calibration_snapshot`.
 SNAPSHOT_FIELDS = ("prob_meas1_prep0", "prob_meas0_prep1", "readout_error")
@@ -459,15 +459,11 @@ class ReadoutCalibration:
             raise ValueError(f"qubits must be distinct; received {list(qubits)}.")
 
         def tally(counts: Mapping[str, int], prepared: int, label: str) -> tuple[int, np.ndarray]:
-            keys = [key for key, value in counts.items() if float(value) > 0]
-            if not keys:
-                raise ValueError(f"The all-|{label}> calibration circuit has no counts.")
-            weights = np.array([float(counts[key]) for key in keys])
-            if np.any(weights != np.round(weights)):
-                raise ValueError("Calibration counts must be integers (shot counts).")
-            bits = _little_endian_bit_matrix(keys, len(qubits)).astype(np.int64)
+            counts = positive_counts(counts, f"counts of the all-|{label}> calibration circuit")
+            weights = np.array(list(counts.values()), dtype=np.int64)
+            bits = _little_endian_bit_matrix(list(counts), len(qubits)).astype(np.int64)
             total = int(weights.sum())
-            ones = np.rint(weights @ bits).astype(np.int64)
+            ones = weights @ bits
             return total, (ones if prepared == 0 else total - ones)
 
         n0, wrong0 = tally(zero_counts, 0, "0")

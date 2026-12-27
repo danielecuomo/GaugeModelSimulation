@@ -26,7 +26,7 @@ from qiskit.circuit import ControlFlowOp
 
 from ..circuits import CircuitBundle
 from ..execution import CircuitExecution
-from ..measurements import displayed_bits_little_endian
+from ..measurements import displayed_bits_little_endian, shot_number
 
 
 #: Instructions that never count as gates in resource statistics.
@@ -54,6 +54,16 @@ def raw_job_id(job: Any) -> str | None:
     return None if value is None or value == "" else str(value)
 
 
+def _says_job_failed(exc: Exception) -> bool:
+    """Whether a provider raised ``exc`` because the job itself failed.
+
+    qiskit-ionq has no status for such a job: it raises ``IonQJobFailureError``, also when
+    the job is retrieved by id.
+    """
+
+    return any(cls.__name__ == "IonQJobFailureError" for cls in type(exc).__mro__)
+
+
 def job_status_name(job: Any) -> str:
     """Return a provider job status as an upper-case string such as ``"DONE"``.
 
@@ -62,7 +72,12 @@ def job_status_name(job: Any) -> str:
 
     value = getattr(job, "status", None)
     if callable(value):
-        value = value()
+        try:
+            value = value()
+        except Exception as exc:
+            if not _says_job_failed(exc):
+                raise
+            value = "ERROR"
     name = getattr(value, "name", value)
     return str(name or "UNKNOWN").upper()
 
@@ -150,7 +165,10 @@ def _little_endian_bits(key: Any, total_bits: int) -> tuple[int, ...]:
         if key < 0 or key >= 2**total_bits:
             raise ValueError(f"Integer count key {key} does not fit in {total_bits} bits.")
         return tuple((key >> index) & 1 for index in range(total_bits))
-    return displayed_bits_little_endian(str(key), total_bits)
+    text = str(key).replace(" ", "").replace("_", "")
+    if text and not text.startswith(("0x", "0X")):
+        text = text.zfill(total_bits)  # a provider can leave out leading zeros
+    return displayed_bits_little_endian(text, total_bits)
 
 
 def canonical_counts(counts: Mapping[Any, int], circuit: QuantumCircuit) -> dict[str, int]:
@@ -168,9 +186,7 @@ def canonical_counts(counts: Mapping[Any, int], circuit: QuantumCircuit) -> dict
     total_bits = circuit.num_clbits
     output: Counter[str] = Counter()
     for key, raw_value in counts.items():
-        value = int(raw_value)
-        if value < 0:
-            raise ValueError(f"Negative count {raw_value!r} for key {key!r}.")
+        value = shot_number(key, raw_value)
         if value == 0:
             continue
         bits = _little_endian_bits(key, total_bits)
@@ -293,6 +309,40 @@ def combine_job_statuses(statuses: Sequence[str]) -> str:
     return "UNKNOWN"
 
 
+def look_up_jobs(retriever: Any, record: Any) -> tuple[list[Any], list[str]]:
+    """Provider jobs of a run's ``JobRecord`` and their statuses, asked by id.
+
+    A job that cannot be reached is returned as ``None`` and keeps its last known status: a
+    lost connection says nothing about the job. The reason is saved in
+    ``record.metadata["error"]``. A failed job that the provider does not return (IonQ) is
+    ``None`` with the status ``"ERROR"``, and the provider's reason is saved in
+    ``record.metadata["failure"]``. The statuses of several jobs are saved in
+    ``record.metadata["job_statuses"]``.
+    """
+
+    jobs: list[Any] = []
+    statuses: list[str] = []
+    messages: dict[str, list[str]] = {"error": [], "failure": []}
+    for job_id, status in record.slots():
+        job = None
+        if job_id:
+            try:
+                found = retriever.retrieve_job(job_id)
+                status, job = job_status_name(found), found
+            except Exception as exc:  # noqa: BLE001 - ask for the remaining jobs too
+                failed = _says_job_failed(exc)
+                status = "ERROR" if failed else status
+                messages["failure" if failed else "error"].append(
+                    f"{job_id}: {type(exc).__name__}: {exc}"
+                )
+        jobs.append(job)
+        statuses.append(status)
+    if len(statuses) > 1 or "job_statuses" in record.metadata:
+        record.metadata["job_statuses"] = statuses
+    record.metadata.update({name: "; ".join(texts) for name, texts in messages.items() if texts})
+    return jobs, statuses
+
+
 class ExecutionJob:
     """Provider-neutral handle for one or more submitted provider jobs.
 
@@ -375,8 +425,8 @@ class BackendExecutor(ABC):
     Executors that support offline dry runs also implement
     ``compile(bundle, basis)``; it never submits anything.  The optional run
     lifecycle hooks (:meth:`run_options`, :meth:`run_settings`,
-    :meth:`is_local_run`, :meth:`run_calibration`, :meth:`submit_for_run`,
-    :meth:`fetch_job_record`, :meth:`from_manifest`) let
+    :meth:`is_local_run`, :meth:`run_calibration`, :meth:`check_for_run`,
+    :meth:`submit_for_run`, :meth:`fetch_job_record`, :meth:`from_manifest`) let
     :mod:`~gauge_simulation.runs` work with any provider without
     provider-specific branching.  An executor that can repeat a job with its
     original settings also implements ``with_run_settings(settings)``: it
@@ -447,6 +497,16 @@ class BackendExecutor(ABC):
 
         return None
 
+    def check_for_run(
+        self, bundle: CircuitBundle, basis: str, plan: Any = None, *, record: Any = None
+    ) -> None:
+        """Raise if this executor would refuse to submit one basis of a saved run.
+
+        Called for every basis before the first job of any of them is sent, so it must not
+        send anything itself.  ``record`` is the saved ``JobRecord`` when only some of its
+        jobs are repeated.
+        """
+
     def submit_for_run(
         self,
         bundle: CircuitBundle,
@@ -490,7 +550,12 @@ class BackendExecutor(ABC):
         record: Any,
         bundle: CircuitBundle,
     ) -> tuple[str, CircuitExecution | None, float | None]:
-        """Fetch one :class:`JobRecord` using any object with ``retrieve_job(job_id)``."""
+        """Fetch one :class:`JobRecord` using any object with ``retrieve_job(job_id)``.
+
+        Returns ``(status, execution or None, usage seconds or None)``.  When the job is
+        done but its results cannot be downloaded or read, the status is still ``"DONE"``
+        and the message goes to ``record.metadata["error"]``.
+        """
 
         raise ValueError(f"Provider {run.manifest.provider!r} has no job retrieval.")
 
@@ -587,6 +652,7 @@ __all__ = [
     "combine_job_statuses",
     "is_dynamic_circuit",
     "job_status_name",
+    "look_up_jobs",
     "raw_job_id",
     "register_marginals",
     "two_qubit_gate_count",

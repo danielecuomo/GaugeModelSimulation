@@ -137,4 +137,6 @@ the user or a deterministic fundamental cycle basis. The integer label is
 `conditioned_energy_from_counts` combines two circuits with the same record:
 the z basis estimates the bond part $\sum_b s_b c_b z_u z_v$ and the x basis
 the field part $\sum_v s_v\eta_v x_v$, sample by sample, so each sample is
-assigned to the gauge class of its own record.
+assigned to the gauge class of its own record. A class without shots in one basis
+has probability 0 there, and that part of its energy is unknown:
+`classes_in_one_basis` lists such classes.

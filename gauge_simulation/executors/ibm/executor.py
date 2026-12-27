@@ -26,6 +26,7 @@ from ..base import (
     check_seed,
     is_dynamic_circuit,
     job_status_name,
+    look_up_jobs,
     raw_job_id,
     transpiler_seed,
     two_qubit_gate_count,
@@ -551,15 +552,30 @@ class IBMRuntimeExecutor(BackendExecutor):
             raise PermissionError(_LOCK_MESSAGE)
         return self.submit_plan(bundle, self.compile(bundle, basis=basis))
 
+    def _check_submission(self, bundle: CircuitBundle, plan: CompiledPlan | None) -> Any:
+        """The backend that runs ``plan`` (``None`` without a plan); sends nothing.
+
+        Raises if submission is locked or if ``plan`` may not be sent there now.
+        """
+
+        if not self.hardware_submission_enabled:
+            raise PermissionError(_LOCK_MESSAGE)
+        if plan is None:
+            return None
+        return self._backend_for_plan(bundle, plan, "Refusing to submit")
+
+    def check_for_run(
+        self, bundle: CircuitBundle, basis: str, plan: Any = None, *, record: Any = None
+    ) -> None:
+        self._check_submission(bundle, plan)
+
     def submit_plan(self, bundle: CircuitBundle, plan: CompiledPlan) -> ExecutionJob:
         """Submit exactly the transpiled circuit of a previous :meth:`compile`.
 
         A plan is refused if a qubit or a coupler that it uses broke since it was compiled.
         """
 
-        if not self.hardware_submission_enabled:
-            raise PermissionError(_LOCK_MESSAGE)
-        backend = self._backend_for_plan(bundle, plan, "Refusing to submit")
+        backend = self._check_submission(bundle, plan)
         sampler = self._make_sampler(backend, basis=plan.basis)
         seed_simulator = ((self._sampler_options_for(plan.basis) or {}).get("simulator") or {}).get(
             "seed_simulator"
@@ -935,27 +951,31 @@ class IBMRuntimeExecutor(BackendExecutor):
             raise ValueError(
                 f"IBM basis {record.basis!r} should have one job id, found {record.job_ids}."
             )
-        raw = retriever.retrieve_job(record.job_ids[0])
-        status = job_status_name(raw)
-        if status != "DONE":
+        jobs, statuses = look_up_jobs(retriever, record)
+        raw, status = jobs[0], statuses[0]  # one job per basis
+        if raw is None or status != "DONE":
             return status, None, None
         usage = usage_seconds(raw)
-        transpiled = run.load_circuits(record.basis, "transpiled")
-        results = raw.result()
-        metadata: dict[str, Any] = {"usage_seconds": usage}
-        calibration = record.metadata.get("readout_calibration")
-        if calibration:
-            metadata["readout_calibration"] = readout_calibration_payload(results, calibration)
-        execution = execution_from_sampler_result(
-            results[0],
-            bundle=bundle,
-            basis=record.basis,
-            measured=run.load_circuits(record.basis, "measured")[0],
-            compiled=transpiled[0] if transpiled else None,
-            backend_name=run.manifest.backend,
-            job_id=record.job_ids[0],
-            metadata=metadata,
-        )
+        try:
+            transpiled = run.load_circuits(record.basis, "transpiled")
+            results = raw.result()
+            metadata: dict[str, Any] = {"usage_seconds": usage}
+            calibration = record.metadata.get("readout_calibration")
+            if calibration:
+                metadata["readout_calibration"] = readout_calibration_payload(results, calibration)
+            execution = execution_from_sampler_result(
+                results[0],
+                bundle=bundle,
+                basis=record.basis,
+                measured=run.load_circuits(record.basis, "measured")[0],
+                compiled=transpiled[0] if transpiled else None,
+                backend_name=run.manifest.backend,
+                job_id=record.job_ids[0],
+                metadata=metadata,
+            )
+        except Exception as exc:  # noqa: BLE001 - the job is done; only its results are missing
+            record.metadata["error"] = f"{type(exc).__name__}: {exc}"
+            return status, None, None
         return status, execution, usage
 
 
