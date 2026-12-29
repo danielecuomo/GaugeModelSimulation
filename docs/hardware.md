@@ -59,6 +59,9 @@ the planted model, Aer) until you pass `--submit`.
    - `--exclude q1,q2`: device qubits the patch must not use.
    - `--bases ancilla,z,x`: bases to compile.
    - `--shots`, `--optimization-level` (default 1), `--seed` (transpiler seed).
+   - `--readout-calibration`: every job also measures the readout errors of its own
+     qubits. Recommended on a real device, because the published values can be out of
+     date when the job runs (step 7). A job then takes about three times the QPU time.
    - `--input {measure_plus,zero,basis}` and `--basis-bits`: input state (see step 3).
    - `--gate-order {pinned,compact}`: `pinned` (default) adds barriers that keep
      prepared states from idling whether the device schedules early or late;
@@ -113,7 +116,7 @@ the planted model, Aer) until you pass `--submit`.
 
    ```bash
    gauge-ite heavy-hex --backend ibm_fez --profile lab --spins 14 --beta 1.0 \
-       --save --output-root runs --run-name fez-hh14-beta1
+       --readout-calibration --save --output-root runs --run-name fez-hh14-beta1
    ```
 
    **Optional server-side check (no QPU time).** `--server-dry-run` sends
@@ -294,7 +297,9 @@ from gauge_simulation.workflows import (
     heavy_hex_bundle, heavy_hex_patch, planted_predictions,
 )
 
-executor = IBMRuntimeExecutor(backend="ibm_fez", profile="lab", optimization_level=1)
+executor = IBMRuntimeExecutor(
+    backend="ibm_fez", profile="lab", optimization_level=1, readout_calibration=True
+)
 embedding, spec = heavy_hex_patch(executor.resolve_backend(), 14)
 bundle = heavy_hex_bundle(embedding, spec, beta=1.0)
 run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
