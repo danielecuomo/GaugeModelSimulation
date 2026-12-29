@@ -233,7 +233,14 @@ class GaugeITEExperiment:
             executions = {"ancilla": execution}
         else:
             z_execution = self.execute("z")
-            x_execution = self.execute("x")
+            try:
+                x_execution = self.execute("x")
+            except BaseException as exc:
+                exc.add_note(
+                    f"The Z job (id {z_execution.job_id}) on {z_execution.backend_name!r} finished "
+                    "before this error; its counts are not saved."
+                )
+                raise
             analysis = conditioned_energy_from_counts(
                 self.bundle,
                 z_execution.counts,

@@ -12,7 +12,7 @@ from weakref import WeakKeyDictionary
 from qiskit import QuantumCircuit
 
 from ...heavy_hex import MAX_COUPLER_ERROR, MAX_QUBIT_GATE_ERROR, faulty_components
-from ..base import active_qubits
+from ..base import active_qubits, backend_name
 
 #: Snake-case names resolved to ``qiskit_ibm_runtime.fake_provider`` classes
 #: without any service.  Other ``fake_<name>`` strings are looked up as
@@ -196,16 +196,24 @@ def check_native_layout(
 def refresh_calibration(backend: Any) -> None:
     """Read the current calibration of an IBM device, at most once a minute.
 
-    The backend object of a device keeps the calibration that it read first. A local
-    backend has a fixed one.
+    The backend object of a device keeps the calibration that it read first, even if IBM has
+    none to give when it is asked again: then this raises ``RuntimeError``. A local backend
+    has a fixed one.
     """
 
     if is_local_backend(backend) or not callable(getattr(backend, "refresh", None)):
         return
-    now = time.monotonic()
-    if now - _calibration_read.get(backend, -math.inf) >= CALIBRATION_MAX_AGE:
-        backend.refresh()
-        _calibration_read[backend] = now
+    now = time.time()  # unlike time.monotonic(), it counts the time that a computer sleeps
+    if 0 <= now - _calibration_read.get(backend, -math.inf) < CALIBRATION_MAX_AGE:
+        return
+    before = backend.properties()
+    backend.refresh()
+    if before is not None and backend.properties() is before:
+        raise RuntimeError(
+            f"IBM gives no current calibration of {backend_name(backend)!r}, so what broke since "
+            "the last one is not known. Try again later."
+        )
+    _calibration_read[backend] = now
 
 
 def _two_qubit_gates(compiled: QuantumCircuit) -> Iterator[tuple[str, tuple[int, int]]]:

@@ -11,6 +11,8 @@ from __future__ import annotations
 from dataclasses import replace
 import inspect
 import json
+from pathlib import Path
+import runpy
 from types import SimpleNamespace
 from unittest import mock
 
@@ -52,7 +54,7 @@ from gauge_simulation.runs import (
     refresh_status,
     submit_run,
 )
-from gauge_simulation.runs.lifecycle import check_submission
+from gauge_simulation.runs.lifecycle import check_submission, note_sent_jobs
 from gauge_simulation.workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
 
 
@@ -410,6 +412,17 @@ def test_an_experiment_measures_all_its_bases_on_one_device() -> None:
     assert len(log.sent) == 5
 
 
+def test_an_energy_that_stops_after_its_first_job_names_it() -> None:
+    log = _JobLog()
+    service = _Service(log, "ibm_alpha", "ibm_beta")
+    for device in service.devices:
+        device.status = lambda: SimpleNamespace(operational=not log.sent)
+    executor = IBMRuntimeExecutor(service=service, submit=True)
+    with pytest.raises(ValueError, match="'ibm_alpha' is not operational") as stopped:
+        GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor).run("energy")
+    assert "The Z job (id job-1) on 'ibm_alpha' finished" in stopped.value.__notes__[0]
+
+
 def test_an_experiment_can_continue_with_another_executor() -> None:
     log = _JobLog()
     service = _Service(log, "ibm_alpha", "ibm_beta")
@@ -498,6 +511,8 @@ class _Fez(FakeFez):
 
 
 _Fez.__module__ = "qiskit_ibm_runtime.ibm_backend"  # counts as a real device
+FEZ_COMMAND = ["heavy-hex", "--backend", "ibm_fez", "--spins", "6", "--bases", "z,x"]
+FEZ_COMMAND += ["--shots", "60", "--optimization-level", "1"]
 
 
 @pytest.mark.parametrize("session", ["same", "later"])
@@ -526,6 +541,18 @@ def test_a_layout_is_checked_on_the_calibration_of_now_before_a_job(
         with pytest.raises(ValueError, match="current calibration of 'ibm_fez': .*(broken|faulty)"):
             send(bundle, plan)
     assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
+
+
+def test_a_direct_job_is_compiled_on_the_calibration_of_now(monkeypatch) -> None:
+    monkeypatch.setattr(ibm_backends, "CALIBRATION_MAX_AGE", 0.0)
+    log = _JobLog()
+    device = _Fez(log)
+    executor = IBMRuntimeExecutor(backend=device, shots=60, seed_transpiler=1, submit=True)
+    executor.submit(IBM_BUNDLE, "z")
+    first = min(active_qubits(log.sent[0]["circuits"][0]))
+    device.broken = [("sx", (first,))]
+    executor.submit(IBM_BUNDLE, "z")
+    assert first not in active_qubits(log.sent[1]["circuits"][0])
 
 
 def _set_error(device, qubits: tuple[int, ...], error: float) -> None:
@@ -738,11 +765,117 @@ def test_a_broken_coupler_does_not_stop_a_local_run(tmp_path) -> None:
     assert len(log.sent) == 2
 
 
+@pytest.mark.parametrize("jobs", [[["z"]], [["z", "x"], ["z"], []]], ids=["command", "file"])
+def test_a_command_that_stops_halfway_says_which_jobs_it_sent(
+    tmp_path, monkeypatch, capsys, jobs
+) -> None:
+    """It creates new runs every time, so repeating it would send these jobs again."""
+
+    log = _JobLog()
+    device, limit = _Fez(log), sum(map(len, jobs))
+
+    def status() -> SimpleNamespace:
+        if len(log.sent) == limit:
+            raise RuntimeError("no answer")
+        return SimpleNamespace(operational=True)
+
+    device.status = status
+    monkeypatch.setattr(IBMRuntimeExecutor, "resolve_backend", lambda self: device)
+    submit = ["--submit", "--output-root", str(tmp_path)]
+    if len(jobs) == 1:
+        with pytest.raises(SystemExit, match="2"):
+            main([*FEZ_COMMAND, *submit])
+    else:
+        experiment = {
+            "schema": "gauge-ite-experiment/1",
+            "name": "stop",
+            "provider": "ibm",
+            "backend": "ibm_fez",
+            "shots": 60,
+            "betas": [0.5, 1.0, 1.5],
+            "bases": ["z", "x"],
+            "patches": [{"type": "heavy_hex", "spins": 6}],
+            "optimization_level": 1,
+        }
+        file = tmp_path / "stop.json"
+        file.write_text(json.dumps(experiment), encoding="utf-8")
+        script = Path(__file__).parents[1] / "tools" / "run_experiment.py"
+        assert runpy.run_path(str(script))["main"]([str(file), *submit]) == 2
+
+    message = capsys.readouterr().err
+    assert "error: no answer\nJobs that were sent" in message
+    folders = sorted(path.parent for path in tmp_path.glob("*/manifest.json"))
+    saved = [[record.basis for record in load_run(folder).manifest.jobs] for folder in folders]
+    assert saved == jobs and len(log.sent) == limit
+    for folder, bases in zip(folders, jobs):
+        sent = ", ".join(f"{basis} QUEUED" for basis in bases)
+        assert f"  {folder}: {sent or 'none'}\n" in message
+
+    limit = 100
+    executor = IBMRuntimeExecutor(backend=device, shots=60, optimization_level=1, submit=True)
+    for folder in folders:  # as the message says
+        load_run(folder).submit(executor)
+    assert len(log.sent) == 2 * len(jobs)
+
+
+def test_a_job_without_an_answer_is_named_as_perhaps_sent(tmp_path) -> None:
+    log = _JobLog("QUEUED", "TIMEOUT")
+    executor = _ibm(log, shots=60)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    with pytest.raises(TimeoutError) as stopped, note_sent_jobs([run]):
+        submit_run(run, executor, IBM_BUNDLE)
+    [note] = stopped.value.__notes__
+    assert "INCOMPLETE: perhaps)" in note and f"  {run.path}: z QUEUED, x SUBMITTING\n" in note
+    with pytest.raises(ValueError, match="resubmit"):  # as the note says
+        load_run(run.path).submit(executor)
+    assert len(log.sent) == 2
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_a_command_that_sent_no_job_to_a_device_mentions_none(
+    tmp_path, monkeypatch, capsys, local
+) -> None:
+    """It stops before the first job of a new run, or after one that ran on this computer."""
+
+    class Local(_Fez):
+        pass
+
+    log = _JobLog()
+    device = Local(log) if local else _Fez(log)
+
+    def status() -> SimpleNamespace:
+        created = any(tmp_path.glob("*/manifest.json"))
+        return SimpleNamespace(operational=not created or len(log.sent) < local)
+
+    device.status = status
+    monkeypatch.setattr(IBMRuntimeExecutor, "resolve_backend", lambda self: device)
+    with pytest.raises(SystemExit, match="2"):
+        main([*FEZ_COMMAND, "--submit", "--output-root", str(tmp_path)])
+    assert capsys.readouterr().err.endswith("error: Backend 'ibm_fez' is not operational.\n")
+    [folder] = (path.parent for path in tmp_path.glob("*/manifest.json"))
+    assert len(load_run(folder).manifest.jobs) == len(log.sent) == local
+
+
+@pytest.mark.parametrize("send", ["submit_plan", "server_dry_run"])
+def test_a_plan_is_not_sent_if_ibm_has_no_calibration_to_check_it(monkeypatch, send) -> None:
+    """Runtime's ``refresh()`` does not say so; the device object keeps its old values."""
+
+    log = _JobLog()
+    device = _Fez(log)
+    executor = IBMRuntimeExecutor(backend=device, optimization_level=1, submit=True)
+    plan = executor.compile(IBM_BUNDLE, "z")
+    old = device.properties()
+    monkeypatch.setattr(device, "properties", lambda: old)
+    for _ in range(2):  # the failed reading does not count as one
+        with pytest.raises(RuntimeError, match="no current calibration of 'ibm_fez'"):
+            getattr(executor, send)(IBM_BUNDLE, plan)
+    assert device.refreshed == 2 and not log.sent
+
+
 def test_the_calibration_of_a_device_is_read_at_most_once_a_minute(monkeypatch) -> None:
     device = _Fez(_JobLog())
-    for now, refreshed in [(100.0, 1), (159.0, 1), (160.0, 2)]:
-        clock = SimpleNamespace(monotonic=lambda now=now: now)
-        monkeypatch.setattr(ibm_backends, "time", clock)
+    for now, refreshed in [(100.0, 1), (159.0, 1), (160.0, 2), (150.0, 3)]:  # clock set back
+        monkeypatch.setattr(ibm_backends, "time", SimpleNamespace(time=lambda now=now: now))
         ibm_backends.refresh_calibration(device)
         assert device.refreshed == refreshed
     ibm_backends.refresh_calibration(FakeFez())  # a local one: its refresh() needs a service

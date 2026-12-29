@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from itertools import count
@@ -845,6 +846,33 @@ def submit_run(
         for item, circuits in zip(items, details):
             jobs[item.basis] = _send(run, item, bundle, circuits)
     return jobs
+
+
+@contextmanager
+def note_sent_jobs(runs: Sequence[Run]) -> Iterator[None]:
+    """Add the jobs of ``runs`` that were already sent to an exception that stops the block.
+
+    For a command that creates runs and submits them: repeated, it would create new ones and
+    send, and pay for, the same jobs again.
+    """
+
+    try:
+        yield
+    except BaseException as exc:
+        sent = {
+            run.path: ", ".join(f"{record.basis} {record.status}" for record in run.manifest.jobs)
+            for run in runs
+            if not run.manifest.local_backend
+        }
+        if any(sent.values()):
+            listed = "".join(f"\n  {path}: {jobs or 'none'}" for path, jobs in sent.items())
+            exc.add_note(
+                "Jobs that were sent before this error (SUBMITTING or INCOMPLETE: perhaps):"
+                f"{listed}\nDo not repeat the command: it could send these jobs again. "
+                "Run.load(folder).submit(executor) sends only what is missing. If a job was "
+                "perhaps sent, it stops and says how to go on."
+            )
+        raise
 
 
 def write_counts(run: Run, execution: CircuitExecution) -> Path:

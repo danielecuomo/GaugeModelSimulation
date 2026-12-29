@@ -395,10 +395,22 @@ def _heavy_hex_report(
 
 
 def _run_server_dry_runs(args, executor, bundle, plans, report: dict[str, object]) -> bool:
-    checks = {
-        basis: executor.server_dry_run(bundle, plan, timeout=args.server_dry_run_timeout)
-        for basis, plan in plans.items()
-    }
+    checks: dict[str, dict[str, Any]] = {}
+    for basis, plan in plans.items():
+        try:
+            checks[basis] = executor.server_dry_run(
+                bundle, plan, timeout=args.server_dry_run_timeout
+            )
+        except Exception as exc:  # noqa: BLE001 - e.g. the device went offline between two bases
+            checks[basis] = {
+                "basis": basis,
+                "job_id": None,
+                "status": None,
+                "decoded": False,
+                "quantum_seconds_estimate": None,
+                "local_estimate_seconds": _qpu_seconds([plan]),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
     estimates = [check["quantum_seconds_estimate"] for check in checks.values()]
     report["server_dry_run"] = checks
     report["server_quantum_seconds_estimate"] = (
@@ -411,6 +423,7 @@ def _save_or_submit_heavy_hex(
     args, executor, bundle, plans, predictions, report: dict[str, object]
 ) -> None:
     from .runs import Run
+    from .runs.lifecycle import note_sent_jobs
 
     run = Run.create(
         bundle,
@@ -424,7 +437,8 @@ def _save_or_submit_heavy_hex(
     report["run_dir"] = str(run.path)
     if not args.submit:
         return
-    jobs = run.submit(executor, bundle)
+    with note_sent_jobs([run]):
+        jobs = run.submit(executor, bundle)
     report["submitted"] = True
     report["jobs"] = {basis: list(job.job_ids) for basis, job in jobs.items()}
     if run.manifest.local_backend:
@@ -934,7 +948,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         PermissionError,
         RuntimeError,
     ) as exc:
-        parser.error(str(exc))
+        parser.error("\n".join([str(exc), *getattr(exc, "__notes__", ())]))
     return 2
 
 

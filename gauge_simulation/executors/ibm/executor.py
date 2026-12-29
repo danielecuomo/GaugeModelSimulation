@@ -554,6 +554,7 @@ class IBMRuntimeExecutor(BackendExecutor):
     def submit(self, bundle: CircuitBundle, basis: str = "ancilla") -> ExecutionJob:
         if not self.hardware_submission_enabled:
             raise PermissionError(_LOCK_MESSAGE)
+        refresh_calibration(self.backend_selection)  # a device object keeps its first one
         return self.submit_plan(bundle, self.compile(bundle, basis=basis))
 
     def _check_submission(self, bundle: CircuitBundle, plan: CompiledPlan | None) -> Any:
@@ -582,9 +583,10 @@ class IBMRuntimeExecutor(BackendExecutor):
     ) -> ExecutionJob:
         """Submit exactly the transpiled circuit of a previous :meth:`compile`.
 
-        A plan is refused if its device is not operational now, or if a qubit or a coupler
-        that it uses broke since it was compiled. After these checks, right before the
-        circuit is sent to a device, ``on_job`` gets the job, which has no id yet.
+        A plan is refused if its device is not operational now, if a qubit or a coupler
+        that it uses broke since it was compiled, or (``RuntimeError``) if IBM gives no
+        current calibration. After these checks, right before the circuit is sent to a
+        device, ``on_job`` gets the job, which has no id yet.
         """
 
         backend = self._check_submission(bundle, plan)

@@ -165,6 +165,16 @@ def test_heavy_hex_server_dry_run_needs_a_device_and_sums_estimates(capsys) -> N
         assert report["server_dry_run"]["x"]["error"].startswith("QiskitBackendNotFoundError")
         assert "error" not in report["server_dry_run"]["z"]
 
+        sent = {"job_id": "job-1", "status": "DONE", "quantum_seconds_estimate": 1.25}
+        check.side_effect = [sent, ValueError("Backend 'ibm_fez' is not operational.")]
+        assert main([*base, "--server-dry-run-timeout", "30"]) == 1  # refused in between
+        report = json.loads(capsys.readouterr().out)
+        assert report["server_dry_run"]["z"] == sent
+        refused = report["server_dry_run"]["x"]
+        assert refused["error"] == "ValueError: Backend 'ibm_fez' is not operational."
+        assert refused["job_id"] is None and report["server_quantum_seconds_estimate"] is None
+        assert refused["local_estimate_seconds"] > 0
+
 
 def test_heavy_hex_save_rebuild_and_local_submission(tmp_path, capsys) -> None:
     common = ["heavy-hex", "--spins", "6", "--bases", "z,x", "--output-root", str(tmp_path)]
