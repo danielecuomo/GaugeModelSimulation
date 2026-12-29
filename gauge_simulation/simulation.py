@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from .models import TFIMSpec
-from .thermodynamics import thermal_quantities_from_eigenvalues
+from .thermodynamics import check_beta_values, thermal_quantities_from_eigenvalues
 
 
 def clean_spectrum(spec: TFIMSpec) -> np.ndarray:
@@ -29,11 +29,7 @@ def clean_thermodynamics(
 ) -> pd.DataFrame:
     """Return exact clean-model thermodynamics as a plain table."""
 
-    betas = np.asarray(tuple(beta_values), dtype=float)
-    if betas.ndim != 1 or len(betas) == 0:
-        raise ValueError("beta_values must be a non-empty one-dimensional sequence.")
-    if np.any(betas < 0):
-        raise ValueError("beta_values must be non-negative.")
+    betas = check_beta_values(tuple(beta_values))
     spectrum = clean_spectrum(spec)
     return pd.DataFrame(
         [

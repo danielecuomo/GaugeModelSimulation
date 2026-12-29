@@ -547,6 +547,8 @@ def test_heavy_hex_bundle_rejects_mismatched_specs() -> None:
         build_heavy_hex_bundle(embedding, embedding.spec(), 1.0, input_strategy="purification")
     with pytest.raises(ValueError, match="gate_order"):
         build_heavy_hex_bundle(embedding, embedding.spec(), 1.0, gate_order="layered")
+    with pytest.raises(ValueError, match="beta must be finite and non-negative; received True"):
+        build_heavy_hex_bundle(embedding, embedding.spec(), True)
     with pytest.raises(ValueError, match="heavy_hex_embedding"):
         embedding_from_bundle(build_tfim_circuit(embedding.spec(), ITEProtocol(beta=1.0)))
 

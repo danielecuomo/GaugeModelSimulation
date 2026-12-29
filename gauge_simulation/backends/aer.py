@@ -252,7 +252,7 @@ def probability_sweep(
     backend = backend or default_simulator()
     for beta in beta_values:
         protocol = ITEProtocol(
-            beta=float(beta),
+            beta=beta,
             steps=steps,
             angle_mapping=angle_mapping,
             architecture=architecture,
@@ -277,20 +277,35 @@ def probability_diagnostics(
     exact_thermodynamics: pd.DataFrame,
     circuit_classes: pd.DataFrame,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    reference = exact_thermodynamics[
+    """Distances between circuit and exact class weights at every beta of the circuit data.
+
+    A class that is missing in ``circuit_classes`` (no shots) has probability 0 and counts
+    in the distances. ``exact_thermodynamics`` must cover every beta and class of the
+    circuit data. Returns the class table and one row of distances per beta.
+    """
+
+    reference = exact_thermodynamics.loc[
+        exact_thermodynamics["beta"].isin(circuit_classes["beta"]),
         [
             "beta",
             "class_id",
             "flux_label",
             "annealed_class_weight",
             "multiplicity_weight",
-        ]
+        ],
     ]
     comparison = circuit_classes.merge(
         reference,
         on=["beta", "class_id", "flux_label"],
-        how="inner",
-    )
+        how="outer",
+    ).sort_values(["beta", "class_id"]).reset_index(drop=True)
+    unknown = comparison.loc[comparison["annealed_class_weight"].isna(), ["beta", "class_id"]]
+    if len(unknown):
+        raise ValueError(
+            "exact_thermodynamics has no row for these (beta, class_id): "
+            f"{list(unknown.itertuples(index=False, name=None))}."
+        )
+    comparison["probability"] = comparison["probability"].fillna(0.0)
     comparison["annealed_probability_error"] = (
         comparison["probability"] - comparison["annealed_class_weight"]
     )
@@ -523,6 +538,8 @@ def sampled_conditioned_energies(
         on=["class_id", "cycle_fluxes", "flux_label"],
         how="outer",
     )
+    for name in ("shots_zz_energy", "shots_x_energy"):
+        classes[name] = classes[name].fillna(0).astype(int)
     classes["energy_estimate"] = classes["zz_energy"] + classes["x_energy"]
     classes["energy_stderr"] = np.sqrt(
         classes["zz_energy_stderr"] ** 2 + classes["x_energy_stderr"] ** 2

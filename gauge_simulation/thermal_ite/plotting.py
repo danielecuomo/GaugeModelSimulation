@@ -50,8 +50,9 @@ def plot_simulation_results(
     exact_results: dict, 
     sim_results: dict, 
     quantities: list[str] | None = None,
-    min_eigenval: float | None = None
-) -> str:
+    min_eigenval: float | None = None,
+    filename: str | None = None,
+) -> str | None:
     """
     Generates a figure with flexible subplots for specified thermal quantities.
 
@@ -60,18 +61,20 @@ def plot_simulation_results(
     exact_results : dict
         Dictionary of exact quantities from GaugeModel.get_exact_thermal_quantities.
     sim_results : dict
-        Dictionary of simulation quantities from GaugeModel.run_simulation.
+        Dictionary of simulation quantities from GaugeModel.get_approximate_thermal_quantities.
     quantities : list[str] | None
         List of quantities to plot. Options: 
         'thermal_energy', 'free_energy', 'entropy', 'variance'.
         If None, plots only 'thermal_energy'.
     min_eigenval : float | None
         The exact ground state energy for the thermal energy plot.
+    filename : str | None
+        The file name to save the image to. By default the figure is only shown.
         
     Returns
     -------
-    str
-        The filename of the saved plot image.
+    str | None
+        ``filename``.
     """
     valid_quantities = list(PLOT_DATA_MAP.keys())
 
@@ -82,12 +85,7 @@ def plot_simulation_results(
     # Remove duplicates 
     quantities = list(dict.fromkeys(quantities))
 
-    invalid_quantities = []
-    for quantity in quantities:
-        if quantity not in valid_quantities:
-            invalid_quantities.append(quantity)
-            quantities.remove(quantity)
-
+    invalid_quantities = [quantity for quantity in quantities if quantity not in valid_quantities]
     if invalid_quantities:
         raise ValueError(
             f"Invalid quantity/quantities: {invalid_quantities}. \n"
@@ -132,8 +130,8 @@ def plot_simulation_results(
                 ax.plot(exact_x, exact_y, color=plot_def['exact_color'], linestyle='-')
 
             # For thermal energy, plot the fitted line (dashed)
-            if q_name == 'thermal_energy':
-                ax.plot(exact_x, exact_results['fitted_exact_avgs'], color=plot_def['sim_color'], linestyle='--')
+            if q_name == 'thermal_energy' and len(exact_results['fitted_exact_avgs']) > 0:
+                ax.plot(exact_x, exact_results['fitted_exact_avgs'], color=plot_def['exact_color'], linestyle='--')
             
         # --- Plot Simulation Results ---
         sim_x = sim_results[x_key]
@@ -150,7 +148,7 @@ def plot_simulation_results(
                 ax.plot(sim_x, sim_y, color=plot_def['sim_color'], linestyle='-')
             
             # For thermal energy, plot the fitted line (dashed)
-            if q_name == 'thermal_energy':
+            if q_name == 'thermal_energy' and len(sim_results['fitted_estimated_avgs']) > 0:
                 ax.plot(sim_x, sim_results['fitted_estimated_avgs'], color=plot_def['sim_color'], linestyle='--')
 
 
@@ -166,9 +164,12 @@ def plot_simulation_results(
         ax.set_ylabel(plot_def['y_label'])
         # ax.set_title(plot_def['title'])
         ax.grid(True, alpha=0.5)
-        ax.legend()
+        if ax.get_legend_handles_labels()[0]:
+            ax.legend()
 
     plt.tight_layout()
+    if filename is not None:
+        fig.savefig(filename)
     plt.show()
     
-    return 'gauge_sim_plot'
+    return filename

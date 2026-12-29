@@ -55,3 +55,22 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 ### Changed
 
 - `CITATION.cff` is valid CFF 1.2.0 and lists Adisa & Cuomo (2026) as a reference.
+
+### Fixed
+
+- `unique_records` and `observed_records` count measured records; in Z and X runs they also
+  counted the system bits.
+- Everything that reads counts refuses values that are no number of shots (negative, fractional,
+  text) and binary keys of the wrong length; missing bits were taken as zeros.
+- Gauge classes without shots are no longer left out silently: `classes_in_one_basis` lists the
+  classes that were measured in only one basis, `probability_diagnostics` gives a class without
+  shots probability 0, and the class plots show it. It refuses a β without exact values, which
+  it left out.
+- An unknown energy error stays unknown (NaN) in the free energies; it became 0.
+- β = NaN, ∞, `True` or below 0 and fractional `steps` are refused everywhere, also in the
+  curves and circuits of `thermal_ite`. Class tables refuse repeated β values.
+- `gauge-ite quickstart` works for several steps and names what it leaves out, and
+  `plot_flux_lattice` works for graph lattices.
+- `thermal_ite`: curves and plots work for one or two β values and without a converged fit,
+  `GaugeModel` refuses unknown models (they gave the XY model), `plot_circuit` shows its drawing
+  in Jupyter, and it and `plot_simulation_results` save the figure when they get a `filename`.
