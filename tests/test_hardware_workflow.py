@@ -190,7 +190,7 @@ def test_heavy_hex_save_rebuild_and_local_submission(tmp_path, capsys) -> None:
     # planted model serves the jobs (same count-key format as Aer).
     planted = PlantedExecutor(shots=4000, seed=11)
 
-    def serve(self, bundle, plan):
+    def serve(self, bundle, plan, *, on_job=None):
         assert self.hardware_submission_enabled
         return planted.submit(bundle, plan.basis)
 

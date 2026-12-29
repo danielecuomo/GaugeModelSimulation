@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 import math
 import time
 from typing import Any
@@ -208,8 +208,20 @@ def refresh_calibration(backend: Any) -> None:
         _calibration_read[backend] = now
 
 
-def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]:
-    """List uses of broken couplers and faulty qubits in a transpiled circuit.
+def _two_qubit_gates(compiled: QuantumCircuit) -> Iterator[tuple[str, tuple[int, int]]]:
+    """Name and qubits, sorted, of every two-qubit gate of a transpiled circuit."""
+
+    for instruction in compiled.data:
+        if len(instruction.qubits) == 2 and instruction.operation.name != "barrier":
+            p, q = sorted(compiled.find_bit(qubit).index for qubit in instruction.qubits)
+            yield instruction.operation.name, (p, q)
+
+
+def used_faulty_components(compiled: QuantumCircuit, backend: Any) -> dict[str, list[Any]]:
+    """Every broken coupler and faulty qubit that a transpiled circuit uses.
+
+    ``{"couplers": [[0, 1], [5, 6]], "qubits": [3]}``, or ``{}`` if there is none: a plan
+    saves it, so what broke later can be told from what was known.
 
     Broken couplers and faulty qubits are those of
     :func:`~gauge_simulation.heavy_hex.faulty_components`
@@ -221,32 +233,42 @@ def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]
     before it runs.
     """
 
-    flagged, broken = faulty_components(backend, max_readout_error=math.inf)
+    faulty, broken = faulty_components(backend, max_readout_error=math.inf)
+    couplers = broken.intersection(pair for _, pair in _two_qubit_gates(compiled))
+    qubits = faulty.intersection(active_qubits(compiled))
+    used = {"couplers": [list(pair) for pair in sorted(couplers)], "qubits": sorted(qubits)}
+    return {kind: components for kind, components in used.items() if components}
+
+
+def check_faulty_components(
+    compiled: QuantumCircuit, backend: Any, known: Mapping[str, Sequence[Any]] | None = None
+) -> list[str]:
+    """List uses of broken couplers and faulty qubits in a transpiled circuit.
+
+    They are those of :func:`used_faulty_components` without the ``known`` ones, an earlier
+    result of it. A message names at most five couplers, so messages cannot be compared.
+    """
+
+    new = {
+        kind: [item for item in components if item not in (known or {}).get(kind, ())]
+        for kind, components in used_faulty_components(compiled, backend).items()
+    }
     problems: list[str] = []
-    if broken:
-        hits: Counter[tuple[str, tuple[int, int]]] = Counter()
-        for instruction in compiled.data:
-            if len(instruction.qubits) != 2 or instruction.operation.name == "barrier":
-                continue
-            p, q = sorted(compiled.find_bit(qubit).index for qubit in instruction.qubits)
-            if (p, q) in broken:
-                hits[(instruction.operation.name, (p, q))] += 1
-        if hits:
-            listed = ", ".join(
-                f"{name} on {pair} x{count}" for (name, pair), count in sorted(hits.items())[:5]
-            )
-            more = "" if len(hits) <= 5 else f" (+{len(hits) - 5} more pairs)"
-            problems.append(
-                f"two-qubit gates on broken couplers (error >= {MAX_COUPLER_ERROR} or flagged "
-                f"faulty): {listed}{more}"
-            )
-    if flagged:
-        on_faulty = sorted(set(active_qubits(compiled)) & set(flagged))
-        if on_faulty:
-            problems.append(
-                f"active qubits that are faulty (one-qubit gate error >= {MAX_QUBIT_GATE_ERROR} "
-                f"or flagged faulty): {on_faulty}"
-            )
+    if couplers := new.get("couplers"):
+        hits = Counter(gate for gate in _two_qubit_gates(compiled) if list(gate[1]) in couplers)
+        listed = ", ".join(
+            f"{name} on {pair} x{count}" for (name, pair), count in sorted(hits.items())[:5]
+        )
+        more = "" if len(hits) <= 5 else f" (+{len(hits) - 5} more pairs)"
+        problems.append(
+            f"two-qubit gates on broken couplers (error >= {MAX_COUPLER_ERROR} or flagged "
+            f"faulty): {listed}{more}"
+        )
+    if qubits := new.get("qubits"):
+        problems.append(
+            f"active qubits that are faulty (one-qubit gate error >= {MAX_QUBIT_GATE_ERROR} "
+            f"or flagged faulty): {qubits}"
+        )
     return problems
 
 

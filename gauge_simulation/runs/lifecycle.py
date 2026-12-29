@@ -610,9 +610,7 @@ def _submission_plans(
                 plans,
                 run_backend=run.manifest.backend,
                 local_backend=run.manifest.local_backend,
-                known_problems={
-                    basis: run.manifest.compile_stats.get(basis, {}).get("problems", ())
-                },
+                compile_stats=run.manifest.compile_stats,
             )
         if as_created:
             run.plans.update(plans)
@@ -756,8 +754,9 @@ def _send(
     if item.groups is not None:
         job = sender.resume_for_run(bundle, basis, previous, item.groups, on_job=save)
     else:
-        # Executors with ``resume_for_run`` save each of their jobs before they send it.
-        save_first = _hook(sender, "resume_for_run") is None and not run.manifest.local_backend
+        # The others call ``save`` themselves, after their last check: a refusal leaves no trace.
+        reports = getattr(sender, "reports_attempts", False)
+        save_first = not reports and not run.manifest.local_backend
         if save_first:
             save(_attempt(run, basis, _executor_settings(sender)))
         try:
@@ -785,7 +784,7 @@ def submit_run(
 
     Acquires the run-directory lock and reloads ``manifest.json`` before
     deciding what to submit, so concurrent sessions cannot submit the same
-    remote basis twice.  Before each provider call, the attempt is written to
+    remote basis twice.  Right before each job is sent, the attempt is written to
     ``manifest.json`` (``"SUBMITTING"`` for a single-job basis, or
     ``"INCOMPLETE"`` with per-slot ``metadata["job_statuses"]`` for multi-job
     IonQ bases); if a call times out after the provider accepts it, automatic
@@ -821,7 +820,8 @@ def submit_run(
     the settings of ``executor`` differ.
 
     IBM plans recorded by :func:`create_run` in this session are submitted
-    as compiled (``submit_plan``); other executors resubmit from the bundle
+    as compiled (``submit_plan``), unless a coupler or qubit that they use broke
+    since: then they are compiled again.  Other executors resubmit from the bundle
     (IonQ recompiles for the real backend with the same seeded instances).
     Compiled circuits that differ from the stored ones are saved before the job is
     sent, and its record names them (:meth:`Run.circuit_path`).

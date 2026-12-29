@@ -45,6 +45,7 @@ from .backends import (
     qpu_time_estimate,
     refresh_calibration,
     supports_dynamic_circuits,
+    used_faulty_components,
 )
 from .calibration import (
     CALIBRATION_REGISTER,
@@ -97,6 +98,7 @@ class IBMRuntimeExecutor(BackendExecutor):
     """
 
     provider = "ibm"
+    reports_attempts = True
 
     def __init__(
         self,
@@ -361,16 +363,15 @@ class IBMRuntimeExecutor(BackendExecutor):
 
     @staticmethod
     def _new_problems(
-        plan: CompiledPlan, backend: Any, known: Sequence[str] | None = None
+        plan: CompiledPlan, backend: Any, dry_run: Mapping[str, Any] | None = None
     ) -> list[str]:
-        """Broken couplers and qubits that ``plan`` uses, without the ``known`` ones.
+        """Broken couplers and qubits that ``plan`` uses, without those known since a dry run.
 
-        By default, those that ``plan`` reported when it was compiled are known.
+        ``dry_run`` is the metadata of the plan from that dry run; by default, of ``plan``.
         """
 
-        known = plan.problems if known is None else known
-        now = check_faulty_components(plan.transpiled_circuit, backend)
-        return [problem for problem in now if problem not in known]
+        known = (plan.metadata if dry_run is None else dry_run).get("faulty_components")
+        return check_faulty_components(plan.transpiled_circuit, backend, known)
 
     def _backend_for_plan(self, bundle: CircuitBundle, plan: CompiledPlan, refusal: str) -> Any:
         """The backend that runs ``plan``; ``ValueError`` if it may not run there now."""
@@ -381,6 +382,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         self._check_plan_backend(plan)
         backend = plan.backend if plan.backend is not None else self.select_backend(bundle)
         refresh_calibration(backend)
+        self._check_device(backend, bundle)
         if problems := self._new_problems(plan, backend):
             raise ValueError(
                 f"{refusal} a plan with layout problems on the current calibration of "
@@ -473,6 +475,8 @@ class IBMRuntimeExecutor(BackendExecutor):
         self._make_sampler(backend)  # validates sampler_options during the dry run
         calibration_circuits: tuple[QuantumCircuit, ...] = ()
         extra: dict[str, Any] = {}
+        if faulty := used_faulty_components(compiled, backend):
+            extra["faulty_components"] = faulty
         if self.readout_calibration:
             calibration_circuits, extra["readout_calibration"] = self._compile_readout_calibration(
                 compiled, backend, pass_manager_factory
@@ -569,10 +573,18 @@ class IBMRuntimeExecutor(BackendExecutor):
     ) -> None:
         self._check_submission(bundle, plan)
 
-    def submit_plan(self, bundle: CircuitBundle, plan: CompiledPlan) -> ExecutionJob:
+    def submit_plan(
+        self,
+        bundle: CircuitBundle,
+        plan: CompiledPlan,
+        *,
+        on_job: Callable[[ExecutionJob], None] | None = None,
+    ) -> ExecutionJob:
         """Submit exactly the transpiled circuit of a previous :meth:`compile`.
 
-        A plan is refused if a qubit or a coupler that it uses broke since it was compiled.
+        A plan is refused if its device is not operational now, or if a qubit or a coupler
+        that it uses broke since it was compiled. After these checks, right before the
+        circuit is sent to a device, ``on_job`` gets the job, which has no id yet.
         """
 
         backend = self._check_submission(bundle, plan)
@@ -583,10 +595,29 @@ class IBMRuntimeExecutor(BackendExecutor):
         calibration = (
             plan.metadata.get("readout_calibration") if plan.calibration_circuits else None
         )
+        name = backend_name(backend)
+        job_metadata: dict[str, Any] = {
+            "basis": plan.basis,
+            "shots": self.shots,
+            "run_settings": {"backend": name, **self.run_settings()},
+        }
+        if calibration is not None:
+            job_metadata["readout_calibration"] = {
+                key: calibration[key] for key in ("qubits", "preparations", "pubs", "register")
+            }
+        if on_job is not None and not is_local_backend(backend):
+            on_job(
+                ExecutionJob(
+                    provider=self.provider,
+                    backend=name,
+                    loader=lambda _raw: _raw,
+                    job_ids=(),
+                    metadata=job_metadata,
+                )
+            )
         raw_job = sampler.run(
             [plan.transpiled_circuit, *plan.calibration_circuits], shots=self.shots
         )
-        name = backend_name(backend)
         identifier = raw_job_id(raw_job)
 
         def load(job) -> CircuitExecution:
@@ -609,15 +640,6 @@ class IBMRuntimeExecutor(BackendExecutor):
                 provider=self.provider,
             )
 
-        job_metadata: dict[str, Any] = {
-            "basis": plan.basis,
-            "shots": self.shots,
-            "run_settings": {"backend": name, **self.run_settings()},
-        }
-        if calibration is not None:
-            job_metadata["readout_calibration"] = {
-                key: calibration[key] for key in ("qubits", "preparations", "pubs", "register")
-            }
         return ExecutionJob(
             provider=self.provider,
             backend=name,
@@ -646,9 +668,10 @@ class IBMRuntimeExecutor(BackendExecutor):
         result format, and never stored. The job lives on IBM Quantum (no QPU
         time), so a device backend and the saved profile are needed; local and
         fake backends are refused, because Runtime ignores the flag there.
-        IBM notes that access to the dry run may be restricted, so errors are
-        reported, not raised. ``timeout`` bounds the wait for the job in
-        seconds (``None``: no limit; ``0``: return after submitting).
+        IBM notes that access to the dry run may be restricted, so its errors are
+        reported, not raised; a plan that :meth:`submit_plan` would refuse is refused
+        here too. ``timeout`` bounds the wait for the job in seconds (``None``: no
+        limit; ``0``: return after submitting).
 
         Returns ``basis``, ``backend``, ``pubs``, ``shots``, ``job_id``,
         ``status``, ``quantum_seconds_estimate`` (IBM's),
@@ -839,7 +862,7 @@ class IBMRuntimeExecutor(BackendExecutor):
         *,
         run_backend: str,
         local_backend: bool,
-        known_problems: Mapping[str, Sequence[str]] | None = None,
+        compile_stats: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Plans to submit ``bases`` of a saved run on the run's own backend.
 
@@ -851,8 +874,8 @@ class IBMRuntimeExecutor(BackendExecutor):
         checked against the current calibration, and compiled again if a qubit
         or a coupler that they use broke since. A circuit for a device that
         still uses it, e.g. because of a fixed ``initial_layout``, is refused.
-        ``known_problems``, what the run listed for each basis when it was
-        created, stop nothing.
+        What the circuit of the dry run used although it was broken stops
+        nothing; the run saved it in ``compile_stats``.
         """
 
         self._check_run_backend(run_backend, local_backend)
@@ -883,12 +906,12 @@ class IBMRuntimeExecutor(BackendExecutor):
             if basis in compiled:
                 continue
             plan = compiled[basis] = self.compile(bundle, basis, backend=pinned)
-            known = (known_problems or {}).get(basis) or ()
-            if not local_backend and (problems := self._new_problems(plan, pinned, known)):
+            dry_run = (compile_stats or {}).get(basis, {}).get("metadata") or {}
+            if not local_backend and (problems := self._new_problems(plan, pinned, dry_run)):
                 raise ValueError(
                     f"Refusing to submit basis {basis!r}: compiled again, its circuit still uses "
-                    f"parts of {backend_name(pinned)!r} that are broken now and were not listed "
-                    "when the run was created: "
+                    f"parts of {backend_name(pinned)!r} that are broken now and that the run did "
+                    "not save as known when it was created: "
                     + "; ".join(problems)
                     + ". Create a new run with another initial_layout or device."
                 )
@@ -920,9 +943,8 @@ class IBMRuntimeExecutor(BackendExecutor):
         *,
         on_job: Callable[[ExecutionJob], None] | None = None,
     ) -> ExecutionJob:
-        if plan is not None:
-            return self.submit_plan(bundle, plan)
-        return self.submit(bundle, basis=basis)
+        plan = self.compile(bundle, basis) if plan is None else plan
+        return self.submit_plan(bundle, plan, on_job=on_job)
 
     @classmethod
     def from_manifest(

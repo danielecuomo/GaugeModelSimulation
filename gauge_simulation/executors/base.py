@@ -438,6 +438,10 @@ class BackendExecutor(ABC):
     """
 
     provider: str
+    # Whether submit_for_run calls ``on_job`` right before each job is sent; an override must
+    # then pass it on. Without it, a saved run records the attempt before it calls submit_for_run.
+    # resume_for_run must call ``on_job`` in either case.
+    reports_attempts: bool = False
 
     @abstractmethod
     def submit(self, bundle: CircuitBundle, basis: str = "ancilla") -> ExecutionJob:
@@ -519,10 +523,10 @@ class BackendExecutor(ABC):
 
         Default: a saved single-circuit ``plan`` is submitted as compiled when
         the executor has ``submit_plan(bundle, plan)``; otherwise the basis is
-        resubmitted via :meth:`submit`.  ``on_job`` is for executors that
-        submit several provider jobs per basis (IonQ): they call it with the
-        jobs accepted so far before submitting the next one.  Executors with
-        one job per basis ignore it; the run saves their job when it returns.
+        resubmitted via :meth:`submit`.  ``on_job`` is for executors with
+        ``reports_attempts`` (IBM, IonQ): after their last check, they call it
+        right before they send a job, with the jobs accepted so far and no id
+        for this one.  Others ignore it; the run saves their job when it returns.
         """
 
         submit_plan = getattr(self, "submit_plan", None)

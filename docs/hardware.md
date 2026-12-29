@@ -24,8 +24,8 @@ the planted model, Aer) until you pass `--submit`.
 - `submit_plan` and `server_dry_run` reject plans whose backend disagrees with
   the executor's explicit backend selection before creating a sampler.
 - `backend="auto"` chooses the least busy IBM device once per run directory and
-  once per `GaugeITEExperiment`, and measures all their bases on it. The bases of
-  a run also share one calibration snapshot. A direct call of `executor.run` or
+  once per `GaugeITEExperiment`, and measures all their bases on it. A run saves
+  one calibration snapshot when it is created. A direct call of `executor.run` or
   `executor.submit` chooses again every time, so name the device there.
 
 ## IBM heavy-hex runbook
@@ -85,12 +85,17 @@ the planted model, Aer) until you pass `--submit`.
    −0.04 to −0.12 times its exact value, i.e. the term was lost. Calibrations
    change daily, so a layout saved on an earlier calibration can go stale:
    `compile` lists gates on broken couplers and faulty qubits under
-   `problems` and refuses heavy-hex plans that have any. A plan compiled
-   earlier is checked again on the current calibration right before it is
-   sent: `submit_plan` and `server_dry_run` refuse it if a coupler or qubit
-   that it uses broke since. `submit_run` then compiles it again, and refuses it
-   if it still uses that part, as heavy-hex plans do, and usually those with a
-   fixed `initial_layout`. Re-embed on the day of the run.
+   `problems` and refuses heavy-hex plans that have any. Other plans keep the
+   complete list in `metadata["faulty_components"]`. A plan compiled earlier is
+   checked again right before it is sent: `submit_plan` and `server_dry_run`
+   refuse it if its device is not operational now, or if a coupler or qubit that
+   it uses broke since, i.e. is faulty in the current calibration and not in that
+   list. In the second case, `submit_run` compiles it again, and refuses it if it
+   still uses that part, as heavy-hex plans do, and usually those with a fixed
+   `initial_layout`. A high readout error counts only for the placement, not in
+   these checks. A coupler counts as broken only if none of its two-qubit gates
+   works, so with a backend object made with `use_fractional_gates=True` a circuit
+   can still use a broken gate. Re-embed on the day of the run.
 
 3. **Check the plan** (JSON on stdout):
    - `embedding`: spin qubits, bond ancillas, field qubits and `physical_layout`
@@ -482,7 +487,7 @@ QPY file per basis.
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
-| `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
+| `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate, and in `metadata` the `faulty_components` that its circuit uses) |
 | `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `failure` reason of an IonQ job, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name and the `calibration_snapshot` of their qubits) |
 | `notes` | free text |
 
@@ -491,7 +496,7 @@ QPY file per basis.
 under it so two notebooks sharing a run directory cannot submit the same remote
 basis twice or overwrite each other's updates. `submit_run` checks the submission
 lock and the settings, device and circuits of every basis before it sends the first
-job. Before each remote provider call, it persists the attempt (`SUBMITTING` for a
+job. Right before each job is sent, it persists the attempt (`SUBMITTING` for a
 single-job basis, or `INCOMPLETE` with per-slot `metadata["job_statuses"]` for
 multi-job IonQ bases), and records each returned job id as `SUBMITTED` before asking
 the provider for its status, so an interrupted status lookup still leaves an id to

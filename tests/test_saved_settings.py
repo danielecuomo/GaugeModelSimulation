@@ -467,6 +467,21 @@ def test_a_retry_checks_the_device_like_the_first_submission(tmp_path, backend, 
     assert len(log.sent) == 3 and log.sent[2] == log.sent[1]
 
 
+@pytest.mark.parametrize("send", ["submit_plan", "server_dry_run"])
+def test_a_plan_is_not_sent_to_a_device_that_went_offline_since(send) -> None:
+    log = _JobLog()
+    executor = _ibm(log, shots=60)
+    plan = executor.compile(IBM_BUNDLE, "z")
+    with mock.patch.object(executor, "_make_sampler", wraps=executor._make_sampler) as sampler:
+        plan.backend.status = lambda: SimpleNamespace(operational=False)
+        with pytest.raises(ValueError, match="'ibm_alpha' is not operational"):
+            getattr(executor, send)(IBM_BUNDLE, plan)
+        assert sampler.call_count == 0 and not log.sent
+        plan.backend.status = lambda: SimpleNamespace(operational=True)
+        getattr(executor, send)(IBM_BUNDLE, plan)
+        assert sampler.call_count == 1
+
+
 class _Fez(FakeFez):
     """A device whose object shows what broke only after ``refresh()``, as Runtime's does."""
 
@@ -513,9 +528,16 @@ def test_a_layout_is_checked_on_the_calibration_of_now_before_a_job(
     assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
 
 
+def _set_error(device, qubits: tuple[int, ...], error: float) -> None:
+    """Calibrated error of the gates on one qubit, e.g. ``(3,)``, or on a coupler, ``(5, 6)``."""
+
+    gate = "sx" if len(qubits) == 1 else "cx"
+    for order in {qubits, qubits[::-1]}:
+        device.target.update_instruction_properties(gate, order, InstructionProperties(error=error))
+
+
 def _break_coupler(device, a: int, b: int) -> None:
-    for pair in [(a, b), (b, a)]:
-        device.target.update_instruction_properties("cx", pair, InstructionProperties(error=1.0))
+    _set_error(device, (a, b), 1.0)
 
 
 def test_circuits_that_can_move_avoid_a_coupler_that_broke_since(tmp_path) -> None:
@@ -586,6 +608,117 @@ def test_a_problem_that_the_run_listed_when_it_was_created_does_not_stop_it(
     with pytest.raises(ValueError, match=r"still uses .*cx on \(2, 3\)"):
         submit_run(run, executor, IBM_BUNDLE)
     assert len(log.sent) == 3
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+@pytest.mark.parametrize(
+    "known, repaired, broken",
+    [
+        pytest.param([(q, q + 1) for q in range(6)], (5, 6), (6, 7), id="sixth-coupler"),
+        pytest.param([(q,) for q in range(6)], (5,), (6,), id="sixth-qubit"),
+        pytest.param([(0, 1), (1, 2)], (1, 2), None, id="coupler-repaired"),
+        pytest.param([(0,), (1,)], (1,), None, id="qubit-repaired"),
+    ],
+)
+def test_only_what_broke_since_the_dry_run_stops_a_circuit(
+    tmp_path, known, repaired, broken, session
+) -> None:
+    """The messages name at most five couplers, so they cannot tell what is new."""
+
+    chain = build_tfim_circuit(  # 8 qubits: it uses the whole line
+        TFIMSpec.rectangular(1, 3),
+        ITEProtocol(beta=0.75, input_mode="basis", basis_bits=(0, 1, 0)),
+    )
+    log = _JobLog()
+    device = _IBMDevice(log, "ibm_alpha")
+    for qubits in known:
+        _set_error(device, qubits, 1.0)
+    settings = {"initial_layout": tuple(range(8)), "optimization_level": 0, "seed_transpiler": 1}
+    executor = IBMRuntimeExecutor(backend=device, shots=60, submit=True, **settings)
+    run = _create(tmp_path, executor, chain)
+    plan, manifest = run.plans["z"], _manifest_text(run.path)
+    saved = run.manifest.compile_stats["z"]["metadata"]["faulty_components"]
+    kind = "couplers" if len(repaired) == 2 else "qubits"
+    assert saved == {kind: [list(item) if len(item) == 2 else item[0] for item in known]}
+
+    _set_error(device, repaired, 0.001)
+    run = run if session == "same" else load_run(run.path)
+    if broken is not None:
+        _set_error(device, broken, 1.0)
+        named = r"cx on \(6, 7\) x\d+" if kind == "couplers" else r"\[6\]"
+        for send in (executor.submit_plan, executor.server_dry_run):
+            with pytest.raises(ValueError, match=rf"faulty\): {named}\. Compile the circuit again"):
+                send(chain, plan)
+        with pytest.raises(ValueError, match=rf"still uses .*faulty\): {named}\. Create a new run"):
+            submit_run(run, executor, chain)
+        assert not log.sent and _manifest_text(run.path) == manifest
+        _set_error(device, broken, 0.001)
+    executor.submit_plan(chain, plan)
+    submit_run(run, executor, chain)
+    assert [job["circuits"][0] for job in log.sent[:2]] == [plan.transpiled_circuit] * 2
+    assert len(log.sent) == 3
+
+
+@pytest.mark.parametrize("change", ["broken-coupler", "offline", "no-answer"])
+def test_a_basis_refused_after_the_first_job_is_not_saved_as_sent(
+    tmp_path, monkeypatch, change
+) -> None:
+    """Nothing was sent for it, so there is no job to look for before it is sent later."""
+
+    log = _JobLog()
+    executor = _ibm(log, **IBM_SAVED)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    device, accept = run.plans["x"].backend, log.accept
+    status = {
+        "offline": lambda: SimpleNamespace(operational=False),
+        "no-answer": mock.Mock(side_effect=TimeoutError("The provider did not answer.")),
+    }
+
+    def accept_then_change(**job):
+        accepted = accept(**job)
+        if change == "broken-coupler":
+            _break_coupler(device, 1, 2)
+        else:
+            device.status = status[change]
+        return accepted
+
+    monkeypatch.setattr(log, "accept", accept_then_change)
+    with pytest.raises(TimeoutError if change == "no-answer" else ValueError):
+        submit_run(run, executor, IBM_BUNDLE)
+    assert len(log.sent) == 1
+    assert [record.basis for record in load_run(run.path).manifest.jobs] == ["z"]
+
+    monkeypatch.setattr(log, "accept", accept)
+    _set_error(device, (1, 2), 0.001)
+    device.status = lambda: SimpleNamespace(operational=True)
+    submit_run(load_run(run.path), executor, IBM_BUNDLE)
+    assert len(log.sent) == 2
+
+
+def test_an_ibm_basis_without_a_plan_is_compiled_when_it_is_sent() -> None:
+    log = _JobLog()
+    job = _ibm(log, shots=60, optimization_level=1).submit_for_run(IBM_BUNDLE, "x")
+    assert job.metadata["basis"] == "x" and len(log.sent) == 1
+
+
+def test_an_ionq_basis_that_was_not_compiled_is_not_saved_as_sent(tmp_path, monkeypatch) -> None:
+    log = _JobLog()
+    executor = _ionq(log, **IONQ_SAVED)
+    run = _create(tmp_path, executor, IONQ_BUNDLE)
+    transpile = IonQExecutor._transpile
+
+    def interrupted_after_the_first_job(self, circuits, backend):
+        if log.sent:
+            raise KeyboardInterrupt
+        return transpile(self, circuits, backend)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(IonQExecutor, "_transpile", interrupted_after_the_first_job)
+        submit_run(run, executor, IONQ_BUNDLE)
+    assert [record.basis for record in load_run(run.path).manifest.jobs] == ["z"]
+
+    submit_run(load_run(run.path), executor, IONQ_BUNDLE)
+    assert len(log.sent) == 2
 
 
 def test_a_broken_coupler_does_not_stop_a_local_run(tmp_path) -> None:

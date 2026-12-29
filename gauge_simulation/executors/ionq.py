@@ -427,6 +427,7 @@ class IonQExecutor(BackendExecutor):
     """
 
     provider = "ionq"
+    reports_attempts = True
 
     def __init__(
         self,
@@ -923,12 +924,12 @@ class IonQExecutor(BackendExecutor):
         *,
         run_backend: str,
         local_backend: bool,
-        known_problems: Mapping[str, Sequence[str]] | None = None,
+        compile_stats: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Check, before anything is sent, that ``bases`` can run on the saved run's backend.
 
         IonQ circuits are compiled at submission, so ``plans`` are returned unchanged and
-        ``known_problems``, those of the dry run, are not needed.
+        ``compile_stats``, those of the dry run, are not needed.
         Random-basis instances change only the input layer, so ``bundle`` itself tells
         whether they are dynamic.
         """
