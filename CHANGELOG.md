@@ -74,3 +74,6 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 - `thermal_ite`: curves and plots work for one or two β values and without a converged fit,
   `GaugeModel` refuses unknown models (they gave the XY model), `plot_circuit` shows its drawing
   in Jupyter, and it and `plot_simulation_results` save the figure when they get a `filename`.
+- Readout-error mitigation works without saved predictions and for several steps. A job is
+  corrected with the readout errors that its device had when it was sent. If they could not be
+  read then, the analysis says so and does not use the old ones.

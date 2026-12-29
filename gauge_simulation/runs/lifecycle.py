@@ -341,7 +341,9 @@ def record_jobs(
     ``"SUBMITTING"`` before sending a job and ``"INCOMPLETE"`` while a multi-job
     basis is still being submitted).  When a basis already had other jobs, their
     ids stay in ``metadata["replaced_job_ids"]``.  A job submitted by hand must have
-    run the circuits the run was created with: its counts are analysed with them.
+    run the circuits the run was created with: its counts are analysed with them, and
+    with the readout errors of then, unless ``job.metadata["calibration_snapshot"]`` has
+    its own (``executor.run_calibration({basis: plan})``).
     """
 
     with lock_run_dir(run.path):
@@ -662,7 +664,8 @@ def _circuit_details(run: Run, item: _Submission) -> dict[str, Any]:
     The name of their files, unless they are those the run was created with. If the run has
     a calibration snapshot, also one of the qubits they use, unless the run's has the same
     values for them: an emulator with other readout errors can have the same name, and a
-    device can have been calibrated again.
+    device can have been calibrated again. If the values could not be read now, the snapshot
+    has only the ``error``, so the analysis does not take the run's for them.
     """
 
     if item.plan is None:
@@ -671,9 +674,10 @@ def _circuit_details(run: Run, item: _Submission) -> dict[str, Any]:
     details: dict[str, Any] = {} if name == item.basis else {"circuit_files": name}
     stored = run.manifest.calibration
     if stored is not None:
-        current = _clean(_calibration(item.executor, {item.basis: item.plan}))
-        read = bool(current and current.get("qubits"))
-        if details or (read and not _covers(stored, current)):
+        current = _clean(_calibration(item.executor, {item.basis: item.plan})) or {
+            "error": "The executor gave no calibration."
+        }
+        if details or not current.get("qubits") or not _covers(stored, current):
             details["calibration_snapshot"] = current
     return details
 

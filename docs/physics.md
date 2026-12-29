@@ -325,7 +325,13 @@ Bits measured several times keep the last measurement (the `measure_plus` scratc
 measurements are overwritten by the record), and the device qubit of each bit comes from the
 executed (transpiled) circuit. Not modelled: crosstalk, readout errors that depend on
 earlier measurements, and measurements that disturb the state differently from what they
-report. With symmetric errors ($\alpha_q=0$) mitigation only rescales each term by
+report. Measurement twirling gives both errors of a qubit their mean
+$(e^0_q+e^1_q)/2$, but a snapshot has the published pair, so $\hat y$ is off by
+$-\alpha_q/\lambda_q$. With the errors of FakeFez, the energy of the 6-spin patch at
+$\beta=1$ is then off by −1.1 to +0.8 %, depending on the input (0.003 % on average over all
+64). A same-job calibration measures the right errors, and `ReadoutErrors.symmetrized()`
+gives them for a snapshot.
+With symmetric errors ($\alpha_q=0$) mitigation only rescales each term by
 $\prod_i\lambda_i^{-1}$; with asymmetric errors it also removes input-dependent offsets,
 which is what the static-input control needs (section 5).
 

@@ -81,10 +81,11 @@ def _load_same_job_calibrations(
 def _load_snapshot_readout(
     run: Run, available: Mapping[str, Mapping[str, int]]
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """:class:`ReadoutErrors` per basis from the calibration snapshots, if any.
+    """:class:`ReadoutErrors` per basis from the calibration snapshots, if any, or a message.
 
     The snapshot of the basis's job when it has its own (it ran other circuits than the
-    run was created with, or its backend had other values), else the manifest's.
+    run was created with, or its backend had other values), else the manifest's. One that
+    could not be read is not replaced by an earlier one, whose values may be out of date.
     """
 
     from ..mitigation import ReadoutErrors
@@ -93,8 +94,11 @@ def _load_snapshot_readout(
     for basis in available:
         record = run.manifest.job(basis)
         own = record.metadata.get("calibration_snapshot") if record is not None else None
-        stored = own or run.manifest.calibration
-        if not (stored and "error" not in stored and stored.get("qubits")):
+        stored = own or run.manifest.calibration or {}
+        if "error" in stored:
+            when = f"job {basis!r} was sent" if own else "the run was created"
+            return None, f"The calibration could not be read when {when}: {stored['error']}"
+        if not stored.get("qubits"):
             return None, None
         try:
             errors[basis] = ReadoutErrors.from_calibration_snapshot(stored)
@@ -108,7 +112,10 @@ def _resolve_readout_mode(
     available: Mapping[str, Mapping[str, int]],
     readout: str,
 ) -> tuple[Any, dict[str, Any], Any, str | None]:
-    """Resolve string ``readout`` choice into ``(primary, calibrations, snapshot, error)``."""
+    """Resolve string ``readout`` choice into ``(primary, calibrations, snapshot, error)``.
+
+    With same-job ``calibrations``, ``error`` only says why there is no ``snapshot``.
+    """
 
     calibrations: dict[str, Any] = {}
     if readout in ("auto", "calibration"):
@@ -121,7 +128,7 @@ def _resolve_readout_mode(
         _load_snapshot_readout(run, available) if readout in ("auto", "snapshot") else (None, None)
     )
     if calibrations:
-        return calibrations, calibrations, snapshot, None
+        return calibrations, calibrations, snapshot, snapshot_error
     if snapshot is not None:
         return snapshot, {}, snapshot, None
     if snapshot_error is None and readout == "snapshot":
@@ -187,7 +194,8 @@ def _readout_mitigation(
     """Readout-mitigated estimates for :func:`analyse_run` (never fatal).
 
     ``None`` without mitigation: ``readout=None``, or ``"auto"`` when the run has no calibration
-    or lacks the counts for an estimate. A source that was asked for gives a message instead.
+    or lacks the counts for an estimate. A source that was asked for gives a message instead,
+    and so does ``"auto"`` for a calibration that could not be read or used.
     """
 
     if readout is None:
@@ -195,14 +203,11 @@ def _readout_mitigation(
     missing = _missing_for_mitigation(bundle, available)
     if missing is not None:
         return None if readout == "auto" else {"summary": {"error": missing}, "tables": {}}
-    primary, snapshot = readout, None
-    calibrations: dict[str, Any] = {}
+    primary, calibrations, snapshot, error = readout, {}, None, None
     if isinstance(readout, str):
         primary, calibrations, snapshot, error = _resolve_readout_mode(run, available, readout)
-        if error is not None:
-            return {"summary": {"error": error}, "tables": {}}
         if primary is None:
-            return None
+            return None if error is None else {"summary": {"error": error}, "tables": {}}
     circuits = {
         basis: transpiled[0]
         for basis in available
@@ -213,6 +218,8 @@ def _readout_mitigation(
         _attach_calibration_reports(
             run, bundle, circuits, available, calibrations, snapshot, result
         )
+        if error is not None:
+            result["summary"]["snapshot"] = {"error": error}
     return result
 
 
@@ -236,9 +243,10 @@ def analyse_run(
     * ``"auto"``: the same-job readout calibration when every analysed job
       has one (IBM ``readout_calibration``; its binomial uncertainty enters
       the standard errors), otherwise the manifest's calibration snapshot, or
-      the job's own if it ran other circuits (IBM runs; symmetric errors for
-      fake/Aer backends, ``prob_meas*`` for devices and the device-like
-      emulator);
+      the job's own if it ran other circuits or its backend had other values
+      (IBM runs; symmetric errors for fake/Aer backends, ``prob_meas*`` for
+      devices and the device-like emulator). If the values could not be read
+      when a job was sent, there is no estimate: earlier ones may be out of date;
     * ``"calibration"`` / ``"snapshot"``: only that source;
     * ``None``: no mitigation;
     * a :class:`..mitigation.ReadoutErrors`, a
@@ -247,13 +255,15 @@ def analyse_run(
 
     Results: ``tables["readout_mitigated_comparison"]`` (and
     ``"readout_mitigated_classes"`` with ancilla counts) and
-    ``summary["readout_mitigation"]``, which has an ``"error"`` if the
-    requested mitigation is not possible. Exact values to compare with are
-    known for one step only. With a same-job calibration also
+    ``summary["readout_mitigation"]``, which has an ``"error"`` instead of the
+    estimates if the requested mitigation is not possible, e.g. because the
+    values could not be read when a job was sent. Exact values to compare with
+    are known for one step only. With a same-job calibration also
     ``tables["readout_calibration"]`` (per job and qubit, with the
     snapshot's values and drift z-scores), ``summary["readout_mitigation"]
     ["calibration"]`` and, when there is a snapshot, the snapshot-mitigated
-    energy in ``summary["readout_mitigation"]["snapshot"]``. The calibration
+    energy in ``summary["readout_mitigation"]["snapshot"]`` (an ``"error"`` if
+    the snapshot could not be read). The calibration
     counts also test the per-qubit readout model:
     ``tables["readout_flip_correlations"]`` (per job, preparation and qubit
     pair; :func:`..mitigation.calibration_flip_correlations`, Holm-adjusted

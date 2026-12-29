@@ -9,6 +9,7 @@ directory. Nothing is submitted anywhere.
 from __future__ import annotations
 
 from math import exp, sqrt
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -325,6 +326,68 @@ def test_mitigation_uses_the_errors_of_the_emulator_that_ran_the_job(
         assert mitigated["direct_energy"] == pytest.approx(expected["direct_energy"], abs=1e-12)
         unchanged = mitigated["direct_energy"] == pytest.approx(mitigated["raw_direct_energy"])
         assert unchanged == (error == 0.0)
+
+
+@pytest.mark.parametrize("calibrated", [False, True], ids=["snapshot", "same-job-calibration"])
+@pytest.mark.parametrize("failure", ["timeout", "nothing"])
+def test_mitigation_does_not_use_old_errors_when_the_new_ones_could_not_be_read(
+    tmp_path, device, monkeypatch, failure, calibrated
+) -> None:
+    """The run was created with 15 % readout errors; the jobs run the same circuits with none."""
+
+    bundle = build_tfim_circuit(
+        TFIMSpec.rectangular(1, 2), ITEProtocol(beta=1.0, input_mode="basis", basis_bits=(0, 1))
+    )
+
+    def executor(error: float) -> IBMRuntimeExecutor:
+        readout = ReadoutErrors.symmetric(dict.fromkeys(range(5), error))
+        backend = DeviceLikeEmulator(device, readout=readout, gate_noise=False, idle_noise=False)
+        return IBMRuntimeExecutor(
+            backend=backend,
+            shots=2000,
+            seed_transpiler=15,
+            readout_calibration=calibrated,
+            submit=True,
+        )
+
+    def answers() -> dict:
+        return {
+            readout: analyse_run(run.path, write=False, readout=readout)["summary"].get(
+                "readout_mitigation", {}
+            )
+            for readout in ("auto", "snapshot")
+        }
+
+    run = create_run(bundle, executor(0.15), root=tmp_path, run_id="run")
+    if failure == "timeout":
+        monkeypatch.setattr(
+            "gauge_simulation.executors.ibm.executor.calibration_snapshot",
+            mock.Mock(side_effect=TimeoutError("no answer")),
+        )
+        reason = "TimeoutError: no answer"
+    else:
+        monkeypatch.setattr(IBMRuntimeExecutor, "run_calibration", lambda self, plans: None)
+        reason = "The executor gave no calibration."
+    fetch_results(run, jobs=submit_run(run, executor(0.0), bundle), bundle=bundle)
+    for record in load_run(run.path).manifest.jobs:
+        assert "circuit_files" not in record.metadata  # the same circuits
+        assert record.metadata["calibration_snapshot"] == {"error": reason}
+    found = answers()
+    told = f"The calibration could not be read when job 'z' was sent: {reason}"
+    assert found["snapshot"] == {"error": told}
+    if calibrated:  # its own calibration circuits have the errors of the job
+        assert "same-job" in found["auto"]["source"]
+        assert found["auto"]["direct_energy"] == pytest.approx(found["auto"]["raw_direct_energy"])
+        assert found["auto"]["snapshot"] == {"error": told}  # no published values to compare with
+    else:
+        assert found["auto"] == {"error": told}
+
+    monkeypatch.undo()  # the values can be read again
+    fetch_results(run, jobs=submit_run(run, executor(0.0), bundle), bundle=bundle)
+    found = answers()
+    for answer in found.values():
+        assert answer["direct_energy"] == pytest.approx(answer["raw_direct_energy"])
+    assert ("direct_energy" in found["auto"].get("snapshot", {})) == calibrated
 
 
 def test_emulator_runs_through_the_ibm_path_and_mitigation_uses_its_readout(

@@ -559,6 +559,11 @@ def test_a_run_without_a_calibration_says_so_only_when_asked(tmp_path) -> None:
     assert "readout_mitigation" not in analyse_run(aer)["summary"]
     answer = analyse_run(aer, readout="snapshot")["summary"]["readout_mitigation"]
     assert "no calibration snapshot" in answer["error"]
+    # A calibration that could not be read is named in any case.
+    aer.manifest = replace(aer.manifest, calibration={"error": "TimeoutError: no answer"})
+    for readout in ("auto", "snapshot"):
+        answer = analyse_run(aer, readout=readout)["summary"]["readout_mitigation"]
+        assert answer["error"].endswith("when the run was created: TimeoutError: no answer")
     # A misspelled choice is an error in every run, also where there is nothing to mitigate.
     with pytest.raises(ValueError, match="readout must be one of .* received 'snapshots'"):
         analyse_run(aer, readout="snapshots")

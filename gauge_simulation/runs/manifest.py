@@ -62,10 +62,10 @@ class JobRecord:
     resubmission, the ``replaced_job_ids`` of the earlier jobs. A job that ran
     other circuits than the run was created with names them in
     ``circuit_files`` (:meth:`Run.circuit_path`). It has a
-    ``calibration_snapshot`` of its own qubits then, and also if the backend that
-    ran it had other values for them than :attr:`RunManifest.calibration`.
-    ``unconfirmed_rerun`` has the same data for a ``rerun`` that got no answer
-    from the provider.
+    ``calibration_snapshot`` of its own qubits then, and also if the backend had
+    other values for them than :attr:`RunManifest.calibration` when it was sent; it
+    is only the ``error`` if reading them failed. ``unconfirmed_rerun`` has the
+    same data for a ``rerun`` that got no answer from the provider.
     """
 
     basis: str

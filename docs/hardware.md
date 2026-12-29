@@ -211,19 +211,29 @@ the planted model, Aer) until you pass `--submit`.
 7. **Readout-error mitigation** is part of `jobs analyse` / `analyse_run`
    whenever the manifest has a calibration snapshot (every IBM run created
    with the default `include_calibration=True`), with or without saved
-   predictions. A job that ran with other values than those of its run has its
-   own snapshot, which is used for it. It writes `analysis/readout_mitigated_comparison.csv` (raw and
+   predictions. It writes `analysis/readout_mitigated_comparison.csv` (raw and
    mitigated estimates next to the planted values, which exist for one step
    only), `readout_mitigated_classes.csv` with ancilla counts, and
    `summary.json["readout_mitigation"]`; the raw tables are unchanged. For a
    device it uses the snapshot's asymmetric `prob_meas1_prep0` and
    `prob_meas0_prep1`; for fake and Aer backends the symmetric
    `readout_error`, which is what their local noise models apply. The method
-   and its limits are in `docs/physics.md`, section 6. To use other numbers:
+   and its limits are in `docs/physics.md`, section 6.
+
+   A job that was sent with other circuits or values than those of its run has its
+   own snapshot, which is used for it. If the values could not be read then, the run's
+   earlier ones are not used for it, because they may be out of date. Unless every job
+   has its own readout calibration (below), there is then no mitigated estimate, and
+   `summary.json["readout_mitigation"]["error"]` gives the reason. New values that the
+   device gets while a job waits in the queue are not seen; a readout calibration in
+   the job itself covers that. To use other numbers, or the run's earlier ones on
+   purpose:
 
    ```python
-   from gauge_simulation import ReadoutErrors, ReadoutMitigator
+   from gauge_simulation import ReadoutErrors, Run, analyse_run
    readout = ReadoutErrors.from_backend(backend, qubits)   # or from_dict / from_noise_model
+   # or, with the values that the run was created with:
+   # readout = ReadoutErrors.from_calibration_snapshot(Run.load(run_dir).manifest.calibration)
    analyse_run(run_dir, readout=readout)                    # readout=None turns it off
    ```
 
@@ -478,7 +488,7 @@ QPY file per basis.
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation, unless the job has its own snapshot) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
-| `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `failure` reason of an IonQ job, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name; and the `calibration_snapshot` of its qubits if it has such circuits or the backend that ran it had other values than `calibration` above) |
+| `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `failure` reason of an IonQ job, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name; and the `calibration_snapshot` of its qubits if it has such circuits or the backend had other values than `calibration` above when it was sent, or only the `error` if reading them failed) |
 | `notes` | free text |
 
 **Failures and resubmission.** `submit_run`, `record_jobs`, `fetch_results` and
@@ -628,7 +638,10 @@ Every value is gauge invariant, so it holds for the `measure_plus`,
     `raw_direct_energy`, `max_abs_z_score` and, with a same-job calibration,
     `calibration` (jobs, qubits, mean errors, largest drift,
     `correlated_flips`) and `snapshot` (the same numbers mitigated with the
-    snapshot). If the mitigation you asked for is not possible, `error` says why.
+    snapshot). If the mitigation you asked for is not possible, or a calibration
+    could not be read, `error` says why. With a same-job calibration, that `error` is
+    in `snapshot`: the mitigated estimates are complete, but the largest drift and the
+    snapshot and drift columns of `readout_calibration.csv` are missing.
 
 
 ## Method style
