@@ -24,10 +24,9 @@ test suite needs `qiskit-ionq`.)*
   IBM credentials live in a local Qiskit Runtime profile (`gauge-ite configure ibm`);
   IonQ uses the `IONQ_API_KEY` environment variable.
 - **Never submit jobs to real quantum hardware or cloud simulators in tests,
-  notebooks, or unapproved runs.** The IBM and IonQ executors send nothing to a
-  provider unless created with `submit=True`; `QuantinuumExecutor` has no such
-  lock and submits to whatever pytket backend it is given. Aer and
-  `PlantedExecutor` run locally. Use Aer, `PlantedExecutor`, fake IBM backends
+  notebooks, or unapproved runs.** The IBM and IonQ executors, and the experimental
+  `QuantinuumExecutor`, send nothing to a provider unless created with `submit=True`.
+  Aer and `PlantedExecutor` run locally. Use Aer, `PlantedExecutor`, fake IBM backends
   (`fake_fez`, ...), or `DeviceLikeEmulator` (`emulator:fake_fez`) for offline
   development.
 - **Keep generated outputs out of git.** `runs/` (outside the package

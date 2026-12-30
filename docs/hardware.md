@@ -333,6 +333,24 @@ run = create_run(bundle, executor, bases=("ancilla", "z", "x"),
 - **Experiment file.** `tools/configs/ionq_2x2_random_basis.json` holds the 2x2
   open lattice with the `aria-1` noise model and 32 instances.
 
+## Quantinuum (experimental)
+
+`create_executor` refuses the provider `"quantinuum"`, and the command line does not
+offer it. `QuantinuumExecutor(backend)` can still be created in Python with a configured
+pytket backend; it sends nothing unless it is created with `submit=True`. It becomes a
+normal provider when offline tests cover
+
+- the conversion of all our circuits: pytket-qiskit 0.79 converts heavy-hex circuits, but
+  not the Pauli evolution gates of the generic ones. It raises an error or, for one spin,
+  gives a wrong circuit; rewritten in basic gates first, they convert correctly;
+- the submission only with `submit=True` (done);
+- the counts, with a checked order of the bits: `decode_counts` cannot read them now;
+- a saved run that is loaded again and asked for the status and the results of its job.
+  The handle of a job has to stay one id; now it is split into its parts.
+
+It also needs another way to send jobs: since version 0.56, `pytket-quantinuum` only compiles
+and emulates locally, and its authors refer to the package `qnexus` for jobs on devices.
+
 ## Experiment files and the runner
 
 `tools/configs/*.json` describe a batch of runs, one run directory per

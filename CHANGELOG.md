@@ -26,7 +26,7 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 - Five thin wrappers were removed; call what they wrapped: `run_ibm_sampler` (module
   `backends.ibm` removed) → `IBMRuntimeExecutor(..., submit=True).run(bundle, basis=...)`;
   `run_quantinuum` (module `backends.quantinuum` removed) →
-  `QuantinuumExecutor(backend, ...).run(bundle, basis=...)`;
+  `QuantinuumExecutor(backend, ..., submit=True).run(bundle, basis=...)`, experimental;
   `sampled_record_probabilities` → `decode_counts(bundle, sampled_counts(bundle, ...))`;
   `BetaSweepStudy` and `ArchitectureComparisonStudy` → a loop over
   `GaugeITEExperiment(...).run(...)`.
@@ -35,6 +35,9 @@ Notable changes to `gauge_simulation`, newest first, in the format of
   `chop_threshold=1e-30`).
 - Two unused aliases were removed: the module `gauge_simulation.legacy` (import from
   `gauge_simulation`) and `supports_measure_reset` (use `supports_dynamic_circuits`).
+- Quantinuum is experimental: `create_executor` refuses it, and `QuantinuumExecutor` sends
+  nothing unless created with `submit=True`. [docs/hardware.md](docs/hardware.md#quantinuum-experimental)
+  says what is missing.
 
 ### Added
 

@@ -18,6 +18,7 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
     ``config.submit`` is true.  ``"planted"`` samples the exact one-step
     planted model offline (:class:`planted.PlantedExecutor`, seeded by
     ``config.seed``), to rehearse a whole run without Aer or a device.
+    ``"quantinuum"`` is refused: its executor is experimental.
     """
 
     if config is None:
@@ -78,16 +79,9 @@ def create_executor(config: ExecutionConfig | None = None, **overrides) -> Backe
             raise ValueError("The planted provider runs offline; profile/instance do not apply.")
         return PlantedExecutor(shots=config.shots, seed=config.seed)
     if config.provider == "quantinuum":
-        if isinstance(config.backend, str):
-            raise ValueError(
-                "Quantinuum requires a configured backend object in Python."
-            )
-        from .quantinuum import QuantinuumExecutor
-
-        return QuantinuumExecutor(
-            config.backend,
-            shots=config.shots,
-            optimization_level=config.resolved_optimization_level,
+        raise ValueError(
+            "Quantinuum is experimental and disabled in create_executor: its circuits, counts "
+            "and saved jobs are not tested yet (see docs/hardware.md)."
         )
     raise AssertionError(f"Unhandled provider: {config.provider}")
 
