@@ -202,7 +202,7 @@ Random draws from the exact probabilities, as in a run with a finite number of s
 | Column | Meaning |
 |---|---|
 | `shots` | Shots drawn in the class |
-| `probability`, `probability_stderr` | `shots` divided by all shots, and its binomial standard error |
+| `probability`, `probability_stderr` | `shots` divided by all shots at the same `beta`, and its binomial standard error |
 
 ## `exact_class_energies.csv`
 
@@ -239,7 +239,7 @@ One ancilla interaction, compared with the Gibbs factor of its single term.
 | `term_index`, `term_kind`, `sites` | Number, type (`ZZ` or `X`) and spins of the term |
 | `measured_sign` | Sign of the ancilla outcome |
 | `circuit_angle` | Rotation angle of the interaction |
-| `relative_error_after_scalar` | Relative Frobenius-norm difference between the two operators, up to a scalar factor |
+| `relative_error_after_scalar` | Frobenius norm of the difference between the two operators, up to a scalar factor, divided by the norm of the interaction's operator |
 
 ## `operator_certification.csv`
 
@@ -267,13 +267,13 @@ exp(−βH_s)/Z_s.
 | `bond_signs`, `field_signs` | Effective bond signs and field signs of the record |
 | `persistent_signs` | Always true: the circuits measure every sign once, or the table has only their records with equal signs at every step |
 | `branch_probability` | Tr(K_s K_s†)/2ⁿ, the probability of the record for a maximally mixed input |
-| `normalized_branch_probability` | The same, divided by the sum over the table |
-| `partition_function`, `ideal_normalized_probability` | Z_s, and Z_s divided by the sum over the table |
+| `normalized_branch_probability` | `branch_probability` divided by its sum over the rows with the same `label` |
+| `partition_function`, `ideal_normalized_probability` | Z_s, and Z_s divided by the sum of Z_s over the rows with the same `label` |
 | `gamma_prefactor`, `alpha_magnitude` | γ = Tr(K_s K_s†)/Z_s, and its square root |
 | `delta_trace_norm` | Trace norm of K_s K_s† − γ exp(−βH_s) |
 | `state_trace_distance` | Trace distance between the normalized state of the record and its target |
-| `operational_scalar_shift`, `operational_H_relative_error` | The operator −ln(K_s K_s†)/β equals H_s plus this constant, up to this relative Frobenius-norm error |
-| `kraus_right_unitary_error` | Relative Frobenius-norm difference between K_s and √γ exp(−βH_s/2) U, for the best unitary U |
+| `operational_scalar_shift`, `operational_H_relative_error` | The operator −ln(K_s K_s†)/β equals H_s plus this constant, up to a difference with this Frobenius norm, divided by the norm of H_s |
+| `kraus_right_unitary_error` | Frobenius norm of the difference between K_s and √γ exp(−βH_s/2) U, for the best unitary U, divided by the norm of K_s |
 
 ## `gauge_covariance.csv`
 
@@ -283,7 +283,7 @@ Every record of the one-step circuit, compared with one record of its class.
 |---|---|
 | `representative_bitstring` | Record that represents the class |
 | `gauge_corrected_trace_distance` | Trace distance between the two states after the gauge transformation |
-| `relative_probability_difference` | Relative difference between the two probabilities |
+| `relative_probability_difference` | Difference between the two probabilities, divided by that of the representative |
 
 ## `input_state_check.csv`
 
@@ -296,10 +296,10 @@ Every record of the one-step circuit, compared with one record of its class.
 
 ## Error and distance columns
 
-- `mean_state_trace_distance`: mean trace distance between normalized
-  conditional states. Zero means the states agree.
-- `total_variation_to_intended_Gibbs`: distance between implemented and target
-  branch distributions.
+- `mean_state_trace_distance`: mean of `state_trace_distance` over the records of a
+  circuit, each with the same weight. Zero means the states agree.
+- `total_variation_to_intended_Gibbs`: distance between `normalized_branch_probability`
+  and `ideal_normalized_probability` over the records of a circuit.
 - `total_variation_to_annealed`: distance from ideal annealed class weights.
 - `total_variation_to_uniform`: distance from uniform branch-induced class
   weights.
