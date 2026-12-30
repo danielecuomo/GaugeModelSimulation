@@ -420,13 +420,29 @@ def test_list_shows_every_run_of_a_folder(tmp_path, capsys, provider) -> None:
         shutil.copytree(second.path, tmp_path / name)
         (tmp_path / name / "counts").mkdir(exist_ok=True)
         (tmp_path / name / "counts" / "z.json").write_text(text)
+    manifest = json.loads(second.manifest_path.read_text())
+    damaged = {
+        "null": json.dumps({**manifest, "protocol": None}),
+        "list": json.dumps({**manifest, "protocol": ["beta", 0.75]}),
+        "text": json.dumps({**manifest, "calibration": "text"}),
+        "job": json.dumps({**manifest, "jobs": [{"basis": "z", "metadata": None}]}),
+        "nested": "[" * 100_000 + "]" * 100_000,
+    }
+    for name, content in damaged.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "manifest.json").write_text(content)
 
     assert main(["jobs", "list", str(tmp_path)]) == 0
     rows = json.loads(capsys.readouterr().out)["runs"]
     assert [row["run_id"] for row in rows[:2]] == ["ionq", "ibm"]
     unreadable = {row["run_id"]: row["error"] for row in rows[2:]}
-    assert set(unreadable) == {"broken", "cut", "empty"}
+    assert set(unreadable) == {"broken", "cut", "empty", *damaged}
     assert unreadable["broken"].startswith("manifest.json: JSONDecodeError")
+    assert unreadable["null"].startswith("manifest.json: ValueError: 'protocol' of a run manifest")
+    assert unreadable["list"].startswith("manifest.json: ValueError: 'protocol' of a run manifest")
+    assert unreadable["text"].startswith("manifest.json: ValueError: 'calibration' of a run mani")
+    assert unreadable["job"].startswith("manifest.json: ValueError: 'metadata' of a job record")
+    assert unreadable["nested"].startswith("manifest.json: RecursionError")
     assert unreadable["cut"].startswith("counts/z.json: JSONDecodeError")
     assert unreadable["empty"].startswith("counts/z.json: AttributeError")
     assert rows[0]["jobs"] == {"z": "NOT_SUBMITTED", "x": "NOT_SUBMITTED"}
@@ -435,7 +451,8 @@ def test_list_shows_every_run_of_a_folder(tmp_path, capsys, provider) -> None:
 
     assert main(["jobs", "list", str(tmp_path), "--format", "text"]) == 0
     text = capsys.readouterr().out
-    assert "z QUEUED, x QUEUED" in text and "Unreadable: broken" in text
+    assert "z QUEUED, x QUEUED" in text and "z NOT_SUBMITTED, x NOT_SUBMITTED" in text
+    assert text.count("\nUnreadable: ") == 8 and "Unreadable: null (manifest.json: " in text
     with pytest.raises(SystemExit):
         main(["jobs", "list", str(tmp_path / "nowhere")])
     assert "is not a folder" in capsys.readouterr().err

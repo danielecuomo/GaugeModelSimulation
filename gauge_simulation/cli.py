@@ -576,7 +576,7 @@ def _command_list(args) -> int:
                 file = run.counts_path(basis)
                 if run.has_counts(basis):
                     counts.append(basis)
-        except (AttributeError, OSError, TypeError, ValueError) as exc:
+        except Exception as exc:  # whatever is wrong with one run, the others are listed
             reason = f"{file.relative_to(path.parent)}: {type(exc).__name__}: {exc}"
             rows.append({"run_id": path.parent.name, "error": reason})
             continue

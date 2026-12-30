@@ -66,7 +66,7 @@ class JobRecord:
         object.__setattr__(self, "basis", check_basis(self.basis))
         object.__setattr__(self, "job_ids", tuple(str(value) for value in self.job_ids))
         object.__setattr__(self, "status", str(self.status).upper())
-        object.__setattr__(self, "metadata", _clean(self.metadata))
+        object.__setattr__(self, "metadata", _mapping(self.metadata, "metadata", "job record"))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,10 +137,12 @@ class RunManifest:
             "bundle",
             "compile_stats",
         ):
-            object.__setattr__(self, name, _clean(getattr(self, name)))
+            value = _mapping(getattr(self, name), name, "run manifest")
+            object.__setattr__(self, name, value)
         for name in ("sampler_options", "calibration"):
-            value = getattr(self, name)
-            object.__setattr__(self, name, None if value is None else _clean(value))
+            if getattr(self, name) is not None:
+                value = _mapping(getattr(self, name), name, "run manifest")
+                object.__setattr__(self, name, value)
         jobs = tuple(
             job if isinstance(job, JobRecord) else JobRecord.from_dict(job) for job in self.jobs
         )
@@ -173,6 +175,14 @@ class RunManifest:
         from ..display import manifest_html
 
         return manifest_html(self)
+
+
+def _mapping(value: Any, name: str, label: str) -> dict[str, Any]:
+    """A dictionary field as JSON data; a damaged manifest.json can have anything there."""
+
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{name!r} of a {label} must be a mapping, not {type(value).__name__}.")
+    return _clean(value)
 
 
 def _reject_unknown(cls: type, data: Mapping[str, Any], label: str) -> None:
