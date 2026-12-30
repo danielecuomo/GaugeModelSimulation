@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from qiskit.exceptions import QiskitError
 from qiskit_ibm_runtime.accounts import management
 import requests
 
@@ -85,3 +86,24 @@ def test_without_a_connection_the_error_says_so(monkeypatch, capsys) -> None:
         main(command)
     assert raised.value.code == 2
     assert "error: Failed to resolve 'iam.cloud.ibm.com'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", [RuntimeError, QiskitError])
+def test_the_notes_of_an_error_are_shown_after_its_cause(monkeypatch, capsys, kind) -> None:
+    """They can list the jobs that were sent before a command stopped (#28)."""
+
+    def stopped(args) -> int:
+        error = kind("no answer")
+        error.add_note("Jobs that were sent before this error:\n  runs/one: z QUEUED")
+        error.add_note("Do not repeat the command.")
+        raise error from TimeoutError("30 s")
+
+    monkeypatch.setattr("gauge_simulation.cli._command_heavy_hex", stopped)
+    with pytest.raises(SystemExit) as raised:
+        main(["heavy-hex", "--backend", "ibm_fez", "--submit"])
+    assert raised.value.code == 2
+    cause = " (TimeoutError: 30 s)" if kind is QiskitError else ""
+    assert capsys.readouterr().err.endswith(
+        f"error: no answer{cause}\nJobs that were sent before this error:\n"
+        "  runs/one: z QUEUED\nDo not repeat the command.\n"
+    )

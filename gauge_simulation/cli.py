@@ -920,13 +920,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (ValueError, OSError, ImportError, RuntimeError) as exc:  # OSError: files and network
-        parser.error(str(exc))
-    except QiskitError as exc:  # also the errors of IBM Runtime and IonQ
-        message = getattr(exc, "message", None) or repr(exc)
-        if exc.__cause__ is not None:
-            message += f" ({type(exc.__cause__).__name__}: {exc.__cause__})"
-        parser.error(message)
+    except (ValueError, OSError, ImportError, RuntimeError, QiskitError) as exc:
+        message = str(exc)  # OSError: files and network
+        if isinstance(exc, QiskitError):  # also the errors of IBM Runtime and IonQ
+            message = getattr(exc, "message", None) or repr(exc)
+            if exc.__cause__ is not None:
+                message += f" ({type(exc.__cause__).__name__}: {exc.__cause__})"
+        parser.error("\n".join([message, *getattr(exc, "__notes__", ())]))
     return 2
 
 
