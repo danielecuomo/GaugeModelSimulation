@@ -856,20 +856,35 @@ def test_a_command_that_sent_no_job_to_a_device_mentions_none(
     assert len(load_run(folder).manifest.jobs) == len(log.sent) == local
 
 
-@pytest.mark.parametrize("send", ["submit_plan", "server_dry_run"])
-def test_a_plan_is_not_sent_if_ibm_has_no_calibration_to_check_it(monkeypatch, send) -> None:
-    """Runtime's ``refresh()`` does not say so; the device object keeps its old values."""
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("send", ["submit_plan", "server_dry_run", "submit_run"])
+def test_a_plan_is_not_sent_if_ibm_has_no_calibration_to_check_it(tmp_path, send, known) -> None:
+    """Runtime's ``refresh()`` does not say so: the device keeps its old values, or has none."""
+
+    def calibration() -> SimpleNamespace:
+        return SimpleNamespace(faulty_qubits=lambda: [], faulty_gates=lambda: [])
 
     log = _JobLog()
-    device = _Fez(log)
-    executor = IBMRuntimeExecutor(backend=device, optimization_level=1, submit=True)
-    plan = executor.compile(IBM_BUNDLE, "z")
-    old = device.properties()
-    monkeypatch.setattr(device, "properties", lambda: old)
-    for _ in range(2):  # the failed reading does not count as one
-        with pytest.raises(RuntimeError, match="no current calibration of 'ibm_fez'"):
+    executor = _ibm(log, shots=60)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    plan, old = run.plans["z"], calibration() if known else None
+    plan.backend.refresh, plan.backend.properties = mock.Mock(), lambda: old
+
+    def submit() -> None:
+        if send == "submit_run":
+            submit_run(run, executor, IBM_BUNDLE)
+        else:
             getattr(executor, send)(IBM_BUNDLE, plan)
-    assert device.refreshed == 2 and not log.sent
+
+    with mock.patch.object(executor, "_make_sampler", wraps=executor._make_sampler) as sampler:
+        for readings in (1, 2):  # the failed reading does not count for the next minute
+            with pytest.raises(RuntimeError, match="no current calibration of 'ibm_alpha'"):
+                submit()
+            assert plan.backend.refresh.call_count == readings
+        assert sampler.call_count == 0 and not log.sent and not run.manifest.jobs
+        plan.backend.properties = calibration  # IBM has a new one again
+        submit()
+        assert sampler.call_count > 0
 
 
 def test_the_calibration_of_a_device_is_read_at_most_once_a_minute(monkeypatch) -> None:
