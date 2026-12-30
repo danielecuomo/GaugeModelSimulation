@@ -6,8 +6,11 @@ from collections import Counter, defaultdict
 from functools import partial
 from itertools import product
 from math import cosh, log, prod
+from pathlib import Path
+import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
 from gauge_simulation import TFIMSpec, clean_spectrum
@@ -150,3 +153,32 @@ def test_class_enumeration_has_a_limit_on_the_classes() -> None:
     for table in (class_representatives, partial(exact_class_thermodynamics, beta_values=[1.0])):
         with pytest.raises(ValueError, match="limited to 8 classes; this lattice has 16"):
             table(spec, max_classes=8)
+
+
+@pytest.mark.parametrize(
+    "former",
+    [class_representatives, lambda spec, limit: class_representatives(spec, max_bonds=limit)],
+    ids=["positional", "keyword"],
+)
+def test_the_former_limit_on_the_bonds_still_works_with_a_warning(former) -> None:
+    spec = _spec(LATTICES["3x3"])  # 12 bonds, 16 classes
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # nothing in the package uses the old limit
+        table = class_representatives(spec)
+        exact_class_thermodynamics(spec, [1.0])
+    with pytest.warns(DeprecationWarning, match="use max_classes") as caught:
+        pd.testing.assert_frame_equal(former(spec, 12), table)
+    assert [Path(warning.filename).name for warning in caught] == [Path(__file__).name]
+    with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="to 11 bonds; .* 12"):
+        former(spec, 11)
+
+    large = TFIMSpec.rectangular(3, 4, boundary="periodic")  # 24 bonds, 8192 classes
+    with pytest.raises(ValueError, match="limited to 4096 classes; this lattice has 8192"):
+        class_representatives(large)
+    with pytest.warns(DeprecationWarning):
+        assert len(former(large, 24)) == 8192
+
+
+def test_both_limits_on_the_class_enumeration_count_if_both_are_given() -> None:
+    with pytest.warns(DeprecationWarning), pytest.raises(ValueError, match="limited to 8 classes"):
+        class_representatives(_spec(LATTICES["3x3"]), 12, max_classes=8)

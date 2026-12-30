@@ -56,5 +56,8 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 
 - `CITATION.cff` is valid CFF 1.2.0 and lists Adisa & Cuomo (2026) as a reference.
 - Exact class tables work for lattices with up to 12 spins and 4096 classes, for example a
-  periodic 3×3 lattice (before: 10 spins and 16 bonds). `class_representatives` takes
-  `max_classes` instead of `max_bonds`.
+  periodic 3×3 lattice (before: 10 spins and 16 bonds). `class_representatives` has the new
+  keyword `max_classes` for this limit. Its argument `max_bonds` is deprecated; it still
+  limits the number of bonds, with a `DeprecationWarning`. `within_class_invariance_report` and
+  `operational_class_energy_sweep` had no limit on the spins; now they also refuse more than 12,
+  unless `max_system_qubits` is larger.

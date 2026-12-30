@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from itertools import product
 from typing import Sequence
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -67,7 +68,9 @@ def branch_thermodynamics(
 
 def class_representatives(
     spec: TFIMSpec,
-    max_classes: int = 4096,
+    max_bonds: int | None = None,
+    *,
+    max_classes: int | None = None,
 ) -> pd.DataFrame:
     """One effective bond pattern for every cycle class, and how many patterns the class has.
 
@@ -75,10 +78,27 @@ def class_representatives(
     bonds then name the class, so each class has exactly one such pattern. With
     ``lattice.spanning_tree`` it is the first pattern of its class in the order of
     ``itertools.product((1, -1), repeat=num_bond_terms)``.
+
+    A lattice with more than ``max_classes`` classes (default 4096) is refused. ``max_bonds`` is
+    deprecated: it limits the number of bonds instead, as in earlier versions.
     """
 
     lattice = spec.lattice
-    if lattice.num_classes > max_classes:
+    if max_bonds is not None:
+        warnings.warn(
+            "max_bonds of class_representatives is deprecated; use max_classes, which limits "
+            "the number of classes.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        if lattice.num_edges > max_bonds:
+            raise ValueError(
+                f"Class enumeration is limited to {max_bonds} bonds; "
+                f"this model has {lattice.num_edges}."
+            )
+    elif max_classes is None:
+        max_classes = 4096
+    if max_classes is not None and lattice.num_classes > max_classes:
         raise ValueError(
             f"Class enumeration is limited to {max_classes} classes; "
             f"this lattice has {lattice.num_classes}."
@@ -119,6 +139,7 @@ def exact_class_thermodynamics(
     spec: TFIMSpec,
     beta_values: Sequence[float],
     max_system_qubits: int = 12,
+    *,
     max_classes: int = 4096,
 ) -> pd.DataFrame:
     """Compute exact Gibbs quantities for every gauge-flux class."""
@@ -130,7 +151,7 @@ def exact_class_thermodynamics(
         raise ValueError("beta_values must be non-negative.")
     _check_dense_size(spec, max_system_qubits)
 
-    representatives = class_representatives(spec, max_classes)
+    representatives = class_representatives(spec, max_classes=max_classes)
     rows = []
     for class_row in representatives.to_dict("records"):
         eigenvalues = branch_spectrum(
