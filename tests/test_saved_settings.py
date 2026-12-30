@@ -887,6 +887,30 @@ def test_a_plan_is_not_sent_if_ibm_has_no_calibration_to_check_it(tmp_path, send
         assert sampler.call_count > 0
 
 
+def test_a_calibration_that_comes_after_the_refresh_reaches_the_target() -> None:
+    class Device:
+        """Like Runtime's: it asks again while it has none, but only refresh() builds the target."""
+
+        __module__ = _IBMDevice.__module__  # counts as a real device
+        name, known, target = "ibm_alpha", None, None
+
+        def __init__(self) -> None:
+            self.answers = iter([None, None, "values", None])
+
+        def properties(self) -> str | None:
+            if self.known is None:
+                self.known = next(self.answers)
+            return self.known
+
+        def refresh(self) -> None:
+            self.known = next(self.answers) or self.known
+            self.target = self.known
+
+    device = Device()
+    ibm_backends.refresh_calibration(device)
+    assert device.target == "values"
+
+
 def test_the_calibration_of_a_device_is_read_at_most_once_a_minute(monkeypatch) -> None:
     device = _Fez(_JobLog())
     for now, refreshed in [(100.0, 1), (159.0, 1), (160.0, 2), (150.0, 3)]:  # clock set back

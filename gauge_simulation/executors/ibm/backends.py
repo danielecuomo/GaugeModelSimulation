@@ -214,6 +214,8 @@ def refresh_calibration(backend: Any) -> None:
             f"IBM gives no current calibration of {backend_name(backend)!r}, so it is not known "
             "what is broken now. Try again later."
         )
+    if before is None:  # maybe it came only now, and the target was built without it
+        backend.refresh()
     _calibration_read[backend] = now
 
 
