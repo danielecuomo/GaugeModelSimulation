@@ -11,7 +11,13 @@ from ..circuits import build_tfim_circuit
 from ..models import TFIMSpec
 from ._json import _safe_name
 from .analysis import analyse_run
-from .lifecycle import check_submission, create_run, fetch_results, submit_run
+from .lifecycle import (
+    check_submission,
+    create_run,
+    fetch_results,
+    note_sent_jobs,
+    submit_run,
+)
 from .manifest import protocol_from_dict
 
 
@@ -181,9 +187,10 @@ def run_experiment_file(
     patch that does not fit on the device stops the call before the first job.
     Runs on local backends (fake IBM devices, planted, Aer) are then fetched
     and analysed in this session.  Remote jobs are only recorded; fetch them
-    later with ``gauge-ite jobs fetch <run_dir>``.  Returns one summary row
-    per run, with the :func:`run_preflight` fields (jobs, SWAPs, problems,
-    rough QPU time) to check before submitting.
+    later with ``gauge-ite jobs fetch <run_dir>``.  An exception after the
+    first remote job lists the run directories and the jobs that were sent.
+    Returns one summary row per run, with the :func:`run_preflight` fields
+    (jobs, SWAPs, problems, rough QPU time) to check before submitting.
     """
 
     from ..config import load_experiment_file, validate_experiment_file
@@ -228,12 +235,13 @@ def run_experiment_file(
         if submit:
             check_submission(run, executor, bundle)
             prepared.append((run, bundle, row))
-    for run, bundle, row in prepared:
-        jobs = submit_run(run, executor, bundle)
-        row["submitted"] = True
-        if run.manifest.local_backend:
-            fetch_results(run, jobs=jobs, bundle=bundle)
-            summary = analyse_run(run, bundle=bundle)["summary"]
-            row["measured_energy"] = summary.get("direct_unconditioned_energy")
-        row["status"] = {record.basis: record.status for record in run.manifest.jobs}
+    with note_sent_jobs([run for run, _, _ in prepared]):
+        for run, bundle, row in prepared:
+            jobs = submit_run(run, executor, bundle)
+            row["submitted"] = True
+            if run.manifest.local_backend:
+                fetch_results(run, jobs=jobs, bundle=bundle)
+                summary = analyse_run(run, bundle=bundle)["summary"]
+                row["measured_energy"] = summary.get("direct_unconditioned_energy")
+            row["status"] = {record.basis: record.status for record in run.manifest.jobs}
     return rows

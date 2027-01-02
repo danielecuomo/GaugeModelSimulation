@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 import math
+import time
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from qiskit import QuantumCircuit
 
-from ...heavy_hex import MAX_COUPLER_ERROR, faulty_components
-from ..base import active_qubits
+from ...heavy_hex import MAX_COUPLER_ERROR, MAX_QUBIT_GATE_ERROR, faulty_components
+from ..base import active_qubits, backend_name
 
 #: Snake-case names resolved to ``qiskit_ibm_runtime.fake_provider`` classes
 #: without any service.  Other ``fake_<name>`` strings are looked up as
@@ -27,6 +29,10 @@ FAKE_BACKENDS: Mapping[str, str] = {
 EMULATOR_PREFIX = "emulator:"
 # Idle-time placement of ``"emulator:<device>:<scheduling>"`` names; the first is the default.
 EMULATOR_SCHEDULING = ("alap", "asap")
+
+#: Seconds before :func:`refresh_calibration` asks for the calibration of a device again.
+CALIBRATION_MAX_AGE = 60.0
+_calibration_read: WeakKeyDictionary[Any, float] = WeakKeyDictionary()
 
 
 def _json_number(value: Any) -> float | None:
@@ -187,41 +193,93 @@ def check_native_layout(
     return problems
 
 
-def check_faulty_components(compiled: QuantumCircuit, backend: Any) -> list[str]:
-    """List uses of broken couplers and faulty qubits in a transpiled circuit.
+def refresh_calibration(backend: Any) -> None:
+    """Read the current calibration of an IBM device, at most once a minute.
+
+    The backend object of a device keeps the calibration that it read first, even if IBM has
+    none to give when it is asked again. Then, or if there was none at all, this raises
+    ``RuntimeError``. A local backend has a fixed one.
+    """
+
+    if is_local_backend(backend) or not callable(getattr(backend, "refresh", None)):
+        return
+    now = time.time()  # unlike time.monotonic(), it counts the time that a computer sleeps
+    if 0 <= now - _calibration_read.get(backend, -math.inf) < CALIBRATION_MAX_AGE:
+        return
+    before = backend.properties()
+    backend.refresh()
+    after = backend.properties()
+    if after is None or after is before:
+        raise RuntimeError(
+            f"IBM gives no current calibration of {backend_name(backend)!r}, so it is not known "
+            "what is broken now. Try again later."
+        )
+    if before is None:  # maybe it came only now, and the target was built without it
+        backend.refresh()
+    _calibration_read[backend] = now
+
+
+def _two_qubit_gates(compiled: QuantumCircuit) -> Iterator[tuple[str, tuple[int, int]]]:
+    """Name and qubits, sorted, of every two-qubit gate of a transpiled circuit."""
+
+    for instruction in compiled.data:
+        if len(instruction.qubits) == 2 and instruction.operation.name != "barrier":
+            p, q = sorted(compiled.find_bit(qubit).index for qubit in instruction.qubits)
+            yield instruction.operation.name, (p, q)
+
+
+def used_faulty_components(compiled: QuantumCircuit, backend: Any) -> dict[str, list[Any]]:
+    """Every broken coupler and faulty qubit that a transpiled circuit uses.
+
+    ``{"couplers": [[0, 1], [5, 6]], "qubits": [3]}``, or ``{}`` if there is none: a plan
+    saves it, so what broke later can be told from what was known.
 
     Broken couplers and faulty qubits are those of
     :func:`~gauge_simulation.heavy_hex.faulty_components`
     without its readout threshold: couplers whose calibrated two-qubit error
-    is at least ``MAX_COUPLER_ERROR`` (IBM reports a broken coupler with error
-    1.0) or that the backend properties flag, and qubits the properties flag.
-    A gate on a broken coupler wipes out its term, so a layout saved on an
-    earlier calibration must be checked again before it runs.
+    is at least ``MAX_COUPLER_ERROR`` and qubits with a one-qubit gate error of
+    at least ``MAX_QUBIT_GATE_ERROR`` (IBM reports broken gates with error 1.0),
+    and those the backend properties flag. A gate on a broken coupler wipes out
+    its term, so a layout saved on an earlier calibration must be checked again
+    before it runs.
     """
 
-    flagged, broken = faulty_components(backend, max_readout_error=math.inf)
+    faulty, broken = faulty_components(backend, max_readout_error=math.inf)
+    couplers = broken.intersection(pair for _, pair in _two_qubit_gates(compiled))
+    qubits = faulty.intersection(active_qubits(compiled))
+    used = {"couplers": [list(pair) for pair in sorted(couplers)], "qubits": sorted(qubits)}
+    return {kind: components for kind, components in used.items() if components}
+
+
+def check_faulty_components(
+    compiled: QuantumCircuit, backend: Any, known: Mapping[str, Sequence[Any]] | None = None
+) -> list[str]:
+    """List uses of broken couplers and faulty qubits in a transpiled circuit.
+
+    They are those of :func:`used_faulty_components` without the ``known`` ones, an earlier
+    result of it. A message names at most five couplers, so messages cannot be compared.
+    """
+
+    new = {
+        kind: [item for item in components if item not in (known or {}).get(kind, ())]
+        for kind, components in used_faulty_components(compiled, backend).items()
+    }
     problems: list[str] = []
-    if broken:
-        hits: Counter[tuple[str, tuple[int, int]]] = Counter()
-        for instruction in compiled.data:
-            if len(instruction.qubits) != 2 or instruction.operation.name == "barrier":
-                continue
-            p, q = sorted(compiled.find_bit(qubit).index for qubit in instruction.qubits)
-            if (p, q) in broken:
-                hits[(instruction.operation.name, (p, q))] += 1
-        if hits:
-            listed = ", ".join(
-                f"{name} on {pair} x{count}" for (name, pair), count in sorted(hits.items())[:5]
-            )
-            more = "" if len(hits) <= 5 else f" (+{len(hits) - 5} more pairs)"
-            problems.append(
-                f"two-qubit gates on broken couplers (error >= {MAX_COUPLER_ERROR} or flagged "
-                f"faulty): {listed}{more}"
-            )
-    if flagged:
-        on_faulty = sorted(set(active_qubits(compiled)) & set(flagged))
-        if on_faulty:
-            problems.append(f"active qubits flagged faulty by the backend: {on_faulty}")
+    if couplers := new.get("couplers"):
+        hits = Counter(gate for gate in _two_qubit_gates(compiled) if list(gate[1]) in couplers)
+        listed = ", ".join(
+            f"{name} on {pair} x{count}" for (name, pair), count in sorted(hits.items())[:5]
+        )
+        more = "" if len(hits) <= 5 else f" (+{len(hits) - 5} more pairs)"
+        problems.append(
+            f"two-qubit gates on broken couplers (error >= {MAX_COUPLER_ERROR} or flagged "
+            f"faulty): {listed}{more}"
+        )
+    if qubits := new.get("qubits"):
+        problems.append(
+            f"active qubits that are faulty (one-qubit gate error >= {MAX_QUBIT_GATE_ERROR} "
+            f"or flagged faulty): {qubits}"
+        )
     return problems
 
 

@@ -87,6 +87,7 @@ from .embedding import (
 from .layout import check_layout_on_backend, heavy_hex_resource_table
 from .target import (
     MAX_COUPLER_ERROR,
+    MAX_QUBIT_GATE_ERROR,
     MAX_READOUT_ERROR,
     PhysicalEdge as PhysicalEdge,
     coupling_edges_from_backend,
@@ -99,6 +100,7 @@ __all__ = [
     "HEAVY_HEX_GATE_ORDERS",
     "HEAVY_HEX_INPUT_STRATEGIES",
     "MAX_COUPLER_ERROR",
+    "MAX_QUBIT_GATE_ERROR",
     "MAX_READOUT_ERROR",
     "HoneycombEmbedding",
     "build_heavy_hex_bundle",

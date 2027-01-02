@@ -35,8 +35,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         rows = run_experiment_file(args.config, submit=args.submit, output_root=args.output_root)
-    except (ValueError, FileNotFoundError, FileExistsError, PermissionError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (ValueError, FileNotFoundError, FileExistsError, PermissionError, RuntimeError) as exc:
+        print("\n".join([f"error: {exc}", *getattr(exc, "__notes__", ())]), file=sys.stderr)
         return 2
     print(json.dumps(rows, indent=2, sort_keys=True, default=str))
     print(preflight_line(rows), file=sys.stderr)

@@ -30,6 +30,7 @@ from .backends import (
     plan_qpu_seconds,
     qpu_time_estimate,
     supports_dynamic_circuits,
+    used_faulty_components,
 )
 from .calibration import (
     CALIBRATION_REGISTER,
@@ -66,4 +67,5 @@ __all__ = [
     "two_qubit_gate_count",
     "two_qubit_gate_counts",
     "usage_seconds",
+    "used_faulty_components",
 ]

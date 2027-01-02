@@ -51,6 +51,7 @@ from .base import (
     backend_name,
     canonical_counts,
     check_basis,
+    check_seed,
     combine_job_statuses,
     is_dynamic_circuit,
     job_status_name,
@@ -426,6 +427,7 @@ class IonQExecutor(BackendExecutor):
     """
 
     provider = "ionq"
+    reports_attempts = True
 
     def __init__(
         self,
@@ -476,7 +478,7 @@ class IonQExecutor(BackendExecutor):
         self.input_instances = int(input_instances)
         self.mixed_input = mixed
         self.hardware_submission_enabled = bool(submit)
-        self.seed = seed
+        self.seed = check_seed(seed)
         self.optimization_level = int(optimization_level)
         self._provider = provider
         self._backend_object: Any = None
@@ -704,14 +706,12 @@ class IonQExecutor(BackendExecutor):
 
         saved = {**self.run_settings(), **settings}
         self._check_run_backend(saved["backend"])
+        options = IonQExecutor.run_options(self)  # a subclass can record more of them
+        names = ("shots", "seed", "optimization_level", *options)
+        checked = IonQExecutor(self.backend_selection, **{name: saved[name] for name in names})
         restored = copy.copy(self)
-        restored.shots = int(saved["shots"])
-        restored.seed = saved["seed"]
-        restored.optimization_level = int(saved["optimization_level"])
-        restored.input_instances = int(saved["input_instances"])
-        restored.mixed_input = str(saved["mixed_input"])
-        restored.noise_model = self._validated_noise_model(saved["noise_model"])
-        restored.error_mitigation = self._validated_error_mitigation(saved["error_mitigation"])
+        for name in names:
+            setattr(restored, name, getattr(checked, name))
         return restored
 
     def _check_run_backend(self, run_backend: Any) -> None:
@@ -924,10 +924,12 @@ class IonQExecutor(BackendExecutor):
         *,
         run_backend: str,
         local_backend: bool,
+        compile_stats: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Check, before anything is sent, that ``bases`` can run on the saved run's backend.
 
-        IonQ circuits are compiled at submission, so ``plans`` are returned unchanged.
+        IonQ circuits are compiled at submission, so ``plans`` are returned unchanged and
+        ``compile_stats``, those of the dry run, are not needed.
         Random-basis instances change only the input layer, so ``bundle`` itself tells
         whether they are dynamic.
         """
@@ -1031,7 +1033,11 @@ class IonQExecutor(BackendExecutor):
             return status, None, None
         # After a rerun, the instances and the seed are the job's own, not the run's.
         metadata = record.metadata
-        settings = metadata.get("run_settings") or {}
+        settings = {
+            "seed": run.manifest.seed,
+            **run.manifest.provider_options,
+            **(metadata.get("run_settings") or {}),
+        }
         try:
             variants, groups, instance_shots, bits = _variants_from_metadata(bundle, metadata)
             execution = execution_from_ionq_results(
@@ -1047,8 +1053,12 @@ class IonQExecutor(BackendExecutor):
                 instance_basis_bits=bits,
                 backend_name=run.manifest.backend,
                 job_ids=list(record.job_ids),
-                seed=settings.get("seed", run.manifest.seed),
-                metadata={"input_strategy": metadata.get("input_strategy")},
+                seed=settings["seed"],
+                metadata={
+                    "input_strategy": metadata.get("input_strategy"),
+                    "noise_model": settings.get("noise_model"),
+                    "error_mitigation": settings.get("error_mitigation"),
+                },
             )
         except Exception as exc:  # noqa: BLE001 - the jobs are done; only their results are missing
             metadata["error"] = f"{type(exc).__name__}: {exc}"

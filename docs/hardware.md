@@ -22,9 +22,11 @@ the planted model, Aer) until you pass `--submit`.
   are created under the profile's instance; agree on it with the project
   owner like a submission.
 - `submit_plan` and `server_dry_run` reject plans whose backend disagrees with
-  the executor's explicit backend selection before creating a sampler, and
-  `backend="auto"` pins one IBM device for all bases of a run so every basis
-  shares one calibration snapshot.
+  the executor's explicit backend selection before creating a sampler.
+- `backend="auto"` chooses the least busy IBM device once per run directory and
+  once per `GaugeITEExperiment`, and measures all their bases on it. A run saves
+  one calibration snapshot when it is created. A direct call of `executor.run` or
+  `executor.submit` chooses again every time, so name the device there.
 
 ## IBM heavy-hex runbook
 
@@ -68,19 +70,39 @@ the planted model, Aer) until you pass `--submit`.
      compact human-readable summary table, also available on `gauge-ite jobs`
      and `gauge-ite run --dry-run`).
 
-   **Broken couplers.** IBM calibrations report a coupler whose two-qubit gate
-   failed calibration with error 1.0; the FakeFez snapshot has 7 of 176, e.g.
-   CZ(106,107). The placement (`heavy_hex.faulty_components`) never puts a
-   gate on a coupler with error at least 0.5 or one the backend properties
-   flag, and never uses a qubit with readout error at least 0.25 or one the
-   properties flag. A bond whose bridge qubit sits on a broken coupler is not
-   available, so two hexagons merge into a 10-cycle there. Before this
-   check, the 14-spin FakeFez patch put its bond (105,107) on CZ(106,107);
-   on the device-like emulator that correlator came out at −0.04 to −0.12
-   times its exact value, i.e. the term was lost. Calibrations change daily,
-   so a layout saved on an earlier calibration can go stale: `compile` lists
-   gates on broken couplers and flagged qubits under `problems` and refuses
-   heavy-hex plans that have any. Re-embed on the day of the run.
+   **Broken couplers and qubits.** IBM calibrations report a coupler whose
+   two-qubit gate failed calibration with error 1.0; the FakeFez snapshot has
+   7 of 176, e.g. CZ(106,107). The same happens to the one-qubit gates of a
+   qubit, e.g. qubit 72 of FakeStrasbourg. The placement
+   (`heavy_hex.faulty_components`) never puts a gate on a coupler with error
+   at least 0.5 or one the backend properties flag, and never uses a qubit
+   with a one-qubit gate error of at least 0.5, with readout error at least
+   0.25, or one the properties flag. Couplers given as `faulty_couplers=[(a,
+   b), ...]` (Python) are avoided as well. A bond whose bridge qubit sits on
+   a broken coupler is not available, so two hexagons merge into a 10-cycle
+   there. Before this check, the 14-spin FakeFez patch put its bond (105,107)
+   on CZ(106,107); on the device-like emulator that correlator came out at
+   −0.04 to −0.12 times its exact value, i.e. the term was lost.
+
+   **Later calibrations.** Calibrations change daily, so a layout saved on an
+   earlier one can go stale: re-embed on the day of the run. `compile` lists
+   gates on broken couplers and faulty qubits under `problems` and refuses
+   heavy-hex plans that have any. Other plans keep the complete list in
+   `metadata["faulty_components"]`. A plan compiled earlier is checked again
+   right before it is sent. `submit_plan` and `server_dry_run` refuse it if
+
+   - its device is not operational now;
+   - IBM gives no current calibration (`RuntimeError`; try again later);
+   - a coupler or qubit that it uses broke since, i.e. is faulty in the current
+     calibration and not in that list. `submit_run` then compiles the plan again,
+     and refuses it if it still uses that part, as heavy-hex plans do, and
+     usually those with a fixed `initial_layout`. If the part breaks between two
+     jobs of a run, `submit_run` stops; call it again to compile and send the rest.
+
+   A high readout error counts only for the placement, not in these checks. A
+   coupler counts as broken only if none of its two-qubit gates works, so with a
+   backend object made with `use_fractional_gates=True` a circuit can still use a
+   broken gate.
 
 3. **Check the plan** (JSON on stdout):
    - `embedding`: spin qubits, bond ancillas, field qubits and `physical_layout`
@@ -135,15 +157,17 @@ the planted model, Aer) until you pass `--submit`.
    `local_estimate_seconds`, and `error` if something failed) and the total
    `server_quantum_seconds_estimate` (null if any basis has no estimate).
    Failures are reported, not raised (IBM notes that access to dry runs may
-   be restricted); the command then exits with status 1 after printing the
-   full report. Each basis waits up to `--server-dry-run-timeout` seconds
-   (default 600; 0 returns right after sending, and the job id can be looked
-   up later). Fake and `emulator:` backends are refused, because Runtime's
+   be restricted), also if the device goes offline between two bases; the
+   command then exits with status 1 after printing the full report. Each
+   basis waits up to `--server-dry-run-timeout` seconds (default 600; 0
+   returns right after sending, and the job id can be looked up later).
+   Fake and `emulator:` backends are refused, because Runtime's
    local mode ignores `dry_run`; `--submit` cannot be combined with it. In
    Python: `IBMRuntimeExecutor(...).server_dry_run(bundle, plan)`.
 
-5. **Submit only after the explicit go-ahead.** Add `--submit` to the same
-   command; it implies `--save`. The executor recompiles nothing: it submits
+5. **Submit only after the explicit go-ahead.** Add `--submit` to the same command,
+   with another `--run-name`, which steps 6 and 7 then need (the folder of step 4
+   exists). It implies `--save`. The executor recompiles nothing: it submits
    the transpiled circuits of the dry run and stores the job ids in the
    manifest. On a fake backend `--submit` runs a local noisy simulation. That
    is slow beyond a few qubits (minutes for 18 qubits), and its results are
@@ -396,7 +420,7 @@ keys.
 | `input` | no | heavy-hex input `measure_plus`, `zero` or `basis` (`measure_plus`) |
 | `gate_order` | no | heavy-hex gate order `pinned` or `compact` (`pinned`) |
 | `gamma`, `eta` | no | uniform couplings (pi/4) |
-| `calibration` | no | calibration-aware embedding (true); broken couplers are avoided either way |
+| `calibration` | no | calibration-aware embedding (true); broken couplers and faulty qubits are avoided either way |
 | `exclude` | no | device qubits never used ([]) |
 | `optimization_level` | no | transpiler level (provider default) |
 | `protocol` | no | ITEProtocol fields for rectangular patches (`steps`, `angle_mapping`, ...) |
@@ -472,7 +496,7 @@ QPY file per basis.
 | `protocol` | ITEProtocol fields (beta, steps, angle mapping, input mode, ...) |
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation) |
-| `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate) |
+| `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate, and in `metadata` the `faulty_components` that its circuit uses) |
 | `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `failure` reason of an IonQ job, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name and the `calibration_snapshot` of their qubits) |
 | `notes` | free text |
 
@@ -481,7 +505,7 @@ QPY file per basis.
 under it so two notebooks sharing a run directory cannot submit the same remote
 basis twice or overwrite each other's updates. `submit_run` checks the submission
 lock and the settings, device and circuits of every basis before it sends the first
-job. Before each remote provider call, it persists the attempt (`SUBMITTING` for a
+job. Right before each job is sent, it persists the attempt (`SUBMITTING` for a
 single-job basis, or `INCOMPLETE` with per-slot `metadata["job_statuses"]` for
 multi-job IonQ bases), and records each returned job id as `SUBMITTED` before asking
 the provider for its status, so an interrupted status lookup still leaves an id to
@@ -511,10 +535,15 @@ results stay in use until the provider accepts a job of the rerun. An attempt th
 answer is saved in `metadata["unconfirmed_rerun"]`. From then on, no job of this basis is
 sent automatically, neither a failed one nor one that was never sent: check with the
 provider first, then pass `resubmit=[basis]` or `rerun=[basis]`.
-Replaced ids stay in `metadata["replaced_job_ids"]`. If the provider stops answering
-during `run_experiment_file(..., submit=True)`, resume each pending folder with
-`Run.load(...).submit(executor)` rather than re-running the batch, which creates new
-timestamped folders.
+Replaced ids stay in `metadata["replaced_job_ids"]`.
+
+**A command that stops half-way.** `gauge-ite heavy-hex --submit`,
+`tools/run_experiment.py --submit` and `run_experiment_file(..., submit=True)` create new
+timestamped folders every time, so repeating them sends every job again (with a fixed name,
+e.g. `--run-name`, the second call is refused). If the provider stops answering or refuses a
+later job, the error lists the folders and the jobs that were sent. Resume each folder with
+`Run.load(folder).submit(executor)`. If a job was perhaps sent (`SUBMITTING`, `INCOMPLETE`),
+this stops: check with the provider, then name the basis in `resubmit`.
 
 **Settings of a retry.** The run directory decides what a job runs: backend, shots,
 seeds, input instances, noise model, error mitigation, compile and sampler options.
@@ -538,8 +567,11 @@ with the executor you pass.
 
 IBM circuits of a loaded run are compiled again, with the saved options and
 transpiler seed, for the run's own backend (never a device `backend='auto'` would
-pick now). Without a fixed layout, a new calibration can move them to other qubits;
-heavy-hex bundles and `initial_layout` fix it.
+pick now). As at the first submission, a device that is not operational, is too
+small, or lacks the mid-circuit operations of the circuit is refused. Without a fixed
+layout, a new calibration can move the circuits to other qubits; heavy-hex bundles and
+`initial_layout` fix it. In the session that created the run, its circuits are sent as
+they are, unless a coupler or qubit that they use broke since.
 
 **Results are read with what their job ran.** If the circuits of an IBM job differ from
 those of the dry run, because a retry moved or `rerun` used another layout, they are
