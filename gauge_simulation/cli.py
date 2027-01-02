@@ -152,13 +152,13 @@ def _dry_run(args, spec: TFIMSpec, protocol: ITEProtocol, config: ExecutionConfi
     """Compile only and print the plan as JSON; nothing is submitted."""
 
     executor = create_executor(config)
-    compile_plan = getattr(executor, "compile", None)
-    if compile_plan is None:
+    if not hasattr(executor, "compile"):
         raise ValueError(
             f"--dry-run is available for --provider ibm or ionq, not {config.provider!r}."
         )
     bundle = build_tfim_circuit(spec, protocol)
     bases = ("z", "x") if args.observable == "energy" else (args.basis,)
+    plans = executor.compile_for_run(bundle, bases)  # all on one device, also with "auto"
     report = {
         "dry_run": True,
         "submitted": False,
@@ -171,7 +171,7 @@ def _dry_run(args, spec: TFIMSpec, protocol: ITEProtocol, config: ExecutionConfi
         "observable": args.observable,
         "lattice": lattice_label(spec.lattice),
         "protocol": asdict(protocol),
-        "plans": {basis: compile_plan(bundle, basis).to_dict() for basis in bases},
+        "plans": {basis: plan.to_dict() for basis, plan in plans.items()},
     }
     if getattr(args, "format", "json") == "text":
         from .display import format_dry_run_report
@@ -395,10 +395,22 @@ def _heavy_hex_report(
 
 
 def _run_server_dry_runs(args, executor, bundle, plans, report: dict[str, object]) -> bool:
-    checks = {
-        basis: executor.server_dry_run(bundle, plan, timeout=args.server_dry_run_timeout)
-        for basis, plan in plans.items()
-    }
+    checks: dict[str, dict[str, Any]] = {}
+    for basis, plan in plans.items():
+        try:
+            checks[basis] = executor.server_dry_run(
+                bundle, plan, timeout=args.server_dry_run_timeout
+            )
+        except Exception as exc:  # noqa: BLE001 - e.g. the device went offline between two bases
+            checks[basis] = {
+                "basis": basis,
+                "job_id": None,
+                "status": None,
+                "decoded": False,
+                "quantum_seconds_estimate": None,
+                "local_estimate_seconds": _qpu_seconds([plan]),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
     estimates = [check["quantum_seconds_estimate"] for check in checks.values()]
     report["server_dry_run"] = checks
     report["server_quantum_seconds_estimate"] = (
@@ -411,6 +423,7 @@ def _save_or_submit_heavy_hex(
     args, executor, bundle, plans, predictions, report: dict[str, object]
 ) -> None:
     from .runs import Run
+    from .runs.lifecycle import note_sent_jobs
 
     run = Run.create(
         bundle,
@@ -424,7 +437,8 @@ def _save_or_submit_heavy_hex(
     report["run_dir"] = str(run.path)
     if not args.submit:
         return
-    jobs = run.submit(executor, bundle)
+    with note_sent_jobs([run]):
+        jobs = run.submit(executor, bundle)
     report["submitted"] = True
     report["jobs"] = {basis: list(job.job_ids) for basis, job in jobs.items()}
     if run.manifest.local_backend:
@@ -693,10 +707,10 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help=(
             "Aer uses its default simulator; IBM 'auto' chooses the least busy compatible "
-            "device, 'fake_fez'/'fake_torino'/... are offline fake devices, 'emulator:fake_fez' "
-            "a local device-like emulator (idle time as late as possible; "
-            "'emulator:fake_fez:asap' as soon as possible); IonQ accepts 'simulator' (default) "
-            "or 'qpu.<device>'."
+            "device (one for all bases), 'fake_fez'/'fake_torino'/... are offline fake "
+            "devices, 'emulator:fake_fez' a local device-like emulator (idle time as late as "
+            "possible; 'emulator:fake_fez:asap' as soon as possible); IonQ accepts "
+            "'simulator' (default) or 'qpu.<device>'."
         ),
     )
     run.add_argument("--profile", help="Name of a locally saved IBM Runtime profile.")
@@ -945,7 +959,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         PermissionError,
         RuntimeError,
     ) as exc:
-        parser.error(str(exc))
+        parser.error("\n".join([str(exc), *getattr(exc, "__notes__", ())]))
     return 2
 
 

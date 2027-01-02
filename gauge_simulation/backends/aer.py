@@ -162,7 +162,7 @@ def sampled_counts(
     """
 
     # Imported here: the executors package must not load with the Aer helpers.
-    from ..executors.base import basis_seed
+    from ..executors.base import basis_seed, transpiler_seed
 
     if shots <= 0:
         raise ValueError("shots must be positive.")
@@ -172,7 +172,9 @@ def sampled_counts(
     measured = add_final_measurements(bundle, basis=basis)
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", category=SparseEfficiencyWarning)
-        compiled = transpile(measured, backend, optimization_level=0)
+        compiled = transpile(
+            measured, backend, optimization_level=0, seed_transpiler=transpiler_seed(seed)
+        )
         counts = backend.run(compiled, shots=shots, **options).result().get_counts(0)
     return {str(key): int(value) for key, value in counts.items()}
 

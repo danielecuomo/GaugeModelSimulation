@@ -58,6 +58,19 @@ Notable changes to `gauge_simulation`, newest first, in the format of
 
 ### Fixed
 
+- `GaugeITEExperiment` and `gauge-ite run --observable energy` with `backend="auto"` measure
+  Z and X on one IBM device. Before, each basis went to the device that was least busy then,
+  so an energy could combine two devices.
+- An IBM circuit compiled earlier is checked again right before it is sent. It is refused if
+  its device is not operational now, or if IBM gives no current calibration. If a coupler or
+  qubit that it uses broke since, `submit_run` compiles it again, and refuses it if it still
+  uses that part (as heavy-hex circuits do, and usually those with a fixed `initial_layout`);
+  before, it was sent.
+- If `gauge-ite heavy-hex --submit` or an experiment file stops after its first job, the error
+  says which jobs were sent and how to send only the rest. Repeating the command could send,
+  and pay for, all of them again. An energy that stops after its Z job names that job too.
+- Aer runs save their counts per classical register, as IBM, IonQ and planted runs do.
+- A seeded run on an Aer simulator of a device repeats exactly; its compilation had no seed.
 - `unique_records` and `observed_records` count measured records; in Z and X runs they also
   counted the system bits.
 - Everything that reads counts refuses values that are no number of shots (negative, fractional,

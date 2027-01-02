@@ -355,12 +355,14 @@ def test_usage_seconds_reads_runtime_metrics_defensively() -> None:
     assert usage_seconds(object()) is None
 
 
-def test_retrieve_job_uses_the_lazy_service() -> None:
+def test_jobs_and_devices_come_from_the_lazy_service() -> None:
     service = mock.Mock()
     service.job.return_value = SimpleNamespace(status=lambda: "QUEUED")
-    executor = IBMRuntimeExecutor(backend="ibm_fez", service=service)
+    executor = IBMRuntimeExecutor(backend=" ibm_fez ", service=service)
     assert executor.job_status("d1abc") == "QUEUED"
     service.job.assert_called_once_with("d1abc")
+    assert executor.resolve_backend() is service.backend.return_value
+    service.backend.assert_called_once_with("ibm_fez")
 
 
 def test_calibration_snapshot_on_fake_fez() -> None:
@@ -383,7 +385,7 @@ def test_calibration_snapshot_on_fake_fez() -> None:
 class _StubIBMDevice:
     """Stands in for an IBM device backend (``is_local_backend`` is False for it)."""
 
-    name = "ibm_stub"
+    name, num_qubits = "ibm_stub", 156
 
 
 _StubIBMDevice.__module__ = "qiskit_ibm_runtime.ibm_backend"
@@ -693,7 +695,7 @@ def test_submit_plan_rejects_explicit_backend_mismatch() -> None:
         for selection, target in [
             ("ibm_stub", real_a),
             ("auto", real_a),
-            ("emulator:fake_fez", SimpleNamespace(name="emulator_fake_fez")),
+            ("emulator:fake_fez", SimpleNamespace(name="emulator_fake_fez", num_qubits=156)),
         ]:
             runner = IBMRuntimeExecutor(
                 backend=selection, shots=16, submit=True, service=ExplodingService()

@@ -10,6 +10,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 import inspect
+import json
+from pathlib import Path
+import runpy
 from types import SimpleNamespace
 from unittest import mock
 
@@ -19,12 +22,18 @@ import pytest
 from qiskit.primitives import BitArray, DataBin, SamplerPubResult
 from qiskit.providers.fake_provider import GenericBackendV2
 from qiskit.qpy import QpyError
-from qiskit.transpiler import CouplingMap, generate_preset_pass_manager
+from qiskit.transpiler import (
+    CouplingMap,
+    InstructionProperties,
+    Target,
+    generate_preset_pass_manager,
+)
 from qiskit_aer import AerSimulator
 from qiskit_ibm_runtime.fake_provider import FakeFez
 
-from gauge_simulation import ITEProtocol, TFIMSpec
+from gauge_simulation import GaugeITEExperiment, ITEProtocol, TFIMSpec
 from gauge_simulation.circuits import build_tfim_circuit
+from gauge_simulation.cli import main
 from gauge_simulation.executors import (
     BackendExecutor,
     ExecutionJob,
@@ -32,6 +41,7 @@ from gauge_simulation.executors import (
     IonQExecutor,
 )
 from gauge_simulation.executors.base import active_qubits
+from gauge_simulation.executors.ibm import backends as ibm_backends
 from gauge_simulation.mitigation import ReadoutErrors, ReadoutMitigator, measured_qubits
 from gauge_simulation.runs import (
     RETRIEVE_FAILED,
@@ -44,7 +54,7 @@ from gauge_simulation.runs import (
     refresh_status,
     submit_run,
 )
-from gauge_simulation.runs.lifecycle import check_submission
+from gauge_simulation.runs.lifecycle import check_submission, note_sent_jobs
 from gauge_simulation.workflows import heavy_hex_bundle, heavy_hex_patch, planted_predictions
 
 
@@ -147,6 +157,21 @@ def _offline_runtime(monkeypatch) -> None:
     monkeypatch.setattr(IBMRuntimeExecutor, "_runtime_classes", lambda self: classes)
 
 
+class _Service:
+    """A Runtime service that names another least busy device every time."""
+
+    def __init__(self, log: _JobLog, *names: str) -> None:
+        self.devices = [_IBMDevice(log, name) for name in names]
+        self.questions = 0
+
+    def least_busy(self, **_) -> _IBMDevice:
+        self.questions += 1
+        return self.devices[(self.questions - 1) % len(self.devices)]
+
+    def backend(self, name: str, **_) -> _IBMDevice:
+        return next(device for device in self.devices if device.name == name)
+
+
 def _ionq(log: _JobLog, backend: str = "simulator", **settings) -> IonQExecutor:
     provider = SimpleNamespace(get_backend=lambda name: _IonQDevice(log, name))
     return IonQExecutor(backend, submit=True, provider=provider, **settings)
@@ -240,7 +265,7 @@ def _kept(warnings) -> list[str]:
 def test_every_option_of_an_executor_is_saved_and_restored(
     executor, backend, saved, other, unused
 ) -> None:
-    """A new executor option belongs in ``run_settings`` and in ``with_run_settings``."""
+    """A new executor option belongs in ``run_options``."""
 
     original, fresh = (executor(_JobLog(), backend, **values) for values in (saved, other))
     settings, different = original.run_settings(), fresh.run_settings()
@@ -249,6 +274,25 @@ def test_every_option_of_an_executor_is_saved_and_restored(
     assert options <= set(settings)
     assert {name for name in options if settings[name] == different[name]} == unused
     assert fresh.with_run_settings(settings).run_settings() == settings
+
+
+@pytest.mark.parametrize(
+    "executor, broken, reason",
+    [
+        (_ionq, {"seed": -1}, "seed must be"),
+        (_ionq, {"shots": -5}, "shots must be"),
+        (_ionq, {"mixed_input": "other"}, "mixed_input must be"),
+        (_ibm, {"seed_transpiler": 1.5}, "seed_transpiler must be"),
+        (_ibm, {"shots": -5}, "shots must be"),
+        (_ibm, {"optimization_level": 1.9}, "optimization_level must be"),
+        (_ibm, {"readout_calibration": "false"}, "readout_calibration must be"),
+        (_ibm, {"sampler_options": {"simulator": {"seed_simulator": "x"}}}, "seed_simulator must"),
+    ],
+)
+def test_saved_settings_are_checked_like_new_ones(executor, broken, reason) -> None:
+    fresh = executor(_JobLog())
+    with pytest.raises(ValueError, match=reason):
+        fresh.with_run_settings(broken)
 
 
 # ------------------------------------------------- automatic retries and resubmit
@@ -334,6 +378,568 @@ def test_no_job_is_sent_to_another_device(
         with pytest.raises(ValueError, match=f"created on backend '{device}'.*'{other_device}'"):
             submit_run(load_run(path), executor(log, other_device, **settings), bundle, **options)
     assert len(log.sent) == 2 and _manifest_text(path) == manifest
+
+
+def test_a_dry_run_compiles_all_bases_for_one_device(monkeypatch, capsys) -> None:
+    log = _JobLog()
+    monkeypatch.setattr(IBMRuntimeExecutor, "service", _Service(log, "ibm_alpha", "ibm_beta"))
+    options = "--provider ibm --rows 1 --cols 2 --input-mode zero --observable energy --dry-run"
+    assert main(["run", *options.split()]) == 0
+    plans = json.loads(capsys.readouterr().out)["plans"]
+    assert {basis: plan["backend"] for basis, plan in plans.items()} == dict.fromkeys(
+        ("z", "x"), "ibm_alpha"
+    )
+    assert log.sent == []
+
+
+def test_an_experiment_measures_all_its_bases_on_one_device() -> None:
+    log = _JobLog()
+    executor = IBMRuntimeExecutor(service=_Service(log, "ibm_alpha", "ibm_beta"), submit=True)
+    experiment = GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor)
+    result = experiment.run("energy")
+    assert {execution.backend_name for execution in result.executions.values()} == {"ibm_alpha"}
+    experiment.submit("ancilla")
+    assert [job["device"] for job in log.sent] == ["ibm_alpha"] * 3
+
+    # The next experiment asks again, and the lock stays that of the executor.
+    other = GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor)
+    other.submit("z")
+    other.submit("x")
+    assert [job["device"] for job in log.sent[3:]] == ["ibm_beta"] * 2
+    executor.hardware_submission_enabled = False
+    with pytest.raises(PermissionError, match="locked"):
+        other.submit("z")
+    assert len(log.sent) == 5
+
+
+def test_an_energy_that_stops_after_its_first_job_names_it() -> None:
+    log = _JobLog()
+    service = _Service(log, "ibm_alpha", "ibm_beta")
+    for device in service.devices:
+        device.status = lambda: SimpleNamespace(operational=not log.sent)
+    executor = IBMRuntimeExecutor(service=service, submit=True)
+    with pytest.raises(ValueError, match="'ibm_alpha' is not operational") as stopped:
+        GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor).run("energy")
+    assert "The Z job (id job-1) on 'ibm_alpha' finished" in stopped.value.__notes__[0]
+
+
+def test_an_experiment_can_continue_with_another_executor() -> None:
+    log = _JobLog()
+    service = _Service(log, "ibm_alpha", "ibm_beta")
+
+    def executor(backend: str, **settings) -> IBMRuntimeExecutor:
+        return IBMRuntimeExecutor(backend=backend, service=service, submit=True, **settings)
+
+    experiment = GaugeITEExperiment.from_bundle(IBM_BUNDLE, executor=executor("auto", shots=60))
+    experiment.submit("z")
+    experiment.executor = executor("auto", shots=90)  # it keeps to the device of the first job
+    experiment.submit("z")
+    experiment.executor = executor("ibm_beta", shots=90)  # another device, on purpose
+    experiment.submit("z")
+    experiment.submit("x")
+    assert [(job["device"], job["shots"]) for job in log.sent] == [
+        ("ibm_alpha", 60),
+        ("ibm_alpha", 90),
+        ("ibm_beta", 90),
+        ("ibm_beta", 90),
+    ]
+
+
+@pytest.mark.parametrize("base", [IBMRuntimeExecutor, IonQExecutor])
+def test_a_subclass_can_record_one_more_setting(base) -> None:
+    class Labelled(base):
+        def run_options(self) -> dict:
+            return {**super().run_options(), "campaign": "december"}
+
+    executor = Labelled(shots=60)
+    restored = executor.with_run_settings({**executor.run_settings(), "shots": 90})
+    assert isinstance(restored, Labelled)
+    assert restored.run_settings() == {**executor.run_settings(), "shots": 90}
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+@pytest.mark.parametrize("backend", ["auto", "ibm_alpha"])
+def test_a_retry_checks_the_device_like_the_first_submission(tmp_path, backend, session) -> None:
+    log = _JobLog("DONE", "ERROR")
+    service = _Service(log, "ibm_alpha")
+    settings = {"backend": backend, "service": service, "shots": 60, "submit": True}
+    run = _create(tmp_path, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    submit_run(run, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    manifest = _manifest_text(run.path)
+
+    device = service.devices[0]
+    device.status = lambda: SimpleNamespace(operational=False)
+    run = run if session == "same" else load_run(run.path)
+    for options in ({}, {"resubmit": ["x"]}, {"rerun": ["x"]}):
+        with pytest.raises(ValueError, match="'ibm_alpha' is not operational"):
+            submit_run(run, IBMRuntimeExecutor(**settings), IBM_BUNDLE, **options)
+    assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
+
+    device.status = lambda: SimpleNamespace(operational=True)
+    submit_run(run, IBMRuntimeExecutor(**settings), IBM_BUNDLE)
+    assert len(log.sent) == 3 and log.sent[2] == log.sent[1]
+
+
+@pytest.mark.parametrize("send", ["submit_plan", "server_dry_run"])
+def test_a_plan_is_not_sent_to_a_device_that_went_offline_since(send) -> None:
+    log = _JobLog()
+    executor = _ibm(log, shots=60)
+    plan = executor.compile(IBM_BUNDLE, "z")
+    with mock.patch.object(executor, "_make_sampler", wraps=executor._make_sampler) as sampler:
+        plan.backend.status = lambda: SimpleNamespace(operational=False)
+        with pytest.raises(ValueError, match="'ibm_alpha' is not operational"):
+            getattr(executor, send)(IBM_BUNDLE, plan)
+        assert sampler.call_count == 0 and not log.sent
+        plan.backend.status = lambda: SimpleNamespace(operational=True)
+        getattr(executor, send)(IBM_BUNDLE, plan)
+        assert sampler.call_count == 1
+
+
+class _Fez(FakeFez):
+    """A device whose object shows what broke only after ``refresh()``, as Runtime's does."""
+
+    def __init__(self, log: _JobLog) -> None:
+        super().__init__()
+        self.log, self.name, self.broken, self.refreshed = log, "ibm_fez", [], 0
+
+    def refresh(self) -> None:
+        self.refreshed += 1
+        for gate, qubits in self.broken:
+            self.target.update_instruction_properties(
+                gate, qubits, InstructionProperties(error=1.0)
+            )
+
+
+_Fez.__module__ = "qiskit_ibm_runtime.ibm_backend"  # counts as a real device
+FEZ_COMMAND = ["heavy-hex", "--backend", "ibm_fez", "--spins", "6", "--bases", "z,x"]
+FEZ_COMMAND += ["--shots", "60", "--optimization-level", "1"]
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+@pytest.mark.parametrize("gate", ["sx", "cz"])
+def test_a_layout_is_checked_on_the_calibration_of_now_before_a_job(
+    tmp_path, monkeypatch, gate, session
+) -> None:
+    monkeypatch.setattr(ibm_backends, "CALIBRATION_MAX_AGE", 0.0)
+    log = _JobLog("DONE", "ERROR")
+    device = _Fez(log)
+    patch, spec = heavy_hex_patch(device, 6)
+    bundle = heavy_hex_bundle(patch, spec, 1.0, input_strategy="zero")
+    executor = IBMRuntimeExecutor(backend=device, shots=60, optimization_level=1, submit=True)
+    run = _create(tmp_path, executor, bundle)
+    submit_run(run, executor, bundle)
+    plan, manifest = run.plans["x"], _manifest_text(run.path)
+
+    spin, ancilla = patch.spin_qubits[patch.edges[0][0]], patch.bond_ancillas[0]
+    broken = [(spin,)] if gate == "sx" else [(spin, ancilla), (ancilla, spin)]
+    device.broken = [(gate, qubits) for qubits in broken]
+    run = run if session == "same" else load_run(run.path)
+    for options in ({}, {"resubmit": ["x"]}, {"rerun": ["x"]}):
+        with pytest.raises(ValueError, match="'ibm_fez' is not SWAP-free on working couplers"):
+            submit_run(run, executor, bundle, **options)
+    for send in (executor.submit_plan, executor.server_dry_run):
+        with pytest.raises(ValueError, match="current calibration of 'ibm_fez': .*(broken|faulty)"):
+            send(bundle, plan)
+    assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
+
+
+def test_a_direct_job_is_compiled_on_the_calibration_of_now(monkeypatch) -> None:
+    monkeypatch.setattr(ibm_backends, "CALIBRATION_MAX_AGE", 0.0)
+    log = _JobLog()
+    device = _Fez(log)
+    executor = IBMRuntimeExecutor(backend=device, shots=60, seed_transpiler=1, submit=True)
+    executor.submit(IBM_BUNDLE, "z")
+    first = min(active_qubits(log.sent[0]["circuits"][0]))
+    device.broken = [("sx", (first,))]
+    executor.submit(IBM_BUNDLE, "z")
+    assert first not in active_qubits(log.sent[1]["circuits"][0])
+
+
+def _set_error(device, qubits: tuple[int, ...], error: float) -> None:
+    """Calibrated error of the gates on one qubit, e.g. ``(3,)``, or on a coupler, ``(5, 6)``."""
+
+    gate = "sx" if len(qubits) == 1 else "cx"
+    for order in {qubits, qubits[::-1]}:
+        device.target.update_instruction_properties(gate, order, InstructionProperties(error=error))
+
+
+def _break_coupler(device, a: int, b: int) -> None:
+    _set_error(device, (a, b), 1.0)
+
+
+def test_circuits_that_can_move_avoid_a_coupler_that_broke_since(tmp_path) -> None:
+    log = _JobLog("DONE", "ERROR")
+    device = _IBMDevice(log, "ibm_alpha")
+    executor = IBMRuntimeExecutor(backend=device, shots=60, seed_transpiler=1, submit=True)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    submit_run(run, executor, IBM_BUNDLE)
+
+    first = min(run.plans["x"].physical_qubits)
+    _break_coupler(device, first, first + 1)
+    with pytest.raises(ValueError, match="broken couplers .* Compile the circuit again"):
+        executor.submit_plan(IBM_BUNDLE, run.plans["x"])
+    submit_run(run, executor, IBM_BUNDLE)
+    used = [active_qubits(job["circuits"][0]) for job in log.sent]
+    assert len(used) == 3 and first in used[1] and first not in used[2]
+    assert load_run(run.path).manifest.job("x").metadata["circuit_files"] == "x_2"
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+@pytest.mark.parametrize(
+    "layout, broken",
+    [pytest.param((0, 1, 2, 3, 4), (1, 2), id="fixed"), pytest.param(None, (3, 4), id="no-room")],
+)
+def test_a_circuit_that_still_uses_what_broke_since_is_not_sent(
+    tmp_path, layout, broken, session
+) -> None:
+    """The circuit needs 5 qubits in a row; without (3, 4), the line of 8 has only 4."""
+
+    log = _JobLog("DONE", "ERROR")
+    device = _IBMDevice(log, "ibm_alpha")
+    settings = {"shots": 60, "seed_transpiler": 1, "initial_layout": layout, "submit": True}
+    executor = IBMRuntimeExecutor(backend=device, **settings)
+    run, unsent = (_create(tmp_path / name, executor, IBM_BUNDLE) for name in ("run", "unsent"))
+    submit_run(run, executor, IBM_BUNDLE)
+    manifests = [_manifest_text(path) for path in (run.path, unsent.path)]
+
+    _break_coupler(device, *broken)
+    if session == "later":
+        run, unsent = load_run(run.path), load_run(unsent.path)
+    refused = pytest.raises(ValueError, match=rf"still uses .*'ibm_alpha'.*cx on \({broken[0]}, ")
+    for options in ({}, {"resubmit": ["x"]}, {"rerun": ["x"]}):
+        with refused:
+            submit_run(run, executor, IBM_BUNDLE, **options)
+    with refused:
+        submit_run(unsent, executor, IBM_BUNDLE)
+    assert len(log.sent) == 2
+    assert [_manifest_text(path) for path in (run.path, unsent.path)] == manifests
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+def test_a_problem_that_the_run_listed_when_it_was_created_does_not_stop_it(
+    tmp_path, session
+) -> None:
+    log = _JobLog("DONE", "ERROR", "ERROR")
+    device = _IBMDevice(log, "ibm_alpha")
+    _break_coupler(device, 1, 2)
+    settings = {"shots": 60, "seed_transpiler": 1, "initial_layout": (0, 1, 2, 3, 4)}
+    executor = IBMRuntimeExecutor(backend=device, submit=True, **settings)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    assert "cx on (1, 2)" in str(run.manifest.compile_stats["x"]["problems"])
+    submit_run(run, executor, IBM_BUNDLE)
+
+    run = run if session == "same" else load_run(run.path)
+    submit_run(run, executor, IBM_BUNDLE)
+    assert len(log.sent) == 3 and log.sent[2] == log.sent[1]
+    _break_coupler(device, 2, 3)  # one more: this one is new
+    with pytest.raises(ValueError, match=r"still uses .*cx on \(2, 3\)"):
+        submit_run(run, executor, IBM_BUNDLE)
+    assert len(log.sent) == 3
+
+
+@pytest.mark.parametrize("session", ["same", "later"])
+@pytest.mark.parametrize(
+    "known, repaired, broken",
+    [
+        pytest.param([(q, q + 1) for q in range(6)], (5, 6), (6, 7), id="sixth-coupler"),
+        pytest.param([(q,) for q in range(6)], (5,), (6,), id="sixth-qubit"),
+        pytest.param([(0, 1), (1, 2)], (1, 2), None, id="coupler-repaired"),
+        pytest.param([(0,), (1,)], (1,), None, id="qubit-repaired"),
+    ],
+)
+def test_only_what_broke_since_the_dry_run_stops_a_circuit(
+    tmp_path, known, repaired, broken, session
+) -> None:
+    """The messages name at most five couplers, so they cannot tell what is new."""
+
+    chain = build_tfim_circuit(  # 8 qubits: it uses the whole line
+        TFIMSpec.rectangular(1, 3),
+        ITEProtocol(beta=0.75, input_mode="basis", basis_bits=(0, 1, 0)),
+    )
+    log = _JobLog()
+    device = _IBMDevice(log, "ibm_alpha")
+    for qubits in known:
+        _set_error(device, qubits, 1.0)
+    settings = {"initial_layout": tuple(range(8)), "optimization_level": 0, "seed_transpiler": 1}
+    executor = IBMRuntimeExecutor(backend=device, shots=60, submit=True, **settings)
+    run = _create(tmp_path, executor, chain)
+    plan, manifest = run.plans["z"], _manifest_text(run.path)
+    saved = run.manifest.compile_stats["z"]["metadata"]["faulty_components"]
+    kind = "couplers" if len(repaired) == 2 else "qubits"
+    assert saved == {kind: [list(item) if len(item) == 2 else item[0] for item in known]}
+
+    _set_error(device, repaired, 0.001)
+    run = run if session == "same" else load_run(run.path)
+    if broken is not None:
+        _set_error(device, broken, 1.0)
+        named = r"cx on \(6, 7\) x\d+" if kind == "couplers" else r"\[6\]"
+        for send in (executor.submit_plan, executor.server_dry_run):
+            with pytest.raises(ValueError, match=rf"faulty\): {named}\. Compile the circuit again"):
+                send(chain, plan)
+        with pytest.raises(ValueError, match=rf"still uses .*faulty\): {named}\. Create a new run"):
+            submit_run(run, executor, chain)
+        assert not log.sent and _manifest_text(run.path) == manifest
+        _set_error(device, broken, 0.001)
+    executor.submit_plan(chain, plan)
+    submit_run(run, executor, chain)
+    assert [job["circuits"][0] for job in log.sent[:2]] == [plan.transpiled_circuit] * 2
+    assert len(log.sent) == 3
+
+
+@pytest.mark.parametrize("change", ["broken-coupler", "offline", "no-answer"])
+def test_a_basis_refused_after_the_first_job_is_not_saved_as_sent(
+    tmp_path, monkeypatch, change
+) -> None:
+    """Nothing was sent for it, so there is no job to look for before it is sent later."""
+
+    log = _JobLog()
+    executor = _ibm(log, **IBM_SAVED)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    device, accept = run.plans["x"].backend, log.accept
+    status = {
+        "offline": lambda: SimpleNamespace(operational=False),
+        "no-answer": mock.Mock(side_effect=TimeoutError("The provider did not answer.")),
+    }
+
+    def accept_then_change(**job):
+        accepted = accept(**job)
+        if change == "broken-coupler":
+            _break_coupler(device, 1, 2)
+        else:
+            device.status = status[change]
+        return accepted
+
+    monkeypatch.setattr(log, "accept", accept_then_change)
+    with pytest.raises(TimeoutError if change == "no-answer" else ValueError):
+        submit_run(run, executor, IBM_BUNDLE)
+    assert len(log.sent) == 1
+    assert [record.basis for record in load_run(run.path).manifest.jobs] == ["z"]
+
+    monkeypatch.setattr(log, "accept", accept)
+    _set_error(device, (1, 2), 0.001)
+    device.status = lambda: SimpleNamespace(operational=True)
+    submit_run(load_run(run.path), executor, IBM_BUNDLE)
+    assert len(log.sent) == 2
+
+
+def test_an_ibm_basis_without_a_plan_is_compiled_when_it_is_sent() -> None:
+    log = _JobLog()
+    job = _ibm(log, shots=60, optimization_level=1).submit_for_run(IBM_BUNDLE, "x")
+    assert job.metadata["basis"] == "x" and len(log.sent) == 1
+
+
+def test_an_ionq_basis_that_was_not_compiled_is_not_saved_as_sent(tmp_path, monkeypatch) -> None:
+    log = _JobLog()
+    executor = _ionq(log, **IONQ_SAVED)
+    run = _create(tmp_path, executor, IONQ_BUNDLE)
+    transpile = IonQExecutor._transpile
+
+    def interrupted_after_the_first_job(self, circuits, backend):
+        if log.sent:
+            raise KeyboardInterrupt
+        return transpile(self, circuits, backend)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(IonQExecutor, "_transpile", interrupted_after_the_first_job)
+        submit_run(run, executor, IONQ_BUNDLE)
+    assert [record.basis for record in load_run(run.path).manifest.jobs] == ["z"]
+
+    submit_run(load_run(run.path), executor, IONQ_BUNDLE)
+    assert len(log.sent) == 2
+
+
+def test_a_broken_coupler_does_not_stop_a_local_run(tmp_path) -> None:
+    """It costs nothing, and an emulator can show what the coupler does to the result."""
+
+    class Local(_IBMDevice):
+        pass
+
+    log = _JobLog()
+    device = Local(log, "local")
+    settings = {"shots": 60, "initial_layout": (0, 1, 2, 3, 4), "submit": True}
+    executor = IBMRuntimeExecutor(backend=device, **settings)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    assert run.manifest.local_backend
+    _break_coupler(device, 1, 2)
+    submit_run(load_run(run.path), executor, IBM_BUNDLE)
+    assert len(log.sent) == 2
+
+
+@pytest.mark.parametrize("jobs", [[["z"]], [["z", "x"], ["z"], []]], ids=["command", "file"])
+def test_a_command_that_stops_halfway_says_which_jobs_it_sent(
+    tmp_path, monkeypatch, capsys, jobs
+) -> None:
+    """It creates new runs every time, so repeating it would send these jobs again."""
+
+    log = _JobLog()
+    device, limit = _Fez(log), sum(map(len, jobs))
+
+    def status() -> SimpleNamespace:
+        if len(log.sent) == limit:
+            raise RuntimeError("no answer")
+        return SimpleNamespace(operational=True)
+
+    device.status = status
+    monkeypatch.setattr(IBMRuntimeExecutor, "resolve_backend", lambda self: device)
+    submit = ["--submit", "--output-root", str(tmp_path)]
+    if len(jobs) == 1:
+        with pytest.raises(SystemExit, match="2"):
+            main([*FEZ_COMMAND, *submit])
+    else:
+        experiment = {
+            "schema": "gauge-ite-experiment/1",
+            "name": "stop",
+            "provider": "ibm",
+            "backend": "ibm_fez",
+            "shots": 60,
+            "betas": [0.5, 1.0, 1.5],
+            "bases": ["z", "x"],
+            "patches": [{"type": "heavy_hex", "spins": 6}],
+            "optimization_level": 1,
+        }
+        file = tmp_path / "stop.json"
+        file.write_text(json.dumps(experiment), encoding="utf-8")
+        script = Path(__file__).parents[1] / "tools" / "run_experiment.py"
+        assert runpy.run_path(str(script))["main"]([str(file), *submit]) == 2
+
+    message = capsys.readouterr().err
+    assert "error: no answer\nJobs that were sent" in message
+    folders = sorted(path.parent for path in tmp_path.glob("*/manifest.json"))
+    saved = [[record.basis for record in load_run(folder).manifest.jobs] for folder in folders]
+    assert saved == jobs and len(log.sent) == limit
+    for folder, bases in zip(folders, jobs):
+        sent = ", ".join(f"{basis} QUEUED" for basis in bases)
+        assert f"  {folder}: {sent or 'none'}\n" in message
+
+    limit = 100
+    executor = IBMRuntimeExecutor(backend=device, shots=60, optimization_level=1, submit=True)
+    for folder in folders:  # as the message says
+        load_run(folder).submit(executor)
+    assert len(log.sent) == 2 * len(jobs)
+
+
+def test_a_job_without_an_answer_is_named_as_perhaps_sent(tmp_path) -> None:
+    log = _JobLog("QUEUED", "TIMEOUT")
+    executor = _ibm(log, shots=60)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    with pytest.raises(TimeoutError) as stopped, note_sent_jobs([run]):
+        submit_run(run, executor, IBM_BUNDLE)
+    [note] = stopped.value.__notes__
+    assert "INCOMPLETE: perhaps)" in note and f"  {run.path}: z QUEUED, x SUBMITTING\n" in note
+    with pytest.raises(ValueError, match="resubmit"):  # as the note says
+        load_run(run.path).submit(executor)
+    assert len(log.sent) == 2
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_a_command_that_sent_no_job_to_a_device_mentions_none(
+    tmp_path, monkeypatch, capsys, local
+) -> None:
+    """It stops before the first job of a new run, or after one that ran on this computer."""
+
+    class Local(_Fez):
+        pass
+
+    log = _JobLog()
+    device = Local(log) if local else _Fez(log)
+
+    def status() -> SimpleNamespace:
+        created = any(tmp_path.glob("*/manifest.json"))
+        return SimpleNamespace(operational=not created or len(log.sent) < local)
+
+    device.status = status
+    monkeypatch.setattr(IBMRuntimeExecutor, "resolve_backend", lambda self: device)
+    with pytest.raises(SystemExit, match="2"):
+        main([*FEZ_COMMAND, "--submit", "--output-root", str(tmp_path)])
+    assert capsys.readouterr().err.endswith("error: Backend 'ibm_fez' is not operational.\n")
+    [folder] = (path.parent for path in tmp_path.glob("*/manifest.json"))
+    assert len(load_run(folder).manifest.jobs) == len(log.sent) == local
+
+
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("send", ["submit_plan", "server_dry_run", "submit_run"])
+def test_a_plan_is_not_sent_if_ibm_has_no_calibration_to_check_it(tmp_path, send, known) -> None:
+    """Runtime's ``refresh()`` does not say so: the device keeps its old values, or has none."""
+
+    def calibration() -> SimpleNamespace:
+        return SimpleNamespace(faulty_qubits=lambda: [], faulty_gates=lambda: [])
+
+    log = _JobLog()
+    executor = _ibm(log, shots=60)
+    run = _create(tmp_path, executor, IBM_BUNDLE)
+    plan, old = run.plans["z"], calibration() if known else None
+    plan.backend.refresh, plan.backend.properties = mock.Mock(), lambda: old
+
+    def submit() -> None:
+        if send == "submit_run":
+            submit_run(run, executor, IBM_BUNDLE)
+        else:
+            getattr(executor, send)(IBM_BUNDLE, plan)
+
+    with mock.patch.object(executor, "_make_sampler", wraps=executor._make_sampler) as sampler:
+        for readings in (1, 2):  # the failed reading does not count for the next minute
+            with pytest.raises(RuntimeError, match="no current calibration of 'ibm_alpha'"):
+                submit()
+            assert plan.backend.refresh.call_count == readings
+        assert sampler.call_count == 0 and not log.sent and not run.manifest.jobs
+        plan.backend.properties = calibration  # IBM has a new one again
+        submit()
+        assert sampler.call_count > 0
+
+
+def test_a_calibration_that_comes_after_the_refresh_reaches_the_target() -> None:
+    class Device:
+        """Like Runtime's: it asks again while it has none, but only refresh() builds the target."""
+
+        __module__ = _IBMDevice.__module__  # counts as a real device
+        name, known, target = "ibm_alpha", None, None
+
+        def __init__(self) -> None:
+            self.answers = iter([None, None, "values", None])
+
+        def properties(self) -> str | None:
+            if self.known is None:
+                self.known = next(self.answers)
+            return self.known
+
+        def refresh(self) -> None:
+            self.known = next(self.answers) or self.known
+            self.target = self.known
+
+    device = Device()
+    ibm_backends.refresh_calibration(device)
+    assert device.target == "values"
+
+
+def test_the_calibration_of_a_device_is_read_at_most_once_a_minute(monkeypatch) -> None:
+    device = _Fez(_JobLog())
+    for now, refreshed in [(100.0, 1), (159.0, 1), (160.0, 2), (150.0, 3)]:  # clock set back
+        monkeypatch.setattr(ibm_backends, "time", SimpleNamespace(time=lambda now=now: now))
+        ibm_backends.refresh_calibration(device)
+        assert device.refreshed == refreshed
+    ibm_backends.refresh_calibration(FakeFez())  # a local one: its refresh() needs a service
+
+
+def test_a_layout_on_a_qubit_without_operations_is_refused_with_its_name() -> None:
+    class Device(_IBMDevice):
+        properties = staticmethod(
+            lambda: SimpleNamespace(faulty_qubits=lambda: [0], faulty_gates=lambda: [])
+        )
+
+        @property
+        def target(self) -> Target:
+            full, rest = super().target, Target(num_qubits=8)
+            for name in full.operation_names:
+                values = {q: v for q, v in full[name].items() if q is None or 0 not in q}
+                rest.add_instruction(full.operation_from_name(name), values, name=name)
+            return rest
+
+    device = Device(_JobLog(), "ibm_alpha")
+    executor = IBMRuntimeExecutor(backend=device, initial_layout=(0, 1, 2, 3, 4))
+    with pytest.raises(ValueError, match=r"qubits \[0\] of the requested layout are faulty"):
+        executor.compile(IBM_BUNDLE, "z")
+    executor = IBMRuntimeExecutor(backend=device, initial_layout=(1, 2, 3, 4, 5))
+    assert 0 not in executor.compile(IBM_BUNDLE, "z").physical_qubits
 
 
 @pytest.mark.parametrize("instances", [1, 2], ids=["one-job", "job-groups"])
@@ -678,6 +1284,8 @@ def test_ionq_results_have_the_seed_and_the_input_of_their_job(tmp_path, seed) -
     collected = jobs["x"].result()  # in the session that sent the job
     assert fetched["x"].measured_circuit == collected.measured_circuit
     assert fetched["x"].counts == collected.counts
+    assert fetched["x"].metadata == collected.metadata
+    assert fetched["x"].metadata["noise_model"] == "aria-1"
 
     # A record that names no seed (saved by an earlier version) has that of the run.
     run = load_run(path)

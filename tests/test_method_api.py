@@ -130,6 +130,7 @@ def test_custom_executor_hooks_drive_run_lifecycle_without_provider_branches(tmp
     bundle = build_tfim_circuit(TFIMSpec.rectangular(2, 2), ITEProtocol(beta=0.5))
     executor = CustomExecutor(shots=16)
     run = Run.create(bundle, executor, bases=("z", "x"), root=tmp_path, run_id="custom")
+    assert run.manifest.backend == "custom_sim"
     assert run.manifest.provider_options == {"mode": "demo"}
     assert run.manifest.calibration == {"backend": "custom_sim", "source": "custom"}
     assert run.manifest.local_backend is False

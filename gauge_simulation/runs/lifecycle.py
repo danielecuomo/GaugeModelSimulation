@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from itertools import count
@@ -612,6 +613,7 @@ def _submission_plans(
                 plans,
                 run_backend=run.manifest.backend,
                 local_backend=run.manifest.local_backend,
+                compile_stats=run.manifest.compile_stats,
             )
         if as_created:
             run.plans.update(plans)
@@ -770,8 +772,9 @@ def _send(
     if item.groups is not None:
         job = sender.resume_for_run(bundle, basis, previous, item.groups, on_job=save)
     else:
-        # Executors with ``resume_for_run`` save each of their jobs before they send it.
-        save_first = _hook(sender, "resume_for_run") is None and not run.manifest.local_backend
+        # The others call ``save`` themselves, after their last check: a refusal leaves no trace.
+        reports = getattr(sender, "reports_attempts", False)
+        save_first = not reports and not run.manifest.local_backend
         if save_first:
             save(_attempt(run, basis, _executor_settings(sender)))
         try:
@@ -799,7 +802,7 @@ def submit_run(
 
     Acquires the run-directory lock and reloads ``manifest.json`` before
     deciding what to submit, so concurrent sessions cannot submit the same
-    remote basis twice.  Before each provider call, the attempt is written to
+    remote basis twice.  Right before each job is sent, the attempt is written to
     ``manifest.json`` (``"SUBMITTING"`` for a single-job basis, or
     ``"INCOMPLETE"`` with per-slot ``metadata["job_statuses"]`` for multi-job
     IonQ bases); if a call times out after the provider accepts it, automatic
@@ -835,7 +838,8 @@ def submit_run(
     the settings of ``executor`` differ.
 
     IBM plans recorded by :func:`create_run` in this session are submitted
-    as compiled (``submit_plan``); other executors resubmit from the bundle
+    as compiled (``submit_plan``), unless a coupler or qubit that they use broke
+    since: then they are compiled again.  Other executors resubmit from the bundle
     (IonQ recompiles for the real backend with the same seeded instances).
     Compiled circuits that differ from the stored ones are saved before the job is
     sent, and its record names them (:meth:`Run.circuit_path`).
@@ -859,6 +863,33 @@ def submit_run(
         for item, circuits in zip(items, details):
             jobs[item.basis] = _send(run, item, bundle, circuits)
     return jobs
+
+
+@contextmanager
+def note_sent_jobs(runs: Sequence[Run]) -> Iterator[None]:
+    """Add the jobs of ``runs`` that were already sent to an exception that stops the block.
+
+    For a command that creates runs and submits them: repeated, it would create new ones and
+    send, and pay for, the same jobs again.
+    """
+
+    try:
+        yield
+    except BaseException as exc:
+        sent = {
+            run.path: ", ".join(f"{record.basis} {record.status}" for record in run.manifest.jobs)
+            for run in runs
+            if not run.manifest.local_backend
+        }
+        if any(sent.values()):
+            listed = "".join(f"\n  {path}: {jobs or 'none'}" for path, jobs in sent.items())
+            exc.add_note(
+                "Jobs that were sent before this error (SUBMITTING or INCOMPLETE: perhaps):"
+                f"{listed}\nDo not repeat the command: it could send these jobs again. "
+                "Run.load(folder).submit(executor) sends only what is missing. If a job was "
+                "perhaps sent, it stops and says how to go on."
+            )
+        raise
 
 
 def write_counts(run: Run, execution: CircuitExecution) -> Path:
