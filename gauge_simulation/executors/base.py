@@ -497,7 +497,14 @@ class BackendExecutor(ABC):
         return compiled
 
     def run_calibration(self, plans: Mapping[str, Any]) -> dict[str, Any] | None:
-        """Optional backend calibration snapshot recorded in a new run manifest."""
+        """Optional snapshot of the backend's calibration as it is now.
+
+        It is saved in the manifest of a new run, and again with each job whose values
+        differ. ``None`` for a job means that they are not known: the analysis does not use
+        the earlier ones for it. ``plans`` are the compiled circuits by basis. It is empty
+        without ``compile``, and for a job in a later session also without
+        ``compile_for_saved_run``.
+        """
 
         return None
 

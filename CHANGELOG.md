@@ -88,6 +88,6 @@ Notable changes to `gauge_simulation`, newest first, in the format of
   `GaugeModel` refuses unknown models (they gave the XY model), `plot_circuit` shows its drawing
   in Jupyter, and it and `plot_simulation_results` save the figure when they get a `filename`.
 - Readout-error mitigation works without saved predictions and for several steps. A job is
-  corrected with the readout errors that its device had when it was sent. If they could not be
-  read then, the analysis says so and does not use the old ones. `gauge-ite heavy-hex` on a
+  corrected with the readout errors that its device had when it was sent. If they are not
+  known, the analysis says so and does not use the old ones. `gauge-ite heavy-hex` on a
   device says when its jobs do not measure these errors themselves (`--readout-calibration`).

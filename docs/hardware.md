@@ -248,13 +248,15 @@ the planted model, Aer) until you pass `--submit`.
    and its limits are in `docs/physics.md`, section 6.
 
    A job that was sent with other circuits or values than those of its run has its
-   own snapshot, which is used for it. If the values could not be read then, the run's
-   earlier ones are not used for it, because they may be out of date. Unless every job
-   has its own readout calibration (below), there is then no mitigated estimate, and
-   `summary.json["readout_mitigation"]["error"]` gives the reason. New values that the
-   device gets while a job waits in the queue are not seen; a readout calibration in
-   the job itself covers that. To use other numbers, or the run's earlier ones on
-   purpose:
+   own snapshot, which is used for it. A device is asked for its values again before
+   each job, at most once a minute, and without an answer nothing is sent (step 2). If
+   the readout error of a qubit is missing in them, or another executor could not read
+   them, the run's earlier ones are not used for the job, because they may be out of
+   date. Unless every job has its own readout calibration (below), there is then no
+   mitigated estimate, and `summary.json["readout_mitigation"]["error"]` gives the
+   reason. New values that the device gets while a job waits in the queue are not seen;
+   a readout calibration in the job itself covers that. To use other numbers, or the
+   run's earlier ones on purpose:
 
    ```python
    from gauge_simulation import ReadoutErrors, Run, analyse_run
@@ -517,7 +519,7 @@ QPY file per basis.
 | `bundle` | `kind` (`generic` or `heavy_hex`), `physical_layout`, `layout_backend`, `heavy_hex_embedding` (the embedding JSON used to rebuild the circuit), `heavy_hex_gate_order` |
 | `calibration` | IBM calibration snapshot of the qubits of the dry-run circuits, at creation: readout error and duration, T1/T2, two-qubit gate errors, and `prob_meas1_prep0` / `prob_meas0_prep1` where published (used by readout mitigation, unless the job has its own snapshot) |
 | `compile_stats` | per basis: the dry-run plan (depth, gate counts, SWAPs, problems, layouts, `dynamic`, QPU-time estimate, and in `metadata` the `faulty_components` that its circuit uses) |
-| `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `failure` reason of an IonQ job, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name; and the `calibration_snapshot` of its qubits if it has such circuits or the backend had other values than `calibration` above when it was sent, or only the `error` if reading them failed) |
+| `jobs` | per basis: `job_ids`, `status` (the last one the provider reported, `SUBMITTING` while a provider call is in flight, or `INCOMPLETE` when a multi-job basis stopped part-way), `submitted_utc`, `shots`, `usage_seconds`, `counts_path` and `metadata` (the `run_settings` the job was sent with, IonQ job grouping, per-slot `job_statuses`, the `error` of a failed lookup or download, the `failure` reason of an IonQ job, the `readout_calibration` pubs and qubits, `replaced_job_ids`, an `unconfirmed_rerun`; for a job with circuits of its own, their `circuit_files` name; and the `calibration_snapshot` of its qubits if it has such circuits or the backend had other values than `calibration` above when it was sent, or only the `error` if the executor could not read them; a job for an IBM device is then not sent) |
 | `notes` | free text |
 
 **Failures and resubmission.** `submit_run`, `record_jobs`, `fetch_results` and
@@ -591,7 +593,8 @@ pick now). As at the first submission, a device that is not operational, is too
 small, or lacks the mid-circuit operations of the circuit is refused. Without a fixed
 layout, a new calibration can move the circuits to other qubits; heavy-hex bundles and
 `initial_layout` fix it. In the session that created the run, its circuits are sent as
-they are, unless a coupler or qubit that they use broke since.
+they are, unless the job runs with other settings (`rerun`), a coupler or qubit that they
+use broke since, or the executor was given another local backend object.
 
 **Results are read with what their job ran.** If the circuits of an IBM job differ from
 those of the dry run, because a retry moved or `rerun` used another layout, they are
