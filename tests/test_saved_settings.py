@@ -496,11 +496,12 @@ def test_a_plan_is_not_sent_to_a_device_that_went_offline_since(send) -> None:
 
 
 class _Fez(FakeFez):
-    """A device whose object shows what broke only after ``refresh()``, as Runtime's does."""
+    """A device whose object shows what changed only after ``refresh()``, as Runtime's does."""
 
     def __init__(self, log: _JobLog) -> None:
         super().__init__()
         self.log, self.name, self.broken, self.refreshed = log, "ibm_fez", [], 0
+        self.readout: float | None = None  # new readout error of every qubit
 
     def refresh(self) -> None:
         self.refreshed += 1
@@ -508,6 +509,10 @@ class _Fez(FakeFez):
             self.target.update_instruction_properties(
                 gate, qubits, InstructionProperties(error=1.0)
             )
+        if self.readout is not None:
+            for value in (value for qubit in self._props_dict["qubits"] for value in qubit):
+                if value["name"].startswith("prob_meas"):
+                    value["value"] = self.readout
 
 
 _Fez.__module__ = "qiskit_ibm_runtime.ibm_backend"  # counts as a real device
@@ -541,6 +546,54 @@ def test_a_layout_is_checked_on_the_calibration_of_now_before_a_job(
         with pytest.raises(ValueError, match="current calibration of 'ibm_fez': .*(broken|faulty)"):
             send(bundle, plan)
     assert len(log.sent) == 2 and _manifest_text(run.path) == manifest
+
+
+@pytest.mark.parametrize("session", ["same", "later", "other-object"])
+@pytest.mark.parametrize("calibrated", ["before-the-jobs", "between-the-jobs"])
+def test_a_job_is_corrected_with_the_readout_errors_of_when_it_was_sent(
+    tmp_path, monkeypatch, calibrated, session
+) -> None:
+    """IBM calibrates the device again after the run was created; its circuits stay the same."""
+
+    monkeypatch.setattr(ibm_backends, "CALIBRATION_MAX_AGE", 0.0)
+    log = _JobLog()
+    device, accept = _Fez(log), log.accept
+    patch, spec = heavy_hex_patch(device, 6)
+    bundle = heavy_hex_bundle(patch, spec, 1.0, input_strategy="zero")
+    options = {"shots": 600, "optimization_level": 1, "submit": True}
+    executor = IBMRuntimeExecutor(backend=device, **options)
+    run = create_run(bundle, executor, root=tmp_path, run_id="run")
+    if session == "later":
+        run = load_run(run.path)
+    elif session == "other-object":  # of the same device: the plans keep the first one
+        executor = IBMRuntimeExecutor(backend=_Fez(log), **options)
+
+    def accept_and_calibrate(**job):
+        device.readout = 0.1
+        return accept(**job)
+
+    if calibrated == "before-the-jobs":
+        device.readout = 0.1
+    else:
+        monkeypatch.setattr(log, "accept", accept_and_calibrate)
+    submit_run(run, executor, bundle)
+    fetch_results(run, executor=log)
+
+    created = ReadoutErrors.from_calibration_snapshot(run.manifest.calibration)
+    new = ReadoutErrors.symmetric(dict.fromkeys(created.p1_given_0, 0.1))
+    expected = {"z": new if calibrated == "before-the-jobs" else created, "x": new}
+    for basis, errors in expected.items():
+        own = load_run(run.path).manifest.job(basis).metadata.get("calibration_snapshot")
+        assert (own is None) == (errors is created)  # the values of the run are not repeated
+        used = created if own is None else ReadoutErrors.from_calibration_snapshot(own)
+        assert all(used.p1_given_0[q] == errors.p1_given_0[q] for q in used.p1_given_0)
+    counts = [run.load_counts(basis) for basis in expected]
+    circuits = {basis: run.load_circuits(basis, "transpiled")[0] for basis in expected}
+    table = ReadoutMitigator(bundle, expected, circuits).comparison(*counts)
+    energy = table.set_index("quantity").loc["direct energy"]
+    found = analyse_run(run, write=False)["summary"]["readout_mitigation"]
+    assert found["direct_energy"] == pytest.approx(energy["mitigated"], abs=1e-12)
+    assert abs(found["direct_energy"] - found["raw_direct_energy"]) > 0.01
 
 
 def test_a_direct_job_is_compiled_on_the_calibration_of_now(monkeypatch) -> None:
@@ -1135,6 +1188,26 @@ def test_an_executor_that_cannot_restore_settings_must_already_match(tmp_path) -
     with pytest.raises(ValueError, match=r"shots=90 \(this executor: 60\)"):
         submit_run(load_run(path), _LabExecutor(log, shots=60), IBM_BUNDLE)
     assert len(log.sent) == 4
+
+
+@pytest.mark.parametrize("error", [0.1, None])
+def test_an_executor_without_compiled_circuits_gives_each_job_its_calibration(
+    tmp_path, error
+) -> None:
+    class Calibrated(_LabExecutor):
+        error: float | None = 0.02
+
+        def run_calibration(self, plans):
+            rows = [{"qubit": qubit, "readout_error": self.error} for qubit in range(5)]
+            return None if self.error is None else {"qubits": rows}
+
+    executor = Calibrated(_JobLog(), shots=60)
+    run = create_run(IBM_BUNDLE, executor, root=tmp_path, run_id="run")
+    executor.error = error
+    submit_run(load_run(run.path), executor, IBM_BUNDLE)
+    expected = executor.run_calibration({}) or {"error": "The executor gave no calibration."}
+    for record in load_run(run.path).manifest.jobs:
+        assert record.metadata["calibration_snapshot"] == expected
 
 
 def test_the_attempt_is_saved_with_its_settings_before_the_call(tmp_path) -> None:

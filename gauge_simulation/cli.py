@@ -448,8 +448,17 @@ def _save_or_submit_heavy_hex(
         report["next_step"] = f"gauge-ite jobs fetch {run.path}"
 
 
+_NO_READOUT_CALIBRATION = (
+    "note: without --readout-calibration, the analysis corrects readout errors with the last "
+    "values that the device published. With it, every job measures them itself, in about three "
+    "times the QPU time."
+)
+
+
 def _command_heavy_hex(args) -> int:
     """Embed, build and compile a heavy-hex patch; save or submit only on request."""
+
+    import sys
 
     from .executors.ibm import IBMRuntimeExecutor, is_local_backend
     from .heavy_hex import faulty_components
@@ -489,6 +498,8 @@ def _command_heavy_hex(args) -> int:
     report = _heavy_hex_report(
         args, embedding, bundle, plans, predictions, faulty_qubits, faulty_couplers
     )
+    if not args.readout_calibration and not is_local_backend(backend):
+        print(_NO_READOUT_CALIBRATION, file=sys.stderr)
     server_failed = (
         _run_server_dry_runs(args, executor, bundle, plans, report)
         if args.server_dry_run

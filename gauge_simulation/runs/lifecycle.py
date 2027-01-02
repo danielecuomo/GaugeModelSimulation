@@ -342,7 +342,9 @@ def record_jobs(
     ``"SUBMITTING"`` before sending a job and ``"INCOMPLETE"`` while a multi-job
     basis is still being submitted).  When a basis already had other jobs, their
     ids stay in ``metadata["replaced_job_ids"]``.  A job submitted by hand must have
-    run the circuits the run was created with: its counts are analysed with them.
+    run the circuits the run was created with: its counts are analysed with them, and
+    with the readout errors of then, unless ``job.metadata["calibration_snapshot"]`` has
+    its own (``executor.run_calibration({basis: plan})``).
     """
 
     with lock_run_dir(run.path):
@@ -638,6 +640,16 @@ def _store_circuits(run_path: Path, basis: str, plan: Any) -> str:
     return name
 
 
+def _covers(stored: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    """Whether the calibration snapshot ``stored`` has every value of ``current``."""
+
+    return stored.get("readout_model") == current.get("readout_model") and all(
+        row in (stored.get(table) or ())
+        for table in ("qubits", "two_qubit_gates")
+        for row in current.get(table) or ()
+    )
+
+
 @dataclass(frozen=True)
 class _Submission:
     """One basis that :func:`submit_run` sends, after every check."""
@@ -651,19 +663,25 @@ class _Submission:
 def _circuit_details(run: Run, item: _Submission) -> dict[str, Any]:
     """What the record of a job must say about its circuits, saved before it is sent.
 
-    Nothing if they are those the run was created with. Otherwise the name of their files
-    and, if the run has a calibration snapshot, one of the qubits they use: the run's
-    covers only the original ones.
+    The name of their files, unless they are those the run was created with. If the run has
+    a calibration snapshot, also one of the qubits they use, unless the run's has the same
+    values for them: an emulator with other readout errors can have the same name, and a
+    device can have been calibrated again. If the values could not be read now, the snapshot
+    has only the ``error``, so the analysis does not take the run's for them.
     """
 
-    if item.plan is None:
-        return {}
-    name = _store_circuits(run.path, item.basis, item.plan)
-    if name == item.basis:
-        return {}
-    details = {"circuit_files": name}
-    if run.manifest.calibration is not None:
-        details["calibration_snapshot"] = _calibration(item.executor, {item.basis: item.plan})
+    details: dict[str, Any] = {}
+    plans = {} if item.plan is None else {item.basis: item.plan}
+    for basis, plan in plans.items():
+        if (name := _store_circuits(run.path, basis, plan)) != basis:
+            details["circuit_files"] = name
+    stored = run.manifest.calibration
+    if stored is not None:
+        current = _clean(_calibration(item.executor, plans)) or {
+            "error": "The executor gave no calibration."
+        }
+        if details or not current.get("qubits") or not _covers(stored, current):
+            details["calibration_snapshot"] = current
     return details
 
 
@@ -730,19 +748,18 @@ def _submit_basis(
     return executor.submit(bundle, basis)
 
 
-def _send(
-    run: Run, item: _Submission, bundle: CircuitBundle, details: Mapping[str, Any]
-) -> ExecutionJob:
-    """Submit one basis; every step is saved, so an interrupted call leaves a record of it.
-
-    ``details`` (:func:`_circuit_details`) are saved with its job.
-    """
+def _send(run: Run, item: _Submission, bundle: CircuitBundle) -> ExecutionJob:
+    """Submit one basis; every step is saved, so an interrupted call leaves a record of it."""
 
     basis, sender = item.basis, item.executor
     previous = run.manifest.job(basis)
     keep = _has_live_job(previous)
+    details: dict[str, Any] | None = None
 
     def save(job: ExecutionJob, status: str | None = None) -> None:
+        nonlocal details
+        if details is None:  # right before the job is sent: the last check can read new values
+            details = _circuit_details(run, item)
         job.metadata.update(details)
         if any(job.job_ids) or not keep:
             _record_jobs_unlocked(run, {basis: job}, status=status or _progress_status(job))
@@ -821,11 +838,13 @@ def submit_run(
     the settings of ``executor`` differ.
 
     IBM plans recorded by :func:`create_run` in this session are submitted
-    as compiled (``submit_plan``), unless a coupler or qubit that they use broke
-    since: then they are compiled again.  Other executors resubmit from the bundle
-    (IonQ recompiles for the real backend with the same seeded instances).
-    Compiled circuits that differ from the stored ones are saved before the job is
-    sent, and its record names them (:meth:`Run.circuit_path`).
+    as compiled (``submit_plan``), unless the job runs with other settings
+    (``rerun``), a coupler or qubit that they use broke since, or ``executor`` was
+    given another local backend object: then they are compiled again.  Other
+    executors resubmit from the bundle (IonQ recompiles for the real backend with
+    the same seeded instances).  Compiled circuits that differ from the stored ones
+    are saved before the job is sent, and its record names them
+    (:meth:`Run.circuit_path`).
     The executor's submission lock applies.  Returns the jobs this call submitted.
     """
 
@@ -841,10 +860,10 @@ def submit_run(
                     f"{option} names bases that run {run.run_id!r} does not have: {unknown}"
                 )
         items = _checked_submissions(run, executor, bundle, again, whole)
-        # Before the first job, so a file that cannot be read or written stops the call here.
-        details = [_circuit_details(run, item) for item in items]
-        for item, circuits in zip(items, details):
-            jobs[item.basis] = _send(run, item, bundle, circuits)
+        for item in items:  # a file that cannot be read or written stops the call before any job
+            _circuit_details(run, item)
+        for item in items:
+            jobs[item.basis] = _send(run, item, bundle)
     return jobs
 
 

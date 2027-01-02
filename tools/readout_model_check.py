@@ -118,12 +118,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     size = {"jobs": args.jobs, "qubits": args.qubits, "shots": args.shots}
     tests = args.jobs * args.qubits * (args.qubits - 1)
     print(
-        f"{args.jobs} jobs x {args.qubits} qubits x {args.shots} shots: {tests} tests per run "
-        f"(2 preparations x pairs), seed {args.seed}"
+        f"{args.jobs} jobs x {args.qubits} qubits x {args.shots} shots: up to {tests} tests per "
+        f"run (2 preparations x pairs), seed {args.seed}"
     )
 
     start = time.perf_counter()
-    minima = np.array([simulate_run(rng, **size)[0].min() for _ in range(args.null_runs)])
+    minima = np.array(  # NaN: a pair without a test
+        [np.nanmin(simulate_run(rng, **size)[0], initial=1.0) for _ in range(args.null_runs)]
+    )
     per_run = (time.perf_counter() - start) / args.null_runs
     print(f"\nIndependent flips, {args.null_runs} runs ({per_run * 1e3:.0f} ms per run):")
     for alpha in (0.01, 0.05, 0.2):

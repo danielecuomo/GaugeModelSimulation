@@ -176,6 +176,20 @@ def test_heavy_hex_server_dry_run_needs_a_device_and_sums_estimates(capsys) -> N
         assert refused["local_estimate_seconds"] > 0
 
 
+@pytest.mark.parametrize(
+    ("local", "option", "noted"),
+    [(False, [], True), (False, ["--readout-calibration"], False), (True, [], False)],
+)
+def test_a_device_run_that_does_not_measure_its_readout_errors_says_so(
+    local, option, noted, capsys
+) -> None:
+    with mock.patch("gauge_simulation.executors.ibm.is_local_backend", return_value=local):
+        assert main(["heavy-hex", "--spins", "6", "--bases", "z", *option]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out)["readout_calibration"] is bool(option)  # only the report
+    assert ("--readout-calibration" in printed.err) is noted
+
+
 def test_heavy_hex_save_rebuild_and_local_submission(tmp_path, capsys) -> None:
     common = ["heavy-hex", "--spins", "6", "--bases", "z,x", "--output-root", str(tmp_path)]
     report = _cli_json([*common, "--save", "--run-name", "dry"], capsys)
